@@ -34,8 +34,17 @@ public sealed partial class Store : IDisposable
 
     static SqliteConnection Open(string file,SqliteOpenMode mode)
     {
+        // SQLite opens the database and its journal with native Win32 calls.
+        // Leave space for suffixes and preserve already-qualified device paths.
+        bool longPath=OperatingSystem.IsWindows() && file.Length>=240;
+        if(longPath){
+            file=Path.GetFullPath(file);
+            if(!file.StartsWith(@"\\?\",StringComparison.Ordinal) && !file.StartsWith(@"\\.\",StringComparison.Ordinal))
+                file=file.StartsWith(@"\\",StringComparison.Ordinal) ? @"\\?\UNC\"+file[2..] : @"\\?\"+file;
+        }
         var db=new SqliteConnection(new SqliteConnectionStringBuilder{
-            DataSource=file,Pooling=false,Mode=mode,ForeignKeys=true,DefaultTimeout=5
+            DataSource=file,Pooling=false,Mode=mode,ForeignKeys=true,DefaultTimeout=5,
+            Vfs=longPath ? "win32-longpath" : null
         }.ToString());
         try{
             db.Open();

@@ -45,6 +45,25 @@ using(var store=new Store(source)){
     Console.WriteLine("PASS YumeCream automatic backup and retained legacy ZIP");
 }
 
+if (OperatingSystem.IsWindows()) {
+    // A short library path can exceed MAX_PATH when a restore creates a staging folder.
+    string deep=run;
+    while(deep.Length<266) deep=Path.Combine(deep,"本地资料 与备份-0123456789");
+    var copy=Path.Combine(deep,"备份.zip");
+    using(var store=new Store(deep)){
+        store.Restore(backup);
+        Assert(store.Load().Seasons.Single().Id=="new","long-path restore failed");
+        store.Backup(copy);
+        Assert(!string.IsNullOrEmpty(store.Preview(copy)),"long-path backup preview failed");
+    }
+    using(var reopened=new Store(deep)){
+        Assert(reopened.Load().Seasons.Single().Id=="new","long-path reopen failed");
+        Assert(File.ReadAllText(Path.Combine(deep,"images/cover.png"))=="new cover","long-path asset lost");
+    }
+    AssertClean(deep);
+    Console.WriteLine("PASS backup, preview, restore and reopen beyond 260 characters in a Chinese path");
+}
+
 string corrupt=Path.Combine(run,"corrupt.zip");
 File.Copy(backup,corrupt);
 using(var zip=ZipFile.Open(corrupt,ZipArchiveMode.Update)){

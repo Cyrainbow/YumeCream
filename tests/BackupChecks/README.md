@@ -1,6 +1,6 @@
 # 备份与恢复验证
 
-从项目根目录运行，使用 Windows x64、本地 .NET SDK 和 `.work/packages` 中的包。测试通过控制台直接调用应用的 `Store`，在 `.work/data02` 创建独立资料目录。文件占用用于模拟备份目标写入失败，SQLite 页数上限用于触发 `SQLITE_FULL`。两次强制结束的进程均由测试器启动。
+从项目根目录运行，使用 Windows x64、本地 .NET SDK 和 `.work/packages` 中的包。测试通过控制台直接调用应用的 `Store`，在 `.work/data02` 创建独立资料目录。文件占用用于模拟备份目标写入失败，SQLite 页数上限用于触发 `SQLITE_FULL`。两次强制结束的进程均由测试器启动。另在超过 260 个字符的中文路径中检查备份、预览、恢复和重启读取。
 
 ```powershell
 $env:DOTNET_CLI_HOME=Join-Path $PWD '.work/data02/cli'
