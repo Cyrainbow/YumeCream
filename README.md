@@ -48,18 +48,19 @@ YumeCream 会记住上次播放的季度、剧集、视频版本和时间。即�
 
 ## 获取与构建
 
-**0.2.11 正在准备发布。** 当前没有公开安装包。请参考[开发指南](DEVELOPMENT.md)准备 .NET 10 SDK、Python 3.12、PowerShell 7 和打包工具。在 Windows x64 上可从源码构建精简版。
+0.2.12 提供 Windows x64 安装版和便携版。请先安装微软 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。安装时可选以下两项，也可以稍后设置。
 
-```powershell
+- **内置播放**　首次播放可直接从 GitHub 获取 [mpv 官网列出的 Windows 第三方构建](https://mpv.io/installation/)，或导入[已支持的本地组件](USAGE.md#播放和字体)。完成一次校验后即可离线使用。
+- **界面字体**　在安装向导或「设置 → 关于」确认[小米许可](https://hyperos.mi.com/font/zh/download/)后下载 MiSans。也可以继续使用系统字体。
+
+从源码构建时，请在全新工作目录中按[开发指南](DEVELOPMENT.md)准备工具，然后运行以下命令。无需预先准备字体或播放库。
+
+~~~powershell
 ./build/PrepareNsis.ps1
-python -B build/native/core.py --output artifacts/local-core
-./build/Release.ps1 -Lean -OutputDir artifacts/Lean
-```
+./build/Release.ps1 -Public -OutputDir artifacts/Public
+~~~
 
-以上命令适用于全新工作目录。已有匹配的 NSIS 和内核时可跳过前两步。
-
-- **精简版 Lean** 使用本机字体，需安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。想使用 MiSans，可在「设置 → 关于」导入小米官方原包。
-- **默认自用版** 保留内嵌 MiSans 和自带运行时。构建前阅读[字体说明](src/Fonts/README.md)。两种构建都能生成安装版和便携版，详见[打包说明](packaging/README.md)。
+[打包说明](packaging/README.md) · [发布说明](docs/RELEASE.md)
 
 ## 数据留在自己手里
 

@@ -25,7 +25,7 @@ Push-Location -LiteralPath $root
 try {
     if ($EmbedMiSans) { & ./build/get-misans.ps1 }
     $project = 'src/AnimeDesk.csproj'
-    $props = @('-p:UseExternalCore=true', "-p:UseMiSans=$fonts", '-p:SelfContained=false',
+    $props = @('-p:PublicEdition=false', '-p:UseExternalCore=true', "-p:UseMiSans=$fonts", '-p:SelfContained=false',
                '-p:NuGetAudit=false', '--artifacts-path', $build, '-r', 'win-x64')
     & $Dotnet restore $project --locked-mode --packages .work/packages @props
     if ($LASTEXITCODE) {throw 'Restore failed'}

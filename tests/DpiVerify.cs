@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -21,8 +23,9 @@ internal static class DpiEntry
         try {
 #if !EMBED_MISANS
             if(args[1]=="--font-checks"){
-                VerifyFontImport(args.ElementAtOrDefault(2));
+                VerifyFontImport(args.ElementAtOrDefault(2),args.ElementAtOrDefault(3));
                 log.WriteLine("PASS invalid font archives, staging cleanup and existing file protection");
+                if(args.Length>3)log.WriteLine("PASS offline replay of Xiaomi ranges, full response, cancellation, bad data and legacy migration");
                 return 0;
             }
             if(args[1]=="--check-reset"){
@@ -50,7 +53,7 @@ internal static class DpiEntry
         } catch(Exception ex){ log.WriteLine("FAIL "+ex);return 1; }
     }
 #if !EMBED_MISANS
-    static void VerifyFontImport(string? archive)
+    static void VerifyFontImport(string? archive,string? license)
     {
         static void Reject(Action attempt)
         {
@@ -65,19 +68,80 @@ internal static class DpiEntry
             using var fake=zip.CreateEntry("MiSans/ttf/MiSans-Regular.ttf").Open();
             fake.Write(new byte[8122324]); // Correct length, wrong digest.
         }
-        Reject(()=>test.Import(invalid));
+        Reject(()=>test.Import(invalid,[]));
         if(Directory.EnumerateFiles(sandbox,"*",SearchOption.AllDirectories).Any()||File.Exists(Local("unwanted.ttf")))
             throw new InvalidOperationException("Unexpected file from an invalid archive.");
         var target=Directory.CreateDirectory(Path.Combine(sandbox,"YumeCream","LocalFonts","4.009"));
         var foreign=Path.Combine(target.FullName,"MiSans-Regular.ttf");
         File.WriteAllText(foreign,"keep");
-        Reject(()=>test.Import(archive??invalid));
+        Reject(()=>test.Import(archive??invalid,[]));
         Reject(test.RestoreSystem);
         if(test.Load()!=null||File.ReadAllText(foreign)!="keep")throw new InvalidOperationException("Unowned file changed.");
-        if(archive==null)return;
+        if(archive==null||license==null)return;
         if(Design.UsesLocalMiSans)throw new InvalidOperationException("Expected a fresh font cache.");
-        LocalMiSans.Current.Import(archive);
+        VerifyAcquisition(archive,license);
+        LocalMiSans.Current.AcquireAsync(null,archive,license,null,default).GetAwaiter().GetResult();
         if(Design.UsesLocalMiSans)throw new InvalidOperationException("Font cache changed before restart.");
+    }
+
+    // Replay the user's original files without opening any network connection.
+    sealed class Xiaomi(string archive,string license,string mode):HttpMessageHandler
+    {
+        internal int Calls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message,CancellationToken token)
+        {
+            Calls++;
+            if(message.Method!=HttpMethod.Get)throw new Exception("Unexpected method.");
+            if(message.RequestUri==new Uri(LocalMiSans.AgreementUrl)){
+                byte[] data=File.ReadAllBytes(license);
+                if(mode=="bad PDF")data[0]^=1;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(data)});
+            }
+            if(message.RequestUri!=new Uri(LocalMiSans.ArchiveUrl))throw new Exception("Unexpected host.");
+            if(mode=="whole")return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StreamContent(File.OpenRead(archive))});
+            var range=message.Headers.Range!.Ranges.Single();
+            long start=range.From!.Value,end=range.To!.Value;
+            using var zip=File.OpenRead(archive);
+            zip.Position=start;
+            byte[] bytes=new byte[end-start+1];
+            zip.ReadExactly(bytes);
+            if(mode=="bad font"&&Calls==4)bytes[2]^=1;
+            var content=new ByteArrayContent(bytes);
+            content.Headers.ContentRange=new(mode=="bad range"?0:start,end,zip.Length);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent){Content=content});
+        }
+    }
+    static void VerifyAcquisition(string archive,string license)
+    {
+        foreach(string mode in new[]{"ranges","whole","cancel","bad PDF","bad range","bad font"}){
+            var root=Local("test-"+mode);
+            var store=new LocalMiSans(root);
+            var source=new Xiaomi(archive,license,mode);
+            using var client=new HttpClient(source);
+            bool accept=mode is "ranges" or "whole";
+            try{
+                store.AcquireAsync(client,null,null,null,new CancellationToken(mode=="cancel")).GetAwaiter().GetResult();
+                if(!accept||!store.Selected)throw new Exception("Bad acceptance: "+mode);
+            }catch(OperationCanceledException) when(mode=="cancel"){}
+            catch(InvalidDataException) when(!accept&&mode!="cancel"){}
+            int expected=mode switch{"cancel"=>0,"bad PDF"=>1,"whole" or "bad range"=>2,_=>4};
+            if(source.Calls!=expected)throw new Exception("Unexpected request count: "+mode);
+            if(accept){
+                string dir=Path.Combine(root,"YumeCream","LocalFonts","4.009");
+                string copy=Path.Combine(dir,LocalMiSans.Agreement);
+                if(!File.ReadAllBytes(copy).SequenceEqual(File.ReadAllBytes(license)))throw new Exception("Agreement missing.");
+                if(mode=="whole"){
+                    // Simulate 0.2.11, which predates storing the PDF with user fonts.
+                    File.Delete(copy);
+                    File.WriteAllText(Path.Combine(dir,"YumeCream.active"),"YumeCream local MiSans 4.009 v1");
+                }
+                if(store.Load()==null)throw new Exception("Could not load verified fonts: "+mode);
+                store.RestoreSystem();
+                _=new LocalMiSans(root).Load();
+            }
+            if(Directory.Exists(root)&&Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories).Any())
+                throw new Exception("Unexpected retained file: "+mode);
+        }
     }
 #endif
 }

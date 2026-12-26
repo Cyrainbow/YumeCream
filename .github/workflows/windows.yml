@@ -45,6 +45,16 @@ jobs:
           dotnet-version: '10.0.405'
       - name: Compile WPF, test library, metadata and backup recovery
         run: ./build/CheckWindows.ps1
+      - name: Check the public player with no installed component or network
+        run: dotnet run --project tests/LocalCore/LocalCore.csproj -c Release
+      - name: Test Public setup, portable files and profile retention on a disposable Windows host
+        if: github.event_name == 'push' && github.repository == 'Cyrainbow/YumeCream' && github.ref == 'refs/heads/main'
+        env:
+          HOSTED_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          ./build/PrepareNsis.ps1
+          ./build/Release.ps1 -Public -OutputDir artifacts/public
+          ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/public -Public
       - name: Assemble source and match every file to the commit
         run: |
           ./packaging/source.ps1 -OutputDir artifacts/source
@@ -94,7 +104,7 @@ jobs:
         run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
       - name: Create Setup and Portable for both runtime options
         run: |
-          ./build/Release.ps1 -OutputDir artifacts/candidate
+          ./build/Release.ps1 -Personal -OutputDir artifacts/candidate
           ./build/Release.ps1 -OutputDir artifacts/lean -Lean
       - name: Install both editions, compare installed files, test playback, reinstall and remove
         timeout-minutes: 10

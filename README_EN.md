@@ -28,15 +28,14 @@ Drag in a folder to organize local videos by series, season and episode. A name 
 
 ## Build on Windows
 
-Version 0.2.11 is in preparation. There are no public downloads. Follow the [build guide](DEVELOPMENT.md) to install the prerequisites. In a fresh checkout, run these commands in PowerShell 7.
+Version 0.2.12 targets Windows x64 with the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Follow the [build guide](DEVELOPMENT.md) to install the prerequisites. In a fresh checkout, run these commands in PowerShell 7.
 
-```powershell
+~~~powershell
 ./build/PrepareNsis.ps1
-python -B build/native/core.py --output artifacts/local-core
-./build/Release.ps1 -Lean -OutputDir artifacts/Lean
-```
+./build/Release.ps1 -Public -OutputDir artifacts/Public
+~~~
 
-Lean uses the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) and system fonts. An optional importer accepts the original MiSans archive from Xiaomi for local use. The default personal build embeds MiSans and bundles the runtime. See [font terms](src/Fonts/README.md) and [packaging notes](packaging/README.md).
+During installation or at first playback, choose a verified local component or fetch the [third-party Windows build listed by mpv](https://mpv.io/installation/). After setup the player works offline. You can also opt in to [MiSans from Xiaomi](https://hyperos.mi.com/font/zh/download/) or keep your system font. Public packages exclude the player libraries, runtime and font files. See [packaging notes](packaging/README.md).
 
 Use a full backup to move a library between machines or installation types. Backups can contain private paths and screenshots, are unencrypted and exclude video files. Keep them private.
 

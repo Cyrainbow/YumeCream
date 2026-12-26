@@ -66,12 +66,19 @@ def make_copy(source, app):
     manifest = json.loads((source / "YumeCream.deps.json").read_text(encoding="utf-8-sig"))
     target = manifest["runtimeTarget"]["name"]
     if not target.endswith("/win-x64"):
-        raise ValueError(f"Expected a self-contained win-x64 publication, got {target}")
-    core = json.loads((source / "licenses/native-manifest.json").read_text(encoding="utf-8"))
+        raise ValueError(f"Expected a win-x64 publication, got {target}")
+    core_manifest = source / "licenses/native-manifest.json"
     pins = json.loads((Path(__file__).resolve().parents[1] / "build/native/payload.json").read_text(encoding="utf-8"))
     native = set(pins["compiled"]) | set(pins["runtime"])
-    if set(core["files"]) != native:
-        raise ValueError("Unexpected native core in release")
+    if plain(core_manifest):
+        core = json.loads(core_manifest.read_text(encoding="utf-8"))
+        if set(core["files"]) != native:
+            raise ValueError("Unexpected native core in release")
+    else:
+        if core_manifest.exists() or any((source / file).exists() for file in native):
+            raise ValueError("Unverified playback libraries in Public release")
+        core = {"files": {}}
+        native = set()
     binaries = {"YumeCream.exe"} | native
     for library in manifest["targets"][target].values():
         for kind in ("runtime", "native"):
@@ -79,6 +86,9 @@ def make_copy(source, app):
                 name = Path(asset).name
                 if Path(name).suffix.lower() in (".dll", ".exe"):
                     binaries.add(name)
+    if not native and binaries != {"YumeCream.exe", "YumeCream.dll", "e_sqlite3.dll", "Microsoft.Data.Sqlite.dll",
+                                   "SQLitePCLRaw.batteries_v2.dll", "SQLitePCLRaw.core.dll", "SQLitePCLRaw.provider.e_sqlite3.dll"}:
+        raise ValueError("Unexpected application dependencies in Public release")
     count = 0
     for name in sorted(binaries | configs):
         path = source / name

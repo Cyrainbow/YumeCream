@@ -51,7 +51,7 @@ try {
         Assert-PrivateRepository
     }
     $out=Join-Path $root ('artifacts/draft-'+[guid]::NewGuid().ToString('N'))
-    $params=@{OutputDir=$out;Lean=$Lean}
+    $params=@{OutputDir=$out;Lean=$Lean;Personal=(!$Lean)}
     if ($Dotnet) { $params.Dotnet=$Dotnet }
     if ($MakeNsis) { $params.MakeNsis=$MakeNsis }
     $params.CoreDir=$CoreDir

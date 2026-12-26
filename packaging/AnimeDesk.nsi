@@ -16,7 +16,9 @@ SetCompressor zlib
 !define UNREG "Software\Microsoft\Windows\CurrentVersion\Uninstall\AnimeDesk"
 !define BOOT "Software\Microsoft\Windows\CurrentVersion\Run"
 
-!ifdef LEAN
+!ifdef PUBLIC_EDITION
+Name "${PRODUCT} ${VERSION}"
+!else ifdef LEAN
 Name "${PRODUCT} ${VERSION} Lean"
 !else
 Name "${PRODUCT} ${VERSION}"
@@ -43,7 +45,9 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "${PRODUCT} contributors"
 SetFont /LANG=2052 "Microsoft YaHei UI" 9
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 ${PRODUCT}"
-!ifdef LEAN
+!ifdef PUBLIC_EDITION
+!define MUI_WELCOMEPAGE_TEXT "需要微软 .NET 10 桌面运行时（x64）。下一步可选配本机播放组件和 MiSans 字体。仅在你确认后才会联网，也可安装后再设置。$\r$\n$\r$\n仅为当前用户安装。升级前请备份资料并退出托盘程序。"
+!else ifdef LEAN
 !define MUI_WELCOMEPAGE_TEXT "此版本使用本机字体。请先安装微软 .NET 10 Desktop Runtime（x64）。$\r$\n$\r$\n仅为当前用户安装到 $INSTDIR。个人资料保存在本机。$\r$\n$\r$\n更新前请在设置中备份资料，退出播放器及托盘图标。"
 !else
 !define MUI_WELCOMEPAGE_TEXT "仅为当前 Windows 用户安装到 $INSTDIR。$\r$\n$\r$\n新建资料库保存在 $LOCALAPPDATA\${PRODUCT}。升级时沿用原来的个人资料库。$\r$\n$\r$\n更新前请在设置中备份资料，退出播放器及托盘图标。"
@@ -177,6 +181,13 @@ Section "${PRODUCT}（必选）" SecApp
   IfFileExists "$INSTDIR\*.*" 0 prepare
   IfFileExists "$INSTDIR\portable.flag" conflict 0
   IfFileExists "$INSTDIR\Data\*.*" conflict 0
+!ifdef PUBLIC_EDITION
+  ${If} ${FileExists} "$INSTDIR\libmpv-2.dll"
+    SetErrorLevel 38
+    MessageBox MB_ICONEXCLAMATION|MB_OK "请先卸载带播放组件的旧版，再安装此版本。卸载会保留个人资料。" /SD IDOK
+    Abort
+  ${EndIf}
+!endif
 !ifdef LEAN
   ; A Lean uninstall manifest cannot account for a previous self-contained runtime.
   ${If} ${FileExists} "$INSTDIR\coreclr.dll"
@@ -272,6 +283,23 @@ Section /o "添加桌面快捷方式" SecDesktop
   !insertmacro InstallShortcut "$DESKTOP" "DesktopLinkTime"
 SectionEnd
 
+!ifdef PUBLIC_EDITION
+Section /o "配置本机播放组件" SecPlayback
+  IfSilent donePlayback
+  ExecWait '"$INSTDIR\YumeCream.exe" --setup-playback' $0
+  donePlayback:
+  ClearErrors
+SectionEnd
+!endif
+!ifdef LEAN
+Section /o "从小米官网下载 MiSans 字体" SecFont
+  IfSilent doneFont
+  ExecWait '"$INSTDIR\YumeCream.exe" --setup-misans' $0
+  doneFont:
+  ClearErrors
+SectionEnd
+!endif
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONEXCLAMATION|MB_OK "本版本需要 64 位 Windows。" /SD IDOK
@@ -291,12 +319,18 @@ Function .onInit
 FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-!ifdef LEAN
+!ifdef PUBLIC_EDITION
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "安装应用。需另行安装 .NET 10 桌面运行时（x64）。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPlayback} "从 GitHub 下载或从本机导入。也可等到首次播放再设置。"
+!else ifdef LEAN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "程序与播放组件。需另行安装 .NET 10 Desktop Runtime（x64）。"
 !else
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "程序、播放组件与运行环境。默认在开始菜单创建入口。"
 !endif
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "为当前用户添加快捷方式。"
+!ifdef LEAN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFont} "查看小米许可后自行下载，仅供本机使用。不修改系统字体。"
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"

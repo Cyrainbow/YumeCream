@@ -89,7 +89,7 @@ public sealed partial class PlayerWindow : Window
         }
         catch(Exception ex)
         {
-            DialogFrame.Alert(this,"无法启动内置播放器。请确认已完整解压安装包。\n"+ex.Message,"无法播放");
+            DialogFrame.Alert(this,"无法启动内置播放器。\n"+ex.Message,"无法播放");
             Close();
         }
     }

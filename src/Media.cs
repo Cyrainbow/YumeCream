@@ -136,6 +136,10 @@ internal sealed partial class Shell
             .Where(x=>x.f is {Problem:""} && (!x.f.Pending||x.e==ep)).Select(x=>(x.e,f:x.f!)).ToList();
         var index=entries.FindIndex(x=>x.e==ep);
         if(index<0){Toast(choice?.Problem??"本地视频文件不存在");return;}
+#if PUBLIC_EDITION
+        // No session, progress, history or player until the user has a verified local component.
+        if(!PlaybackSetup.Ensure(this,pref)||ending||restore||player!=null)return;
+#endif
         var items=entries.Select((x,i)=>new PlayerItem(x.f.Id,x.f.Path,s.Name,Label(x.e),
             AtEnd(x.f)?0:Math.Max(0,x.f.Position-5),
             ep.Kind=="正片" && !x.f.Pending && i+1<entries.Count && !entries[i+1].f.Pending && entries[i+1].e.Number==x.e.Number+1)).ToArray();

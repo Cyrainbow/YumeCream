@@ -161,6 +161,8 @@ def sums(files):
 
 def metadata(info):
     return {'README.md': (HERE / 'README.md').read_bytes(),
+            # The SQLite source tree includes GNU config.guess and config.sub.
+            'COPYING-GPL-3.0.txt': (ROOT / 'LICENSE').read_bytes(),
             'sources.json': (json.dumps(info, ensure_ascii=False, indent=2) + '\n').encode(),
             'packages.lock.json': (ROOT / 'src/packages.lock.json').read_bytes()}
 
@@ -205,7 +207,7 @@ def main():
     dest.add_argument('--output', type=Path, default=WORK)
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}(?:-[\w.-]+)?', args.version):
-        parser.error('Expected a release version such as 0.2.11')
+        parser.error('Expected a release version such as 0.2.12')
     info = index(args.version)
     for path in args.portable:
         with zipfile.ZipFile(path) as z:

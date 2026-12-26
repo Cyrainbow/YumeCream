@@ -7,7 +7,8 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')][string] $Version = ([xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/AnimeDesk.csproj'))).Project.PropertyGroup[0].Version,
     [string] $MakeNsis = (Join-Path $PSScriptRoot '../.tools/nsis/nsis-3.13/Bin/makensis.exe'),
     [switch] $ValidateOnly,
-    [switch] $Lean
+    [switch] $Lean,
+    [switch] $Public
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -16,9 +17,15 @@ if (!$inputDirectory.PSIsContainer -or $inputDirectory.Attributes.HasFlag([IO.Fi
     throw 'PublishDir must be a regular directory.'
 }
 $PublishDir = $inputDirectory.FullName
-. (Join-Path $root 'build/native/Payload.ps1')
-$native=Get-YumeCreamCorePayload -CoreDir $CoreDir
+if ($Public) {
+    $Lean=$true
+    $native=@{}
+} else {
+    . (Join-Path $root 'build/native/Payload.ps1')
+    $native=Get-YumeCreamCorePayload -CoreDir $CoreDir
+}
 $noticeDirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+[void]$noticeDirs.Add('licenses')
 foreach ($relative in $native.Keys) {
     $parent = [IO.Path]::GetDirectoryName($relative)
     while ($parent) {
@@ -26,7 +33,8 @@ foreach ($relative in $native.Keys) {
         $parent = [IO.Path]::GetDirectoryName($parent)
     }
 }
-$required = 'YumeCream.exe','YumeCream.dll','YumeCream.deps.json','YumeCream.runtimeconfig.json','libmpv-2.dll','e_sqlite3.dll'
+$required = 'YumeCream.exe','YumeCream.dll','YumeCream.deps.json','YumeCream.runtimeconfig.json','e_sqlite3.dll'
+if (!$Public) { $required += 'libmpv-2.dll' }
 $required += @($native.Keys)
 $locales = 'cs','de','es','fr','it','ja','ko','pl','pt-BR','ru','tr','zh-Hans','zh-Hant'
 $docs = 'README.md','USAGE.md','THIRD-PARTY.md','LICENSE','LICENSE-AUDIT.md'
@@ -164,7 +172,8 @@ try {
     }
     $prefix = "YumeCream-$Version"
     $defines = @()
-    if ($Lean) { $prefix += '-Lean'; $defines += '/DLEAN' }
+    if ($Public) { $prefix += '-Public'; $defines += '/DLEAN','/DPUBLIC_EDITION' }
+    elseif ($Lean) { $prefix += '-Lean'; $defines += '/DLEAN' }
     $setupName = "$prefix-Setup.exe"
     $portableName = "$prefix-Portable.zip"
     $setup = Join-Path $work $setupName

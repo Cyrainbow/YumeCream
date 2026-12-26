@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.2.11</Version>
+    <Version>0.2.12</Version>
     <Copyright>Copyright (c) 2026 YumeCream contributors</Copyright>
     <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\local-core</NativeCoreDir>
     <AssemblyName>YumeCream</AssemblyName>
@@ -15,12 +15,24 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
+    <!-- An ordinary build from the source tree does not need private assets. -->
+    <PublicEdition Condition="'$(PublicEdition)' == '' and '$(Verification)' != 'true'">true</PublicEdition>
+    <SelfContained Condition="'$(PublicEdition)' != 'true'">true</SelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Art\YumeCream.ico</ApplicationIcon>
     <Product>YumeCream</Product>
     <AssemblyTitle>YumeCream</AssemblyTitle>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PublicEdition)' == 'true'">
+    <UseExternalCore>true</UseExternalCore>
+    <UseMiSans>false</UseMiSans>
+    <SelfContained>false</SelfContained>
+    <DefineConstants>$(DefineConstants);PUBLIC_EDITION</DefineConstants>
+  </PropertyGroup>
+  <Target Name="CheckPublicEdition" BeforeTargets="PrepareForBuild" Condition="'$(PublicEdition)' == 'true'">
+    <Error Condition="'$(SelfContained)' != 'false' or '$(UseMiSans)' != 'false' or '$(UseExternalCore)' != 'true'"
+           Text="公开版仅允许外部运行时、用户获取的字体与独立播放组件。" />
+  </Target>
   <!-- Do not publish the developer's absolute profile path in the PE debug
        directory. Keep symbols and original line paths for test/debug builds. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(Verification)' != 'true'">

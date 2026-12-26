@@ -11,6 +11,7 @@
     restored .work/packages cache. Runs offline and never opens a visible window.
     -SystemFonts includes invalid archive checks and needs no Xiaomi files.
     -LocalMiSansArchive also tests opt-in import, rendering and reset inside a disposable build.
+    These checks use the matching Xiaomi PDF next to the archive or in licenses.
     -Keep retains PNG files and logs under a private test directory.
 #>
 [CmdletBinding()]
@@ -21,6 +22,10 @@ $Root=(Resolve-Path -LiteralPath $Root).Path
 if($LocalMiSansArchive){
     $SystemFonts=$true
     $LocalMiSansArchive=(Resolve-Path -LiteralPath $LocalMiSansArchive).Path
+    $side=Split-Path -Parent $LocalMiSansArchive
+    $license=@((Join-Path $side 'MiSans字体知识产权许可协议.pdf'),(Join-Path $side 'MiSans-Agreement.pdf'),
+        (Join-Path $Root 'licenses/MiSans-Agreement.pdf')) | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+    if(!$license){throw 'Please provide the original Xiaomi license PDF next to the archive.'}
 }
 if (!$Dotnet) {
     $Dotnet=Join-Path $Root '.tools/dotnet/dotnet.exe'
@@ -77,7 +82,7 @@ try {
         $profileDir=(New-Item -ItemType Directory -Path (Join-Path $run 'font-checks')).FullName
         $log=Join-Path $profileDir 'dpi.log'
         $options=@('--verify','--font-checks')
-        if($LocalMiSansArchive){$options+=$LocalMiSansArchive}
+        if($LocalMiSansArchive){$options+=@($LocalMiSansArchive,$license)}
         Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
         Write-Host (Get-Content -LiteralPath $log -Tail 1)
     }

@@ -15,9 +15,9 @@
 
 ## 播放内核与成品验证
 
-在项目根目录执行 `./build/get-mpv.ps1 -CoreDir artifacts/local-core` 自编 FFmpeg 和 libmpv。首次构建和缓存说明见[播放内核文档](build/native/README.md)。变更内核依赖时，核对 `build/native/lock.json`、`payload.json`、源码归档哈希及补充声明，说明依赖版本、编译选项和验证结果。
+仅在维护自用构建时，才需要在项目根目录执行 `./build/get-mpv.ps1 -CoreDir artifacts/local-core` 自编 FFmpeg 和 libmpv。首次构建和缓存说明见[播放内核文档](build/native/README.md)。变更内核依赖时，核对 `build/native/lock.json`、`payload.json`、源码归档哈希及补充声明，说明依赖版本、编译选项和验证结果。
 
-准备候选包时，按[打包说明](packaging/README.md)生成两个自包含版本，执行 `./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.10 -Gpu`。记录验证环境和跳过的项目。提交前检查项目源码与内核源码是否对应本轮构建，并核对四个成品的 SHA-256。
+按[打包说明](packaging/README.md)生成 Public 安装包和便携包，比较两包内容并核验项目源码、数据库源码及校验值。不要上传自用包或本机配置后的目录。
 
 ## 版本记录
 

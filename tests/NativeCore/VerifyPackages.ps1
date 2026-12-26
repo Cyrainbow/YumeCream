@@ -6,13 +6,15 @@ param(
     [string] $CoreDir = (Join-Path $PSScriptRoot '../../artifacts/local-core'),
     [string] $InstalledDir,
     [switch] $Gpu,
-    [switch] $Lean
+    [switch] $Lean,
+    [switch] $Public
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $version = ([xml](Get-Content -Raw "$root/src/AnimeDesk.csproj")).Project.PropertyGroup[0].Version
 $prefix = "YumeCream-$version"
-if ($Lean) { $prefix += '-Lean' }
+if ($Public) { $prefix += '-Public'; $Lean=$true }
+elseif ($Lean) { $prefix += '-Lean' }
 $setup = (Get-Item -LiteralPath (Join-Path $PackageDir "$prefix-Setup.exe")).FullName
 $zip = (Get-Item -LiteralPath (Join-Path $PackageDir "$prefix-Portable.zip")).FullName
 $stage = Join-Path $root ('.work/verify-' + [guid]::NewGuid().ToString('N'))
@@ -74,7 +76,7 @@ if ($a.ContainsKey('NSIS-COPYING.txt')) {
     [IO.File]::Move($extra,"$stage/NSIS-COPYING.txt")
 }
 try {
-    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly -Lean:$Lean
+    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly -Lean:$Lean -Public:$Public
 } finally {
     if (Test-Path -LiteralPath "$stage/NSIS-COPYING.txt") { [IO.File]::Move("$stage/NSIS-COPYING.txt",$extra) }
 }
@@ -82,5 +84,10 @@ try {
 Assert-YumeCreamFontResources -Directory $portable -Embedded (!$Lean)
 $mode = if ($Lean) { 'System fonts and external .NET 10 Desktop Runtime' } else { 'Embedded MiSans' }
 Write-Host "PASS $($a.Count) identical files plus empty portable.flag. $mode verified in both."
+if ($Public) {
+    if ($a.ContainsKey('libmpv-2.dll') -or $a.ContainsKey('coreclr.dll') -or $a.ContainsKey('licenses\MiSans-Agreement.pdf')) { throw 'Bundled component in public output.' }
+    Write-Host 'PASS public package inventory. No bundled native player, fonts or runtime.'
+    return
+}
 Write-Host "libmpv SHA256 $($a['libmpv-2.dll'])"
 & "$PSScriptRoot/Run.ps1" -Gpu:$Gpu -Dll @("$installed/libmpv-2.dll","$portable/libmpv-2.dll")

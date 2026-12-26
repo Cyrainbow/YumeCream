@@ -150,6 +150,14 @@ internal sealed partial class Shell
                 break;
             case "播放与字幕":
                 Heading("内置播放器");
+#if PUBLIC_EDITION
+                if(!LocalPlayerCore.IsReady){
+                    Help(pref.Offline?"当前为完全离线模式，可从本机导入已支持的播放组件。":"首次使用可从 GitHub 下载播放组件，或导入已校验的本地文件。");
+                    ActionButton("配置播放组件",()=>{if(PlaybackSetup.Ensure(this,pref))Render(true);});
+                } else {
+                    ActionButton("检查播放组件",()=>{if(PlaybackSetup.Ensure(this,pref))Toast("本机播放组件已就绪");});
+                }
+#endif
                 Help("底栏可以切换字幕、音轨、倍速和剧集。点齿轮调整硬件解码、连播、截图和操作偏好。");
                 Heading("默认快捷键");
                 foreach(var (key,action) in new[]{("空格","播放或暂停"),("左右方向键","快退或快进，按住右方向键临时加速"),("S","开关字幕"),("F","全屏"),("Esc","先收起菜单，再退出全屏"),("Ctrl + P","画中画"),("逗号 ,  /  句号 .","上一帧 / 下一帧"),("Ctrl + S","保存截图"),("Ctrl + K","搜索番剧"),("Ctrl + O","导入文件")})
@@ -181,7 +189,8 @@ internal sealed partial class Shell
                 version.VerticalAlignment=VerticalAlignment.Center;
                 p=Stack(Row(ApplicationLogo(42).Pad(0,0,10,0),version).Pad(0,0,0,8));
                 cards.Children.Add(Panel(p,Design.Sheet,18).Pad(0,0,12,12));
-                Help($"Windows x64   ·   {(App.Portable?"便携版":"安装版")}   ·   本地预览版\n\n{Design.FontNotice}\n采用 .NET 10、WPF、libmpv 和 SQLite。\n可选番剧资料来自 Bangumi 番组计划，使用条款见程序目录 THIRD-PARTY.md。升级前建议先完整备份。");
+                Help($"Windows x64   ·   {(App.Portable?"便携版":"安装版")}\n\n{Design.FontNotice}\n使用 .NET 10、WPF 和 SQLite。内置播放界面使用 libmpv。可选番剧资料来自 Bangumi 番组计划。");
+                Help("© 2026 YumeCream contributors · GPL-3.0-only\n可按许可修改和再分发本程序，不提供担保。许可和第三方声明见程序目录中的 LICENSE 和 THIRD-PARTY.md。");
                 ActionButton("打开本地数据目录",()=>OpenFolder(App.Root));ActionButton("打开程序目录",()=>OpenFolder(AppContext.BaseDirectory));
 #if !EMBED_MISANS
                 Heading("本机字体");
@@ -190,13 +199,24 @@ internal sealed partial class Shell
                     fonts.Rejected ? "本机字体未通过校验，已使用系统字体。可先恢复系统字体，再重新导入。" :
                     fonts.Selected&&!Design.UsesLocalMiSans ? "已导入小米 MiSans 4.009，完全退出后重新打开即可使用。" :
                     fonts.Selected ? "已启用小米官方原版字体，仅当前 Windows 用户可用，不随备份或便携版迁移。" :
-                    "可从小米官网下载 MiSans.zip。字体仅供本机使用，不安装到系统，也不随备份或便携版迁移。");
+                    pref.Offline ? "完全离线时，把小米原版 ZIP 和许可协议 PDF 放在同一目录即可导入。" :
+                    "可直接从小米官网下载原版字体，仅供本机使用，不随备份或便携版迁移。");
                 var fontActions=new WrapPanel();
-                if(!fonts.PendingRemoval)
-                    fontActions.Children.Add(fonts.Selected ? Btn("恢复系统字体",RestoreSystemFont) :
-                        Btn(importingFont?"正在校验…":"导入本机 MiSans",ImportLocalFont));
-                fontActions.Children.Add(Btn("小米官网下载",()=>OpenFontSite("https://hyperos.mi.com/font/zh/download/"),"","plain").Pad(6,0,0,0));
-                fontActions.Children.Add(Btn("字体许可协议",()=>OpenFontSite("https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf"),"","plain"));
+                if(!fonts.PendingRemoval){
+                    if(fonts.Selected)fontActions.Children.Add(Btn("恢复系统字体",RestoreSystemFont));
+                    else{
+                        if(!pref.Offline)fontActions.Children.Add(Btn("下载 MiSans",()=>SetupFont(null)).Pad(0,0,6,4));
+                        fontActions.Children.Add(Btn("导入本机 MiSans",ImportLocalFont).Pad(0,0,6,4));
+                    }
+                }
+                if(!pref.Offline)
+                    fontActions.Children.Add(Btn("小米官网",()=>MiSansSetup.Open(LocalMiSans.Website,this),"","plain"));
+                if(!pref.Offline||fonts.SavedAgreement()!=null)
+                    fontActions.Children.Add(Btn("字体许可协议",()=>{
+                        if(fonts.SavedAgreement() is string path)MiSansSetup.Open(path,this);
+                        else if(!pref.Offline)MiSansSetup.Open(LocalMiSans.AgreementUrl,this);
+                        else Toast("暂时无法读取本机许可协议。");
+                    },"","plain"));
                 Add(fontActions);
                 Help("MiSans 4.009  ·  Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.");
 #endif
@@ -205,37 +225,20 @@ internal sealed partial class Shell
         return pageContent;
     }
 #if !EMBED_MISANS
-    bool importingFont;
-    void OpenFontSite(string link)
+    void SetupFont(string? archive)
     {
-        try{Process.Start(new ProcessStartInfo(link){UseShellExecute=true});}
-        catch(Exception ex) when(ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException){
-            Toast("浏览器未能打开，请稍后再试。");
-        }
+        if(MiSansSetup.Show(this,pref,archive)!=true)return;
+        Render(true);
+        Toast("字体已导入，完全退出并重新打开后生效。");
     }
-    async void ImportLocalFont()
+    void ImportLocalFont()
     {
-        if(importingFont)return;
         var dialog=new OpenFileDialog{Title="选择小米官方 MiSans.zip",Filter="小米字体包|*.zip",CheckFileExists=true};
-        if(dialog.ShowDialog(this)!=true)return;
-        if(!DialogFrame.Confirm(this,"请先阅读小米的《MiSans 字体知识产权许可协议》。选择确定表示你接受该协议，并同意在本机保存三个原版字重。","导入本机 MiSans"))return;
-        string file=dialog.FileName;
-        importingFont=true;
-        try{
-            Render(true);
-            await Task.Run(()=>LocalMiSans.Current.Import(file));
-            Toast("字体已导入，完全退出并重新打开后生效。");
-        }catch(InvalidDataException){Toast("未找到匹配的 MiSans 4.009 字体，请使用小米官方原版 ZIP。");}
-        catch(Exception ex) when(LocalMiSans.Recoverable(ex)){
-            Toast("无法导入，请检查字体包和本机字体目录。已有文件不会被覆盖。");
-        }finally{
-            importingFont=false;
-            if(IsLoaded&&detail==null&&page=="设置"&&settingsTab=="关于")Render(true);
-        }
+        if(dialog.ShowDialog(this)==true)SetupFont(dialog.FileName);
     }
     void RestoreSystemFont()
     {
-        if(importingFont||!Confirm("重新启动后移除 YumeCream 导入的三个字重并恢复系统字体？原始 ZIP 和系统已安装的字体会保留。"))return;
+        if(!Confirm("重新启动后移除 YumeCream 导入的字体和协议副本并恢复系统字体？原始文件和系统已安装的字体会保留。"))return;
         try{
             LocalMiSans.Current.RestoreSystem();
             Render(true);

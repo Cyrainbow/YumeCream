@@ -1,6 +1,6 @@
 # Windows x64 播放内核分发核验
 
-适用范围为 YumeCream 0.2.11 的 [内核锁定版本](lock.json) 与 [交付清单](payload.json)。Default 和 Lean 共用这套内核。[项目许可审查](../../LICENSE-AUDIT.md)另行处理应用、字体、安装器及桌面运行时。以下记录工程证据及其边界，不能据此单独批准公开发行。
+适用范围为 YumeCream 0.2.12 自用构建 的 [内核锁定版本](lock.json) 与 [交付清单](payload.json)。Personal 和内部 Lean 共用这套内核。[项目许可审查](../../LICENSE-AUDIT.md)另行处理应用、字体、安装器及桌面运行时。以下记录工程证据及其边界，不能据此单独批准公开发行。
 
 ## 如何对应成品与源码
 

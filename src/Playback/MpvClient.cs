@@ -38,6 +38,9 @@ internal sealed class MpvClient : IDisposable
 
     internal MpvClient(nint host, bool software = false, bool silent = false, bool preview = false)
     {
+#if PUBLIC_EDITION
+        if(!LocalPlayerCore.TryLoad(out var reason))throw new InvalidOperationException(reason);
+#endif
         _handle = mpv_create();
         if (_handle == 0) throw new InvalidOperationException("播放器启动失败");
         try
@@ -54,7 +57,8 @@ internal sealed class MpvClient : IDisposable
             }
             foreach (var key in new[] { "input-vo-keyboard",
                 "input-default-bindings", "terminal", "save-position-on-quit", "audio-file-auto", "sub-auto",
-                "ordered-chapters", "gpu-shader-cache", "load-unsafe-playlists", "resume-playback" })
+                "ordered-chapters", "gpu-shader-cache", "load-unsafe-playlists", "resume-playback",
+                "access-references", "autoload-files" })
                 Option(key, "no");
             Option("osd-level", "0");
             Option("pause", "yes");
