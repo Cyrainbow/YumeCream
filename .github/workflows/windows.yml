@@ -1,0 +1,99 @@
+name: YumeCream Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Build and test both Windows packages in a temporary private runner
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  checks:
+    name: Windows build, offline tests and source integrity
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Reject old history or unintended files
+        run: python -B build/SourceGuard.py
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile WPF, test library, metadata and backup recovery
+        run: ./build/CheckWindows.ps1
+      - name: Assemble source and match every file to the commit
+        run: |
+          ./packaging/source.ps1 -OutputDir artifacts/source
+          $archive = (Get-Item 'artifacts/source/*-Source.zip').FullName
+          python -B build/SourceGuard.py --archive $archive
+          if ($LASTEXITCODE) { throw 'Source mismatch' }
+          (Get-FileHash -LiteralPath $archive).Hash + '  ' + (Split-Path $archive -Leaf) |
+            Set-Content artifacts/source/SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && github.event.repository.private
+        with:
+          name: verified-source-${{ github.run_id }}
+          path: |
+            artifacts/source/*-Source.zip
+            artifacts/source/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  packages:
+    name: Rebuild mpv and FFmpeg, verify Setup and Portable
+    if: github.event_name == 'workflow_dispatch' && inputs.packages && github.event.repository.private && github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.405'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned build and test tools in the disposable runner
+        run: |
+          python -m pip install --only-binary=:all: --no-deps --require-hashes -r build/native/ci-requirements.txt
+          if ($LASTEXITCODE) { throw 'Build dependencies missing' }
+          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if ($LASTEXITCODE) { throw 'Test encoder missing' }
+          Copy-Item -LiteralPath $ff -Destination "$env:RUNNER_TEMP/ffmpeg.exe"
+          $env:RUNNER_TEMP | Out-File -FilePath $env:GITHUB_PATH -Append
+          ./build/PrepareNsis.ps1
+      - name: Rebuild the locked native libraries
+        run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
+      - name: Publish and compare self-contained Windows packages
+        run: |
+          ./build/Release.ps1 -OutputDir artifacts/candidate
+          ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/candidate
+          Get-ChildItem artifacts/candidate -File | Get-FileHash |
+            ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

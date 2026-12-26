@@ -5,7 +5,7 @@ param([string] $OutputDir = (Join-Path $PSScriptRoot '../dist'))
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $version=([xml](Get-Content -Raw -LiteralPath (Join-Path $root 'src/AnimeDesk.csproj'))).Project.PropertyGroup[0].Version
-$entries=@('LICENSE','LICENSE-AUDIT.md','licenses/MiSans-Agreement.pdf','.gitattributes','README_EN.md','USAGE.md','CHANGELOG.md','CONTRIBUTING.md','docs/empty-library.png','README.md','DEVELOPMENT.md','THIRD-PARTY.md','.gitignore','packaging/README.md','tests/BackupChecks/README.md')
+$entries=@('.github/workflows/windows.yml','build/hooks/pre-push','build/SourceGuard.py','LICENSE','LICENSE-AUDIT.md','licenses/MiSans-Agreement.pdf','.gitattributes','README_EN.md','USAGE.md','CHANGELOG.md','CONTRIBUTING.md','docs/empty-library.png','README.md','DEVELOPMENT.md','THIRD-PARTY.md','.gitignore','packaging/README.md','tests/BackupChecks/README.md')
 $allow=@{
     'src'=@('.cs','.csproj','.xaml','.manifest','.md','.ico','.png','.json','.props')
     'tests'=@('.cs','.csproj','.ps1','.py')
@@ -24,7 +24,7 @@ foreach($dir in $allow.Keys) {
         if($f.Extension -notin $allow[$dir]){continue}
         if($f.Extension -eq '.json' -and $relative -notin 'src/packages.lock.json','build/native/lock.json','build/native/payload.json'){continue}
         if($f.Extension -eq '.props' -and $relative -ne 'src/Fonts/UiFonts.props'){continue}
-        if($dir -eq 'build' -and $f.Extension -ne '.ps1' -and $relative -notmatch '^build/native/(core\.py|Sources\.py|ffmpeg\.sh|lock\.json|payload\.json|README\.md|notices/(libass-0\.17\.5-COPYING|libdovi-RUST-NOTICES|libplacebo-shaderc-NOTICES)\.txt)$'){continue}
+        if($dir -eq 'build' -and $f.Extension -ne '.ps1' -and $relative -notmatch '^build/native/(core\.py|Sources\.py|ci-requirements\.txt|ffmpeg\.sh|lock\.json|payload\.json|README\.md|notices/(libass-0\.17\.5-COPYING|libdovi-RUST-NOTICES|libplacebo-shaderc-NOTICES)\.txt)$'){continue}
         if($f.Extension -in '.png','.ico' -and $dir -eq 'src' -and $relative -notmatch '^src/Art/'){continue}
         $entries+=$relative
     }

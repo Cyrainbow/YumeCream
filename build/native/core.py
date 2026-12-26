@@ -35,7 +35,13 @@ def download(url, target, expected, offline):
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
         tmp = Path(f.name)
     try:
-        for site in [url, url.replace('repo.msys2.org/', 'mirror.msys2.org/')]:
+        sites = [url]
+        origin = 'https://repo.msys2.org/'
+        if url.startswith(origin):
+            sites.extend(host + url[len(origin):] for host in (
+                'https://mirror.msys2.org/', 'https://mirrors.dotsrc.org/msys2/',
+                'https://mirrors.tuna.tsinghua.edu.cn/msys2/'))
+        for site in sites:
             p = subprocess.run(['curl.exe', '--disable', '-fsSL', '--proto', '=https',
                                 '--connect-timeout', '15', '--max-time', '300',
                                 '--retry', '2', '-o', str(tmp), site])

@@ -1,0 +1,104 @@
+"""Validate the independent YumeCream history and the exact source release inventory."""
+from pathlib import Path
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import zipfile
+
+BASE = '63c42095092f089e36394f3e4b60aaeb74701346'
+TREE = '52813c67be6ed6b859df193087ed033bd34f95fb'
+BINARY = {'src/Art/YumeCream-A4.png', 'src/Art/YumeCream.ico', 'docs/empty-library.png',
+          'licenses/MiSans-Agreement.pdf'}
+SPECIAL = {'LICENSE', '.gitattributes', '.gitignore', 'build/hooks/pre-push',
+           '.github/workflows/windows.yml', 'src/packages.lock.json', 'build/native/lock.json',
+           'build/native/payload.json'}
+SUFFIXES = {'.cs', '.csproj', '.manifest', '.md', '.ps1', '.py', '.props', '.xaml',
+            '.nsi', '.sh', '.txt'}
+SECRET = re.compile(rb'gh[pousr]_[A-Za-z0-9_]{32,}|github_pat_[A-Za-z0-9_]{44,}|'
+                    rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|'
+                    rb'(?i:[a-z]:[\\/]+(?:users|documents and settings)[\\/]+|/(?:home|Users)/[^/\s]+/)')
+os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args])
+
+
+def require(test, message):
+    if not test:
+        raise SystemExit('Source check failed: ' + message)
+
+
+def files(revision):
+    result = {}
+    for record in git('ls-tree', '-rz', revision).rstrip(b'\0').split(b'\0'):
+        header, raw = record.split(b'\t', 1)
+        path = raw.decode('utf-8')
+        mode, kind, oid = header.decode().split()
+        require(kind == 'blob' and mode in ('100644', '100755'), 'link or submodule: ' + path)
+        require(path in BINARY or path in SPECIAL or Path(path).suffix.lower() in SUFFIXES,
+                'review file type: ' + path)
+        require(not set(path.lower().split('/')) & {'data', 'bin', 'obj', '.work', '.tools',
+                'dist', 'artifacts', 'backups', 'cache', 'shots', 'node_modules'}, 'local data: ' + path)
+        result[path] = oid
+    return result
+
+
+def check(revision, archive=None):
+    require(re.fullmatch(r'[0-9a-f]{40}', revision), 'expected a full object id')
+    tip = git('rev-parse', '--verify', revision + '^{commit}').strip().decode()
+    require(git('rev-parse', '--is-shallow-repository').strip() == b'false', 'full clone required')
+    roots = git('rev-list', '--max-parents=0', tip).decode().splitlines()
+    require(roots == [BASE], 'unrelated history or pre-migration tag')
+    require(git('rev-parse', BASE + '^{tree}').strip().decode() == TREE, 'wrong base tree')
+    baseline = files(BASE)
+    seen = set(baseline.values())
+    changed = {}
+    for rev in git('rev-list', BASE + '..' + tip).decode().splitlines():
+        for path, oid in files(rev).items():
+            if path in BINARY:
+                require(oid == baseline[path], 'review changed binary resource: ' + path)
+            if oid not in seen:
+                changed[oid] = path
+                seen.add(oid)
+    if changed:
+        data = subprocess.check_output(['git', 'cat-file', '--batch'],
+                                      input=('\n'.join(changed) + '\n').encode())
+        offset = 0
+        for oid, path in changed.items():
+            header = data.index(b'\n', offset)
+            actual, kind, size = data[offset:header].decode().split()
+            require(actual == oid and kind == 'blob' and int(size) < 2_000_000, 'review size: ' + path)
+            offset = header + 1 + int(size)
+            body = data[header+1:offset]
+            offset += 1
+            require(b'\0' not in body and not SECRET.search(body), 'binary, secret or profile path: ' + path)
+            body.decode('utf-8-sig')
+    inventory = files(tip)
+    if archive:
+        with zipfile.ZipFile(archive) as z:
+            require(len(z.namelist()) == len(inventory) and
+                    set(z.namelist()) == {'YumeCream/' + k for k in inventory}, 'archive file list')
+            for path, oid in inventory.items():
+                body = z.read('YumeCream/' + path)
+                actual = hashlib.sha1(b'blob %d\0' % len(body) + body).hexdigest()
+                require(actual == oid, 'archive differs from commit: ' + path)
+    print(f'PASS verified source root and {len(inventory)} files at {tip}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pre-push', action='store_true')
+    parser.add_argument('--archive', type=Path)
+    args = parser.parse_args()
+    if args.pre_push:
+        for line in sys.stdin:
+            _, local, ref, _ = line.split()
+            require(ref.startswith(('refs/heads/', 'refs/tags/')), 'unknown ref type')
+            if local != '0' * 40:
+                check(local)
+    else:
+        check(git('rev-parse', 'HEAD').strip().decode(), args.archive)
