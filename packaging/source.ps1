@@ -41,7 +41,7 @@ foreach($name in $entries) {
         throw "Profile path in $name"
     }
 }
-$dist=[IO.Path]::GetFullPath($OutputDir)
+$dist=[IO.Path]::GetFullPath($OutputDir,$PWD.Path)
 $null=[IO.Directory]::CreateDirectory($dist)
 $file=Join-Path $dist "YumeCream-$version-Source.zip"
 $temp=$file+'.'+[guid]::NewGuid().ToString('N')+'.tmp'

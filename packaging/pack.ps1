@@ -135,7 +135,7 @@ if ($ValidateOnly) {
 $MakeNsis = (Get-Item -LiteralPath $MakeNsis).FullName
 $work = Join-Path $root ('.work/packaging/build-' + [guid]::NewGuid().ToString('N'))
 $bundle = Join-Path $work 'YumeCream'
-$OutputDir = [IO.Path]::GetFullPath($OutputDir)
+$OutputDir = [IO.Path]::GetFullPath($OutputDir,$PWD.Path)
 if ($OutputDir.StartsWith($PublishDir, [StringComparison]::OrdinalIgnoreCase)) {throw 'Choose an output folder outside the publish directory.'}
 $null = New-Item -Path $OutputDir -ItemType Directory -Force
 $null = New-Item -Path $bundle -ItemType Directory -Force
