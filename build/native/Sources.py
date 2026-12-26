@@ -12,7 +12,6 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import zstandard
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -32,6 +31,7 @@ SOURCE_HASHES = {
     'fontconfig-2.18.4-1': '7168fb268671f92ab62864302aaec737c93dbeff514509c31dbff38a717745b6',
     'freetype-2.15.0-1': '2f09c60b72bd249642d055aa5a34edf2577392e592415f3f4730dd37990b47ad',
     'fribidi-1.0.18-1': '7cd0b6290516a7d61b1508d79c18d2661170a0e3189582ded99bd9879cc159b2',
+    'gcc-16.2.0-7': 'bdd1b2cd820cd67d38b42a174180bdd589b80b97af1a8b042d6c4da9176bac93',
     'gcc-16.2.0-9': '6792c1ac9ce1eced76344571f495713f02beb0df87a8eed50e779fdcfd4f211f',
     'gettext-1.0-1': 'cca0d0c8f60353faccc5ad40405240014e4a7ccc8b1c6ca9f4626aef3097d26e',
     'glib2-2.90.3-2': 'd9883f22598ed0732ab05ee57dc9600fc70e191c69dce3ff0b7e96bb5ad35539',
@@ -48,6 +48,7 @@ SOURCE_HASHES = {
     'libunibreak-7.0-1': '3d51ed18b20deb475c6947ea8fdabb7d6107962e2e6e690de90e5227537728ad',
     'pcre2-10.50-2': 'b0f7d8e35e348dae41eca74ac31b98cf68eac55393c594ed1cd812710d57d9cc',
     'python-glad-2.0.8-3': '98be4ed02dca83b0fec6e80db14441a37bdbfb0d47895f596cc841fffe7e567f',
+    'rust-1.101.0-1': '7655f5c36cc132ce86c68b94379f6bfd1563aaeb2fe734652e2f48cb2a79ea41',
     'shaderc-2026.5-1': '7770057cc1e661530b2dc3be1ba70c154c80cfcac882f97b29a4a86dffd032e9',
     'spirv-cross-1~1.4.370.0-1': '7c1f460768dbb3adc9ad714e753ca3939fca4d3c53a44e30767a7c65a0d1f7c8',
     'spirv-headers-2~1.4.363.0-1': '261200e7faf30b0cdfd8a6987543c3ab62710e8eb29d727313518d3e7c363f07',
@@ -64,7 +65,8 @@ SOURCE_HASHES = {
 
 # Selected static libraries, headers and generators in the respective BUILDINFOs.
 RELATED = {
-    'shaderc': ('glslang', 'spirv-tools', 'spirv-headers'),
+    'libdovi': ('rust',),
+    'shaderc': ('gcc', 'glslang', 'spirv-tools', 'spirv-headers'),
     'glslang': ('spirv-tools',),
     'spirv-tools': ('spirv-headers',),
     'libplacebo': ('xxhash', 'fast_float', 'python-glad', 'vulkan-headers'),
@@ -101,6 +103,7 @@ def fetch(path, url, digest, offline):
 
 
 def members(path):
+    import zstandard
     with path.open('rb') as src, zstandard.ZstdDecompressor().stream_reader(src) as stream:
         with tarfile.open(fileobj=stream, mode='r|') as archive:
             for item in archive:
@@ -159,6 +162,36 @@ def inspect_source(path, key, records):
     return dict(upstream=upstream, top_level_sha256=digests)
 
 
+def crate_sources():
+    crates = {}
+    notice = (HERE / RUST_NOTICE).read_text('utf8')
+    for url, digest in re.findall(r'(https://static\.crates\.io/crates/[\w-]+/[\w.+-]+\.crate)\s+SHA256: ([0-9a-f]{64})', notice):
+        file = url.rsplit('/', 1)[1]
+        crates[file] = dict(path='crates/' + file, url=url, sha256=digest)
+    check(len(crates) == 38, 'Review libdovi Rust sources')
+    return crates
+
+
+def verify_index(path, version):
+    # The release check separately hashes every member. Bind the listed digests to
+    # the reviewed project inputs rather than accepting an archive's own claims.
+    with zipfile.ZipFile(path) as archive:
+        for name in ('sources.json', 'README.txt'):
+            check(archive.getinfo(name).file_size <= 2_000_000, f'Unexpected index size: {name}')
+        index = json.loads(archive.read('sources.json'))
+        check(index['version'] == version, 'Incorrect version')
+        check(archive.read('README.txt') == README.format(version=version).encode(), 'Unexpected instructions')
+    check(index['sources'] == json.loads((HERE / 'lock.json').read_text('utf8'))['sources'], 'Wrong source revisions')
+    check(index['rust'] == crate_sources(), 'Unexpected Rust sources')
+    check(index['msys2'].keys() == SOURCE_HASHES.keys(), 'Unexpected MSYS2 source inventory')
+    for key, digest in SOURCE_HASHES.items():
+        item = index['msys2'][key]
+        file = f'mingw-w64-{key}.src.tar.zst'
+        check(item['path'] == 'msys2/' + file and item['url'] == BASE_URL + file and item['sha256'] == digest,
+              f'Unverified archived source: {key}')
+    print(f'PASS pinned upstream archives, {len(SOURCE_HASHES)} MSYS2 sources and {len(index["rust"])} Rust crates')
+
+
 def collect(args):
     manifest = args.build / 'core/manifest.json'
     data = json.loads(manifest.read_text('utf8'))
@@ -183,20 +216,16 @@ def collect(args):
         check(pkg['recipe'] == BASE_URL + f'mingw-w64-{key}.src.tar.zst', f'Wrong recipe URL: {key}')
         matched[key].append(dict(package=pkg['name'], pkgbuild_sha256sum=values(info, 'pkgbuild_sha256sum')[0]))
         for dep in RELATED.get(pkg['name'].removeprefix(PREFIX), ()):
-            [installed] = [s for s in values(info, 'installed') if s.startswith(PREFIX + dep + '-')]
+            [installed] = [s for s in values(info, 'installed') if re.match(re.escape(PREFIX + dep + '-') + r'\d', s)]
             related[installed.removeprefix(PREFIX).removesuffix('-any')].append(pkg['name'])
     check(matched.keys() | related.keys() == SOURCE_HASHES.keys(), 'Review MSYS2 source pins')
 
-    recipes, crates = {}, {}
+    recipes = {}
     for key, digest in SOURCE_HASHES.items():
         file = f'mingw-w64-{key}.src.tar.zst'
         recipes[key] = dict(path='msys2/' + file, url=BASE_URL + file, sha256=digest,
                             verified_buildinfo=matched.get(key, []), installed_for=related.get(key, []))
-    notice = (HERE / RUST_NOTICE).read_text('utf8')
-    for url, digest in re.findall(r'(https://static\.crates\.io/crates/[\w-]+/[\w.+-]+\.crate)\s+SHA256: ([0-9a-f]{64})', notice):
-        file = url.rsplit('/', 1)[1]
-        crates[file] = dict(path='crates/' + file, url=url, sha256=digest)
-    check(len(crates) == 38, 'Review libdovi Rust sources')
+    crates = crate_sources()
     with ThreadPoolExecutor(6) as pool:
         jobs = []
         for item in [*recipes.values(), *crates.values()]:
@@ -223,6 +252,8 @@ README = """YumeCream {version} Windows x64 播放内核源码材料
   verified_buildinfo 记录由锁定二进制包 .BUILDINFO 核对的 PKGBUILD 哈希。
   installed_for 仅表明该版本出现在指明软件包的构建环境中，不能证明最终链接了哪些代码。
   shaderc 构建记录所列 SPIRV-Tools 1.4.363.0 和本地工具链的 1.4.370.0 均有保留。
+  shaderc 构建环境的 GCC 16.2.0-7 与随包动态库对应的 16.2.0-9 分别归档。
+  libdovi 构建环境的 Rust 1.101.0-1 源包含标准库、上游许可、构建配置和 MSYS2 补丁。
   附加源包只核对 .BUILDINFO 所列版本、源包哈希和配方元数据，未独立比对其二进制。
   top_level_sha256 为源包顶层文件的实测哈希。普通输入已与 .SRCINFO 哈希比对。
   SKIP 表示上游未提供文件哈希。未做签名验证，未另行重算 Git 仓库快照的配方哈希。
@@ -279,7 +310,9 @@ def write_zip(output, paths, index):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build', type=Path, required=True, help='Contains core/manifest.json and sources/')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--verify-index', type=Path, help='Check the ZIP inventory against project pins')
+    source.add_argument('--build', type=Path, help='Contains core/manifest.json and sources/')
     parser.add_argument('--version', required=True)
     parser.add_argument('--archives', type=Path, default=ROOT / '.work/oss/archives')
     parser.add_argument('--cache', type=Path, default=WORK / 'cache')
@@ -288,6 +321,9 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}(?:-[\w.-]+)?', args.version):
         parser.error('Expected a release version such as 1.2.3')
+    if args.verify_index:
+        verify_index(args.verify_index, args.version)
+        return
     output = args.output
     if output.is_dir() or output.suffix.lower() != '.zip':
         output /= f'YumeCream-{args.version}-CoreSources.zip'

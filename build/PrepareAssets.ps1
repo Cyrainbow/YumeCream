@@ -34,6 +34,8 @@ try {
         if (!$entry -or (Get-EntryHash $entry) -ne $payload[$name].Hash) { throw "Portable build mismatch: $name" }
     }
 } finally { $portable.Dispose() }
+python -B "$PSScriptRoot/native/Sources.py" --verify-index $CoreSources --version $version
+if ($LASTEXITCODE) { throw 'Unverified native source index.' }
 $zip = [IO.Compression.ZipFile]::OpenRead($CoreSources)
 try {
     $index = Read-ZipText $zip 'sources.json' | ConvertFrom-Json -AsHashtable
@@ -55,8 +57,7 @@ try {
         if ($line -notmatch '^([\da-f]{64})  (.+)$') { throw 'Malformed core source checksums.' }
         $sums.Add($Matches[2],$Matches[1])
     }
-    if ($index.msys2.Count -ne 37 -or $index.rust.Count -ne 38 -or
-        $sums.Count -ne $expect.Count+2 -or $zip.Entries.Count -ne $sums.Count+1) {
+    if ($sums.Count -ne $expect.Count+2 -or $zip.Entries.Count -ne $sums.Count+1) {
         throw 'Unexpected dependency count. Review the source inventory for the pinned native build.'
     }
     foreach ($name in @($expect.Keys) + @('README.txt','sources.json')) {
