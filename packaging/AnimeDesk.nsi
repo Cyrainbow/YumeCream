@@ -16,7 +16,11 @@ SetCompressor zlib
 !define UNREG "Software\Microsoft\Windows\CurrentVersion\Uninstall\AnimeDesk"
 !define BOOT "Software\Microsoft\Windows\CurrentVersion\Run"
 
+!ifdef LEAN
+Name "${PRODUCT} ${VERSION} Lean"
+!else
 Name "${PRODUCT} ${VERSION}"
+!endif
 OutFile "${SETUP}"
 InstallDir "${DEFAULT_DIR}"
 ShowInstDetails nevershow
@@ -39,7 +43,11 @@ VIAddVersionKey /LANG=2052 "LegalCopyright" "${PRODUCT} contributors"
 SetFont /LANG=2052 "Microsoft YaHei UI" 9
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安装 ${PRODUCT}"
+!ifdef LEAN
+!define MUI_WELCOMEPAGE_TEXT "此版本使用本机字体。请先安装微软 .NET 10 Desktop Runtime（x64）。$\r$\n$\r$\n仅为当前用户安装到 $INSTDIR。个人资料保存在本机。$\r$\n$\r$\n更新前请在设置中备份资料，退出播放器及托盘图标。"
+!else
 !define MUI_WELCOMEPAGE_TEXT "仅为当前 Windows 用户安装到 $INSTDIR。$\r$\n$\r$\n新建资料库保存在 $LOCALAPPDATA\${PRODUCT}。升级时沿用原来的个人资料库。$\r$\n$\r$\n更新前请在设置中备份资料，退出播放器及托盘图标。"
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -169,6 +177,13 @@ Section "${PRODUCT}（必选）" SecApp
   IfFileExists "$INSTDIR\*.*" 0 prepare
   IfFileExists "$INSTDIR\portable.flag" conflict 0
   IfFileExists "$INSTDIR\Data\*.*" conflict 0
+!ifdef LEAN
+  ; A Lean uninstall manifest cannot account for a previous self-contained runtime.
+  ${If} ${FileExists} "$INSTDIR\coreclr.dll"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "请先卸载自带运行环境的版本，再安装此版本。卸载会保留个人资料。" /SD IDOK
+    Abort
+  ${EndIf}
+!endif
   ReadRegStr $0 HKCU "${UNREG}" "InstallLocation"
   ${If} $0 != $INSTDIR
   ${OrIfNot} ${FileExists} "$INSTDIR\Uninstall.exe"
@@ -275,7 +290,11 @@ Function .onInit
 FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+!ifdef LEAN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "程序与播放组件。需另行安装 .NET 10 Desktop Runtime（x64）。"
+!else
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "程序、播放组件与运行环境。默认在开始菜单创建入口。"
+!endif
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "为当前用户添加快捷方式。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 

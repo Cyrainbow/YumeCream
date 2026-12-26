@@ -98,6 +98,9 @@ if __name__ == '__main__':
         for line in sys.stdin:
             _, local, ref, _ = line.split()
             require(ref.startswith(('refs/heads/', 'refs/tags/')), 'unknown ref type')
+            require(not re.fullmatch(r'refs/tags/v0\.(?:1\.[0-4]|2\.[0-9])', ref), 'retired tag')
+            if ref == 'refs/tags/v0.2.10':
+                require(local == BASE, 'protected initial tag')
             if local != '0' * 40:
                 check(local)
     else:

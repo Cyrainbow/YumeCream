@@ -2,6 +2,23 @@
 
 项目当前版本为 0.2.10。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
 
+## 首次协作与自动验证
+
+从当前仓库进行完整克隆。初始标签为 `v0.2.10`，唯一根提交是 `63c42095092f089e36394f3e4b60aaeb74701346`。不要将旧仓库设为新远端、批量推送引用或重写初始标签。移植修复时请审阅差异，避免引入旧的父提交。
+
+在 Windows x64 上安装 Git、Python 3.12、PowerShell 7 和 .NET SDK 10.0.405。用 PowerShell 在仓库根目录执行以下命令。离线构建需要事先还原依赖。
+
+~~~powershell
+./build/EnableSourceGuard.ps1
+./build/CheckWindows.ps1
+./packaging/source.ps1 -OutputDir artifacts/source-check
+./build/SourceDraft.ps1 -Directory artifacts/source-check
+~~~
+
+- 第一条命令只为本地仓库安装推送前检查。它检查待推送提交的历史起点、文件类型、二进制资源和部分敏感信息。仓库移动或检查脚本升级后请重新安装。已有自定义钩子时须手动整合。其他克隆和跳过钩子的推送不受保护，请在推送前自行查看暂存差异和目标引用。云端检查发生在推送后。
+- 向 main 推送和提交合并请求会触发 [Windows 工作流](.github/workflows/windows.yml)。构建使用本机字体，跳过原生内核，检查第三方声明、库管理、离线资料及备份恢复，并逐文件核对源码包是否与提交一致。私有库中除合并请求外，短期留存源码包、校验文本及发布说明草稿一天。草稿仅是 Markdown 文件。
+- 在私有库的 Actions 中打开 YumeCream Windows，使用 Run workflow 选择 main 并勾选打包。通过前述检查后，临时 Windows 主机将编译 FFmpeg 和 libmpv，分别生成默认版与 Lean 的安装包和便携包，解包比对，用合成视频做软件解码测试。临时主机还会静默安装、覆盖安装、检查不兼容的升级、卸载并核对模拟资料。摘要记录包的 SHA-256。测试后不保留二进制包。显卡、标准账户和交互式安装测试需另行执行。工作流只有读取仓库权限，不创建标签、Release 或改变仓库可见性。
+
 ## 代码地图
 
 | 目录或文件 | 职责 |
@@ -96,7 +113,7 @@ RunScaleChecks.ps1 分别为 100、1,000、5,000、10,000 个模拟季度启动�
 & ./packaging/source.ps1 -OutputDir artifacts/Release-0.2.10
 ~~~
 
-`Release.ps1` 从项目读取版本号，在独立的 `.work/release-*` 和 `artifacts/publish-*` 目录完成锁定还原、构建和发布。可用 `-MakeNsis` 指向 makensis.exe。安装版和便携版均附带程序说明、运行时、内核清单和许可材料。验证成品后，按[源码材料说明](build/native/README.md#生成内核源码包)生成配套的 CoreSources.zip。关于产物、验证范围和安装升级的说明见[打包文档](packaging/README.md)。
+`Release.ps1` 从项目读取版本号，在独立的 `.work/release-*` 和 `artifacts/publish-*` 目录完成锁定还原、构建和发布。可用 `-MakeNsis` 指向 makensis.exe。默认安装版和便携版均附带程序说明、运行时、内核清单和许可材料。精简版使用 `-Lean`，运行时由用户安装。验证成品后，按[源码材料说明](build/native/README.md#生成内核源码包)生成配套的 CoreSources.zip。关于产物、验证范围和安装升级的说明见[打包文档](packaging/README.md)。
 
 需要测试交互窗口时，在隔离桌面上执行 `./tests/WindowChecks.ps1 -AppDir ./src/bin/Release/net10.0-windows/win-x64`。请先完成上面的普通 Release 编译。
 
@@ -120,4 +137,4 @@ RunScaleChecks.ps1 分别为 100、1,000、5,000、10,000 个模拟季度启动�
 & ./build/New-PrivateDraft.ps1 -CoreDir artifacts/local-core -CoreSources artifacts/Release-0.2.10/YumeCream-0.2.10-CoreSources.zip
 ~~~
 
-用实际草稿目录再次运行 `VerifyPackages.ps1`。仅在明确授权上传时追加 `-Upload -Repository 用户名/仓库名`。该操作需要已经认证的 GitHub CLI。脚本核对私有仓库和远端标签指向，仅创建草稿，保留仓库可见性和既有版本。上传中断后先检查残留草稿及附件校验值。候选文件不得向公开仓库上传。
+用实际草稿目录再次运行 `VerifyPackages.ps1`。只有 Lean 版可创建远端私有草稿。完成许可复核且明确授权上传后，才可在匹配的新标签上追加 `-Lean -Upload -Repository Cyrainbow/YumeCream`。该操作需要已经认证的 GitHub CLI。脚本核对私有仓库和远端标签指向，仅创建草稿，保留仓库可见性和既有版本。上传中断后先检查残留草稿及附件校验值。候选文件不得向公开仓库上传。

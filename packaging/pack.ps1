@@ -6,7 +6,8 @@ param(
     [string] $OutputDir = (Join-Path $PSScriptRoot '../dist'),
     [ValidatePattern('^\d+\.\d+\.\d+$')][string] $Version = ([xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/AnimeDesk.csproj'))).Project.PropertyGroup[0].Version,
     [string] $MakeNsis = (Join-Path $PSScriptRoot '../.tools/nsis/nsis-3.13/Bin/makensis.exe'),
-    [switch] $ValidateOnly
+    [switch] $ValidateOnly,
+    [switch] $Lean
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -25,13 +26,22 @@ foreach ($relative in $native.Keys) {
         $parent = [IO.Path]::GetDirectoryName($parent)
     }
 }
-$required = 'YumeCream.exe','YumeCream.dll','YumeCream.deps.json','YumeCream.runtimeconfig.json','libmpv-2.dll','e_sqlite3.dll','coreclr.dll','PresentationFramework.dll'
+$required = 'YumeCream.exe','YumeCream.dll','YumeCream.deps.json','YumeCream.runtimeconfig.json','libmpv-2.dll','e_sqlite3.dll'
 $required += @($native.Keys)
 $locales = 'cs','de','es','fr','it','ja','ko','pl','pt-BR','ru','tr','zh-Hans','zh-Hant'
 $docs = 'README.md','USAGE.md','THIRD-PARTY.md','LICENSE','LICENSE-AUDIT.md'
 $agreement = 'licenses\MiSans-Agreement.pdf'
 $required += $docs
-$required += $agreement
+if ($Lean) {
+    # Only the application and the five SQLite binaries accompany the verified native core.
+    $leanBinaries = 'YumeCream.exe','YumeCream.dll','e_sqlite3.dll','Microsoft.Data.Sqlite.dll',
+                    'SQLitePCLRaw.batteries_v2.dll','SQLitePCLRaw.core.dll','SQLitePCLRaw.provider.e_sqlite3.dll'
+    $required += $leanBinaries
+    $excludedRuntime = 'coreclr.dll','Microsoft.DiaSymReader.Native.amd64.dll','PresentationNative_cor3.dll',
+                       'vcruntime140_cor3.dll','wpfgfx_cor3.dll','D3DCompiler_47_cor3.dll'
+} else {
+    $required += $agreement,'coreclr.dll','PresentationFramework.dll'
+}
 $licenseFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'licenses') -File -Filter '*.txt' | ForEach-Object { 'licenses\' + $_.Name })
 $required += $licenseFiles
 $files = [Collections.Generic.List[string]]::new()
@@ -39,6 +49,9 @@ foreach ($item in Get-ChildItem -LiteralPath $PublishDir -Recurse -Force) {
     $relative = [IO.Path]::GetRelativePath($PublishDir,$item.FullName)
     if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw "Link in publish directory: $relative" }
     if ($relative.IndexOfAny([char[]]('$' + [char]10 + [char]13)) -ge 0) { throw "Unexpected path: $relative" }
+    if ($Lean -and ($item.Name -in $excludedRuntime -or $relative -eq $agreement)) {
+        throw "Unexpected bundled dependency in Lean build: $relative"
+    }
     if ($item.PSIsContainer) {
         if ($relative -notin $locales -and !$noticeDirs.Contains($relative)) { throw "Unexpected publish directory: $relative" }
     } elseif ($item.Extension -ine '.pdb') {
@@ -46,7 +59,7 @@ foreach ($item in Get-ChildItem -LiteralPath $PublishDir -Recurse -Force) {
     }
 }
 foreach ($file in $required) {
-    if ($file -notin $files) { throw "Missing win-x64 self-contained runtime or app file: $file" }
+    if ($file -notin $files) { throw "Missing required win-x64 file: $file" }
 }
 
 # Managed runtime and apphost. Native files are independently pinned above.
@@ -56,6 +69,19 @@ if ($target -isnot [string] -or !$target.EndsWith('/win-x64') -or !$deps.targets
     throw 'YumeCream.deps.json does not declare a win-x64 runtime target.'
 }
 if (!$deps.targets[$target].Contains("YumeCream/$Version")) { throw 'Application version does not match package version.' }
+if ($Lean) {
+    $config = Get-Content -Raw -LiteralPath (Join-Path $PublishDir 'YumeCream.runtimeconfig.json') | ConvertFrom-Json -AsHashtable
+    $runtime = $config.runtimeOptions
+    if ($runtime.tfm -ne 'net10.0' -or $runtime.includedFrameworks -or $runtime.frameworks.Count -ne 2 -or
+        $deps.libraries.Keys -match '^runtimepack\.' -or $deps.targets[$target].Keys -match '^runtimepack\.') {
+        throw 'Lean requires framework-dependent .NET 10 output without bundled runtime packs.'
+    }
+    foreach ($framework in 'Microsoft.NETCore.App','Microsoft.WindowsDesktop.App') {
+        if (@($runtime.frameworks | Where-Object { $_.name -eq $framework -and $_.version -match '^10\.0\.\d+$' }).Count -ne 1) {
+            throw "Missing external .NET 10 framework: $framework"
+        }
+    }
+}
 $binaries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $null = $binaries.Add('YumeCream.exe')
 foreach ($library in $deps.targets[$target].Values) {
@@ -87,6 +113,7 @@ foreach ($relative in $files) {
         if ($contents -match $profilePattern -or $contents -match '\x00') { throw "Unexpected contents in publish documentation or configuration: $relative" }
         continue
     }
+    if ($Lean -and $relative -notin $leanBinaries) { throw "Unexpected Lean file: $relative" }
     $folder = [IO.Path]::GetDirectoryName($relative)
     $name = [IO.Path]::GetFileName($relative)
     $resource = $folder -in $locales -and $name.EndsWith('.resources.dll',[StringComparison]::OrdinalIgnoreCase) -and
@@ -97,8 +124,9 @@ foreach ($relative in $files) {
         if ($binary.ReadByte() -ne 77 -or $binary.ReadByte() -ne 90) { throw "Invalid Windows binary: $relative" }
     } finally { $binary.Dispose() }
 }
+& (Join-Path $root 'build/LicenseCheck.ps1') -PublishDir $PublishDir -Lean:$Lean
 . (Join-Path $root 'build/MiSans.Resources.ps1')
-Assert-YumeCreamFontResources -Directory $PublishDir -Embedded $true
+Assert-YumeCreamFontResources -Directory $PublishDir -Embedded (!$Lean)
 if ($ValidateOnly) {
     Write-Output "Validated $($files.Count) files in the win-x64 publish directory."
     return
@@ -134,11 +162,14 @@ try {
     if ((Get-FileHash -LiteralPath $icon).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root 'src/Art/YumeCream.ico')).Hash) {
         throw 'Rebuild src/Art/YumeCream.ico with build/icon.ps1 before publishing.'
     }
-    $setupName = "YumeCream-$Version-Setup.exe"
-    $portableName = "YumeCream-$Version-Portable.zip"
+    $prefix = "YumeCream-$Version"
+    $defines = @()
+    if ($Lean) { $prefix += '-Lean'; $defines += '/DLEAN' }
+    $setupName = "$prefix-Setup.exe"
+    $portableName = "$prefix-Portable.zip"
     $setup = Join-Path $work $setupName
     $check = Join-Path $root 'tests/IconChecks.ps1'
-    & $MakeNsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DBUILD=$work" "/DSETUP=$setup" "/DICONCHECK=$check" "/DPWSH=$PSHOME\pwsh.exe" (Join-Path $PSScriptRoot 'AnimeDesk.nsi')
+    & $MakeNsis /V2 /INPUTCHARSET UTF8 @defines "/DVERSION=$Version" "/DBUILD=$work" "/DSETUP=$setup" "/DICONCHECK=$check" "/DPWSH=$PSHOME\pwsh.exe" (Join-Path $PSScriptRoot 'AnimeDesk.nsi')
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $setup)){ throw "Installer compiler failed ($LASTEXITCODE)" }
     & $check -Exe (Join-Path $bundle 'YumeCream.exe') -Setup $setup -Ico $icon
     [IO.File]::WriteAllBytes((Join-Path $bundle 'portable.flag'),[byte[]]@())

@@ -181,7 +181,7 @@ internal sealed partial class Shell
                 version.VerticalAlignment=VerticalAlignment.Center;
                 p=Stack(Row(ApplicationLogo(42).Pad(0,0,10,0),version).Pad(0,0,0,8));
                 cards.Children.Add(Panel(p,Design.Sheet,18).Pad(0,0,12,12));
-                Help($"Windows x64   ·   {(App.Portable?"便携版":"安装版")}   ·   本地预览版\n\n{Design.FontNotice}\n采用 .NET 10、WPF、libmpv 和 SQLite。升级前建议先完整备份。");
+                Help($"Windows x64   ·   {(App.Portable?"便携版":"安装版")}   ·   本地预览版\n\n{Design.FontNotice}\n采用 .NET 10、WPF、libmpv 和 SQLite。\n可选番剧资料来自 Bangumi 番组计划，使用条款见程序目录 THIRD-PARTY.md。升级前建议先完整备份。");
                 ActionButton("打开本地数据目录",()=>OpenFolder(App.Root));ActionButton("打开程序目录",()=>OpenFolder(AppContext.BaseDirectory));
                 break;
         }

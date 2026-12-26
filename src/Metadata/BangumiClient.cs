@@ -84,7 +84,7 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
             return h;
         }
         var c = new HttpClient(handlerFactory?.Invoke() ?? CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan };
-        c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", $"YumeCream/{typeof(BangumiClient).Assembly.GetName().Version?.ToString(3)} (Windows)");
+        c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", $"Cyrainbow/YumeCream/{typeof(BangumiClient).Assembly.GetName().Version?.ToString(3)} (Windows) (https://github.com/Cyrainbow/YumeCream)");
         return c;
     }
 

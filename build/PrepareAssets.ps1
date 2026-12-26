@@ -4,12 +4,14 @@
 param(
     [Parameter(Mandatory)][string]$OutputDir,
     [Parameter(Mandatory)][string]$CoreSources,
+    [switch]$Lean,
     [string]$CoreDir = (Join-Path $PSScriptRoot '../artifacts/local-core')
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $version = ([xml](Get-Content -Raw "$root/src/AnimeDesk.csproj")).Project.PropertyGroup[0].Version
 $prefix = "YumeCream-$version"
+$binaryPrefix = if ($Lean) { "$prefix-Lean" } else { $prefix }
 $OutputDir = (Get-Item -LiteralPath $OutputDir).FullName
 $CoreSources = (Get-Item -LiteralPath $CoreSources).FullName
 $target = Join-Path $OutputDir "$prefix-CoreSources.zip"
@@ -25,7 +27,7 @@ function Get-EntryHash($entry) {
     try { return (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
     finally { $stream.Dispose() }
 }
-$portable = [IO.Compression.ZipFile]::OpenRead((Join-Path $OutputDir "$prefix-Portable.zip"))
+$portable = [IO.Compression.ZipFile]::OpenRead((Join-Path $OutputDir "$binaryPrefix-Portable.zip"))
 try {
     foreach ($name in $payload.Keys) {
         $entry = $portable.GetEntry('YumeCream/' + $name.Replace('\','/'))
@@ -73,8 +75,7 @@ if ($CoreSources -ine $target) {
     } else { [IO.File]::Copy($CoreSources,$target,$false) }
 }
 & "$root/packaging/source.ps1" -OutputDir $OutputDir | Out-Null
-$lines = foreach ($suffix in 'Setup.exe','Portable.zip','Source.zip','CoreSources.zip') {
-    $name = "$prefix-$suffix"
+$lines = foreach ($name in "$binaryPrefix-Setup.exe","$binaryPrefix-Portable.zip","$prefix-Source.zip","$prefix-CoreSources.zip") {
     $file = Join-Path $OutputDir $name
     & 7z.exe t -bd $file | Out-Null
     if ($LASTEXITCODE) { throw "Invalid archive: $name" }

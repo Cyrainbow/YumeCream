@@ -8,6 +8,7 @@ Push-Location $root
 try {
     $out = Join-Path $root ('.work/checks-' + [guid]::NewGuid().ToString('N'))
     $props = @('-p:UseExternalCore=true','-p:UseMiSans=false','--artifacts-path',$out)
+    & ./build/LicenseCheck.ps1
     & $Dotnet restore src/AnimeDesk.csproj --locked-mode @props
     & $Dotnet build src/AnimeDesk.csproj -c Release --no-restore @props
     . ./build/MiSans.Resources.ps1

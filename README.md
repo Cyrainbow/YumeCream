@@ -32,7 +32,7 @@ YumeCream 把同一部番的不同季度、正片、OVA 和特典收在一起。
 
 ## 下载与安装
 
-当前没有公开下载。安装版和便携版都包含同一套自编 libmpv 与 FFmpeg 播放内核、.NET 10.0.16 桌面运行时和内嵌的 MiSans 4.009 字体。首次启动无需联网安装这些组件。
+当前没有公开下载。默认安装版和便携版均带有自编的 libmpv、FFmpeg、.NET 10.0.16 桌面运行时和内嵌 MiSans 4.009，首次启动无需联网安装组件。另有 Lean 构建选项，沿用同一播放内核，使用本机字体和另装的 .NET 10 桌面运行时。见[打包说明](packaging/README.md)。
 
 - **安装版**　运行 `YumeCream-0.2.10-Setup.exe`，按向导为当前用户安装。安装程序尚未签名。
 - **便携版**　将 `YumeCream-0.2.10-Portable.zip` 完整解压到新的可写目录，保留 `portable.flag` 和所有 DLL，打开 `YumeCream.exe`。
@@ -58,6 +58,6 @@ python -B build/native/core.py --output artifacts/local-core
 
 ## 项目与许可
 
-0.1.0 至 0.2.9 的历史从 15 份存档补录。对应标签指向筛除私人资料后的源码快照，提交时间为整理时间。详见[版本记录](CHANGELOG.md)和[贡献说明](CONTRIBUTING.md)。
+本仓库以 `v0.2.10` 为起点。此前的功能变化只见于[版本记录](CHANGELOG.md)，不包含旧提交或旧标签。首次开发先按[开发指南](DEVELOPMENT.md)启用本地推送检查。
 
 自有代码采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。第三方库、字体等保留各自条款。对外分发条件仍在核查，见[第三方声明](THIRD-PARTY.md)和[发行前检查](LICENSE-AUDIT.md)。

@@ -1,6 +1,6 @@
 # YumeCream 0.2.10 第三方声明
 
-本清单适用于 Windows x64 安装版和便携版。两种包使用相同的播放内核、内嵌字体和自包含运行时。自有代码采用 [GPL-3.0-only](LICENSE)，第三方组件保留各自的版权和许可。当前为私有候选版，对外分发仍有[待核事项](LICENSE-AUDIT.md)。
+本清单适用于 Windows x64 安装版和便携版。默认版内嵌字体并自带运行时，Lean 版使用本机字体和运行时。两者均使用相同的播放内核。自有代码采用 [GPL-3.0-only](LICENSE)，第三方组件保留各自的版权和许可。当前为私有候选版，对外分发仍有[待核事项](LICENSE-AUDIT.md)。
 
 ## 播放内核
 
@@ -17,6 +17,7 @@
 - `licenses/native-manifest.json` 记录源码归档、FFmpeg 参数、包来源、导入关系及各 DLL 的 SHA-256。请以对应包中 `files` 的条目核对实际文件。
 - `licenses/native/INDEX.txt` 列出包版本和源码配方。该目录还保留 mpv 版权说明和许可、FFmpeg 许可说明及 GPL、LGPL 文本。
 - `licenses/native/msys2/` 保存各包许可。另见 `licenses/native/supplementary/` 中 libass 的 ISC 许可、libdovi 的 Rust 依赖告知及 libplacebo、shaderc 相关声明。应用源码与内核源码材料分开准备，清单和配方链接本身不能证明对应源码完整。
+- 另附 [PCRE2 中的 SLJIT 声明](licenses/pcre2-sljit.txt)及 [HarfBuzz 中的 Microsoft USE 声明](licenses/harfbuzz-ms-use.txt)。
 
 Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
@@ -24,18 +25,22 @@ This software is based in part on the work of the Independent JPEG Group.
 
 ## 界面字体
 
-本软件使用小米 MiSans 字体。两个包的 `YumeCream.dll` 均内嵌 MiSans 4.009 的原始 Regular、Demibold 和 Semibold 字重。「设置 → 关于」注明字体使用情况。项目不改造、单独分发或再许可字体。源码仓库不含 TTF。构建前请阅读[随附协议](licenses/MiSans-Agreement.pdf)，原件来自[小米官方](https://hyperos.mi.com/font/zh/download/)。
+默认版使用小米 MiSans 字体。`YumeCream.dll` 内嵌 MiSans 4.009 的原始 Regular、Demibold 和 Semibold 字重。「设置 → 关于」注明字体使用情况。项目不改造、单独分发或再许可字体。请阅读[小米官方许可](https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf)，默认版另附 `licenses/MiSans-Agreement.pdf`。源码仓库和 Lean 成品均不含字体文件。
 
 Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
 
 ## Windows 运行时
 
-两个包均携带 .NET 和 WindowsDesktop 10.0.16（WPF、Windows Forms）。随附 .NET Foundation and Contributors 的[运行时 MIT 文本](licenses/dotnet-MIT.txt)、[桌面运行时 MIT 文本](licenses/windowsdesktop-MIT.txt)和 [.NET 第三方告知](licenses/dotnet-NOTICES.txt)。[微软 Windows 逐文件说明](https://github.com/dotnet/core/blob/main/license-information-windows.md)另列以下组件。
+默认版携带 .NET 和 WindowsDesktop 10.0.16（WPF、Windows Forms）。随附 .NET Foundation and Contributors 的[运行时 MIT 文本](licenses/dotnet-MIT.txt)、[桌面运行时 MIT 文本](licenses/windowsdesktop-MIT.txt)和 [.NET 第三方告知](licenses/dotnet-NOTICES.txt)。[微软 Windows 逐文件说明](https://github.com/dotnet/core/blob/main/license-information-windows.md)另列以下组件。Lean 版不包含这些运行时组件。
 
 | 包内文件 | 适用条款 |
 |---|---|
 | `coreclr.dll`、`Microsoft.DiaSymReader.Native.amd64.dll`、`PresentationNative_cor3.dll`、`vcruntime140_cor3.dll`、`wpfgfx_cor3.dll` | [Microsoft .NET Library License](https://dotnet.microsoft.com/en-us/dotnet_library_license.htm) |
 | `D3DCompiler_47_cor3.dll` | [Windows SDK License](https://learn.microsoft.com/en-us/legal/windows-sdk/license) |
+
+## 番剧资料
+
+在线资料由 [Bangumi 番组计划](https://bangumi.tv/) 提供。遵守[版权与引用约定](https://bangumi.tv/about/copyright)。图片和用户内容可能另有权利人。软件不随包提供这些资料，项目许可也不覆盖用户的缓存和备份。
 
 ## 数据库与打包工具
 

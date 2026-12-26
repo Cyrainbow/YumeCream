@@ -8,6 +8,7 @@ param(
     [string]$MakeNsis,
     [string]$CoreDir=(Join-Path $PSScriptRoot '../artifacts/local-core'),
     [Parameter(Mandatory)][string]$CoreSources,
+    [switch]$Lean,
     [switch]$Upload
 )
 $ErrorActionPreference='Stop'
@@ -32,7 +33,7 @@ try {
         $answer=& $GitHubCli api --hostname github.com "repos/$Repository"
         if ($LASTEXITCODE) { throw 'Cannot check repository visibility.' }
         $repo=$answer | ConvertFrom-Json
-        if ($repo.private -ne $true -or $repo.visibility -cne 'private' -or $repo.full_name -ine $Repository -or $repo.fork) {
+        if ($repo.id -ne 1512861019 -or $repo.owner.id -ne 372773905 -or $repo.private -ne $true -or $repo.visibility -cne 'private' -or $repo.full_name -ine $Repository -or $repo.fork) {
             throw 'Only a verified private, non-fork repository is supported.'
         }
         $tagObject=git rev-parse --verify "refs/tags/$tag"
@@ -41,16 +42,24 @@ try {
         if ($LASTEXITCODE -or $remote -cne $tagObject) { throw 'Local and remote tagged commits differ.' }
     }
     Assert-CleanTree
-    if ($Upload) { Assert-PrivateRepository }
+    python -B build/SourceGuard.py
+    if ($LASTEXITCODE) { throw 'Source guard failed.' }
+    if ($Upload) {
+        if (!$Lean) {throw 'Bundled runtime and embedded font packages stay local.'}
+        Assert-PrivateRepository
+    }
     $out=Join-Path $root ('artifacts/draft-'+[guid]::NewGuid().ToString('N'))
-    $params=@{OutputDir=$out}
+    $params=@{OutputDir=$out;Lean=$Lean}
     if ($Dotnet) { $params.Dotnet=$Dotnet }
     if ($MakeNsis) { $params.MakeNsis=$MakeNsis }
     $params.CoreDir=$CoreDir
     & ./build/Release.ps1 @params
-    & ./tests/NativeCore/VerifyPackages.ps1 -PackageDir $out -CoreDir $CoreDir
-    & ./build/PrepareAssets.ps1 -OutputDir $out -CoreDir $CoreDir -CoreSources $CoreSources
-    $packages=@("YumeCream-$version-Setup.exe","YumeCream-$version-Portable.zip",
+    & ./tests/NativeCore/VerifyPackages.ps1 -PackageDir $out -CoreDir $CoreDir -Lean:$Lean
+    & ./build/PrepareAssets.ps1 -OutputDir $out -CoreDir $CoreDir -CoreSources $CoreSources -Lean:$Lean
+    python -B build/SourceGuard.py --archive (Join-Path $out "YumeCream-$version-Source.zip")
+    if ($LASTEXITCODE) { throw 'Source archive differs from release commit.' }
+    $binaryPrefix=if($Lean){"YumeCream-$version-Lean"}else{"YumeCream-$version"}
+    $packages=@("$binaryPrefix-Setup.exe","$binaryPrefix-Portable.zip",
                 "YumeCream-$version-Source.zip","YumeCream-$version-CoreSources.zip")
     Assert-CleanTree
     if ($Upload) {

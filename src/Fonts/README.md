@@ -6,6 +6,8 @@
 
 ## 开发者选项，使用本机字体
 
+打包使用 `./build/Release.ps1 -Lean -OutputDir artifacts/Lean`。该选项也将 .NET 桌面运行时留给用户自行安装。
+
 在项目根目录执行 `dotnet build src/AnimeDesk.csproj -c Release -p:UseMiSans=false`。无需运行字体下载脚本。即使本目录已有 TTF，构建也不会嵌入这些文件。再次构建或执行 `dotnet publish` 时请保留同一参数。
 
 程序按名称查找本机安装的小米 MiSans，核对下表三个字重和常用中文字形。若缺少所需字重或字形，则依次尝试 Microsoft YaHei UI、Microsoft YaHei、Microsoft JhengHei UI 和 Yu Gothic UI，使用常规与粗体。最后使用 Segoe UI，由 Windows 为缺少的字形选择回退字体。程序不会下载、复制或安装系统字体。可用 `pwsh -File tests/RunDpiChecks.ps1 -SystemFonts` 在无 TTF 的临时源码目录中检查离屏绘制。

@@ -1,6 +1,6 @@
 # 自编 Windows x64 播放内核
 
-0.2.10 的安装版、便携版和独立测试版共用自编 FFmpeg、libmpv 及锁定的 MSYS2 UCRT64 运行库。两个正式包都自带 .NET 10 桌面运行时。只有下文的独立测试版需要本机另装 .NET 10 Desktop Runtime x64。
+默认版、Lean 版和独立测试版共用自编 FFmpeg、libmpv 及锁定的 MSYS2 UCRT64 运行库。默认版自带 .NET 10 桌面运行时。Lean 和下文的独立测试版使用本机 .NET 10 Desktop Runtime x64。
 
 ## 编译与打包
 

@@ -1,6 +1,6 @@
 # YumeCream · Windows x64 打包说明
 
-在项目根目录运行 PowerShell 7。常规发布请使用 [build/Release.ps1](../build/Release.ps1)，脚本为每轮创建单独的编译和发布目录。先生成干净的 win-x64 自包含发布目录，再在其中加入用户说明和与实际构建对应的许可证、组件清单及源码获取说明。请勿把个人媒体库、测试数据或私有证书放进目录。
+在项目根目录运行 PowerShell 7。常规发布请使用 [build/Release.ps1](../build/Release.ps1)，脚本为每轮创建单独的编译和发布目录。默认先生成干净的 win-x64 自包含发布目录，再在其中加入用户说明和与实际构建对应的许可证、组件清单及源码获取说明。请勿把个人媒体库、测试数据或私有证书放进目录。
 
 图标以 [A4 原稿](../src/Art/README.md) 为准。打包时自动生成向导位图并验证多尺寸图标。NSIS 在封装卸载程序前运行 IconChecks.ps1，安装包生成后再检查主程序及安装器，无需在开发机安装或卸载产品。任一档原生图标不符均停止打包。
 
@@ -9,11 +9,7 @@
 使用 [NSIS 官方发布目录](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/) 中的 3.13 压缩包。工具无需安装，只解压至工作区。已有本地工具时跳过此步骤。
 
 ```powershell
-New-Item -ItemType Directory -Path .work/packaging -Force | Out-Null
-$archive = '.work/packaging/nsis.zip'
-Invoke-WebRequest -Uri 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip' -OutFile $archive
-if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8') { throw 'NSIS 校验失败' }
-Expand-Archive -LiteralPath $archive -DestinationPath .tools/nsis
+./build/PrepareNsis.ps1
 ```
 
 ## 本地打包与核对
@@ -29,6 +25,20 @@ Expand-Archive -LiteralPath $archive -DestinationPath .tools/nsis
 1. `get-mpv.ps1` 调用 Python 自编 FFmpeg 和 libmpv。默认内核目录为 `artifacts/local-core`。已有对应内核可跳过第一行。要从缓存重新编译，指定新目录并加 `-Offline`，打包和验证都通过 `-CoreDir` 指向该目录。
 2. `Release.ps1` 准备并核对[MiSans 字体](../src/Fonts/README.md)，在独立路径还原锁定依赖、发布自包含程序，再加入自编内核、使用说明和许可材料。默认使用工作区中的 NSIS，也可传入 `-MakeNsis` 指向 makensis.exe。成品为 `YumeCream-0.2.10-Setup.exe` 和 `YumeCream-0.2.10-Portable.zip`。
 3. `VerifyPackages.ps1` 用 7-Zip 检查归档，将两份程序解到 `.work/verify-*`，逐文件比较 SHA-256，并检查便携标记、运行时、内核文件和内嵌字体。随后从各自目录载入 libmpv 运行解码测试。`-Gpu` 增加隐藏窗口 D3D11 播放验证。这里没有运行安装程序或改动安装注册信息。
+
+## 本机字体和运行时构建
+
+Lean 构建不运行字体下载脚本，不打包字体或 .NET 桌面运行时。使用与默认版相同的播放器和数据库，运行前安装 .NET 10 Desktop Runtime x64。不要将两个版本解压到同一位置。从自包含安装版切换至 Lean 安装版前，请备份资料并卸载旧安装版，避免旧运行时文件残留。
+
+~~~powershell
+./build/Release.ps1 -Lean -OutputDir artifacts/Lean
+./tests/NativeCore/VerifyPackages.ps1 -Lean -Gpu -PackageDir artifacts/Lean
+./build/PrepareAssets.ps1 -Lean -OutputDir artifacts/Lean -CoreSources artifacts/core-sources/YumeCream-0.2.10-CoreSources.zip
+~~~
+
+最后一行需先准备与本版对应的[内核源码包](../build/native/README.md#生成内核源码包)。生成的安装程序和便携压缩包名称中带有 `-Lean-`，应用及内核源码包由两种构建共用。校验文件须与本次实际成品匹配，不能从另一版本复制。
+
+## 核对与升级
 
 单独复核发布目录时，使用 `./packaging/pack.ps1 -PublishDir <发布目录> -CoreDir artifacts/local-core -ValidateOnly`，将占位符替换为 Release.ps1 输出的 `artifacts/publish-*` 目录。此模式只检查目录，无需 NSIS。检查依据包括 `YumeCream.deps.json`、内核清单、许可材料和字体哈希。打包时跳过调试符号，拒绝额外文件、链接和未认可目录。
 

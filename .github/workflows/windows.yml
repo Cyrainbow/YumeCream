@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.event_name }}-${{ github.ref }}
+  group: windows-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
@@ -48,11 +48,7 @@ jobs:
       - name: Assemble source and match every file to the commit
         run: |
           ./packaging/source.ps1 -OutputDir artifacts/source
-          $archive = (Get-Item 'artifacts/source/*-Source.zip').FullName
-          python -B build/SourceGuard.py --archive $archive
-          if ($LASTEXITCODE) { throw 'Source mismatch' }
-          (Get-FileHash -LiteralPath $archive).Hash + '  ' + (Split-Path $archive -Leaf) |
-            Set-Content artifacts/source/SHA256SUMS.txt
+          ./build/SourceDraft.ps1 -Directory artifacts/source
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request' && github.event.repository.private
         with:
@@ -60,6 +56,7 @@ jobs:
           path: |
             artifacts/source/*-Source.zip
             artifacts/source/SHA256SUMS.txt
+            artifacts/source/DRAFT.md
           if-no-files-found: error
           retention-days: 1
 
@@ -90,10 +87,21 @@ jobs:
           ./build/PrepareNsis.ps1
       - name: Rebuild the locked native libraries
         run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
-      - name: Publish and compare self-contained Windows packages
+      - name: Verify Setup and Portable with embedded MiSans and bundled runtime
         run: |
           ./build/Release.ps1 -OutputDir artifacts/candidate
           ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/candidate
-          Get-ChildItem artifacts/candidate -File | Get-FileHash |
+      - name: Verify Setup and Portable with system fonts and external runtime
+        run: |
+          ./build/Release.ps1 -OutputDir artifacts/lean -Lean
+          ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/lean -Lean
+      - name: Test installation, reinstall and uninstall with an isolated profile
+        timeout-minutes: 5
+        env:
+          HOSTED_ENVIRONMENT: ${{ runner.environment }}
+        run: ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/candidate -LeanDir artifacts/lean
+      - name: Write checksums without publishing the packages
+        run: |
+          Get-ChildItem artifacts/candidate,artifacts/lean -File | Get-FileHash |
             ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } |
             Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

@@ -10,7 +10,7 @@ YumeCream is a Windows x64 app for organizing and watching your own anime collec
 
 ## Start watching
 
-Both packages include the same locally compiled libmpv and FFmpeg libraries, the self-contained .NET 10.0.16 desktop runtime and embedded MiSans 4.009 fonts. You can start the app offline.
+The default installer and portable package both include the same locally compiled libmpv and FFmpeg libraries, the self-contained .NET 10.0.16 desktop runtime and embedded MiSans 4.009 fonts. The optional Lean build uses system fonts and requires the x64 .NET 10 Desktop Runtime. Both variants are for private testing pending [distribution review](LICENSE-AUDIT.md).
 
 - **Portable** — Extract `YumeCream-0.2.10-Portable.zip` to a new writable local folder. Keep `portable.flag` and all DLLs beside `YumeCream.exe`, then launch it.
 - **Installer** — Run the unsigned `YumeCream-0.2.10-Setup.exe` to install the app for the current Windows user.

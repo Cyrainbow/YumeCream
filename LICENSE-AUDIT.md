@@ -1,26 +1,41 @@
-# YumeCream 0.2.10 许可与发布检查
+# YumeCream 开源与成品分发审查
 
-**当前仅作 Windows x64 私有候选，未批准对外分发。** 安装版和便携版均使用自编播放内核、内嵌 MiSans 和自包含的 .NET 10.0.16。组件与随附材料见[第三方声明](THIRD-PARTY.md)。以下检查针对这两个成品。0.2.9 的测试目录、旧包和旧核查记录不能代替本版验收。
+2026 年 12 月 27 日更新。范围为 0.2.10 源码基线及随后主线的构建改进。原标签与已经打出的旧包保持原样。本文记录工程核验和发布决定，不能替代权利人授权或法律意见。
 
-## 仓库与素材
+## 现阶段决定
 
-- 项目自有代码采用 [GPL-3.0-only](LICENSE)。保留版权、许可、适用的修改说明和日期。分别核查源码、历史标签、分支、草稿、附件和自动化日志。即使仓库保持私有，向协作者提供副本前仍需核查适用的分发条件。
-- 核对原始图标、ICO、安装向导图片、空库截图和协议文件的来源及可使用范围。源码库排除 TTF、外部 DLL、下载缓存和构建产物。检查成品和源码中是否混入个人路径、凭据、代理配置、资料库、字幕、真实视频、海报及截图。
-- 核查 [Bangumi API](https://bangumi.github.io/api/) 的调用方式和[资料使用条件](https://bangumi.tv/about/copyright)，特别是署名、缓存、导出和演示素材。获取资料的权限与再分发权限分别确认。
+| 对象 | 结论 | 依据和限制 |
+| --- | --- | --- |
+| 主线源码 | 可提交给维护者确认公开，仓库仍为私有 | 自有代码采用 [GPL-3.0-only](LICENSE)。包含构建脚本、图标、空库演示、许可和依赖清单。没有字体原文件、播放 DLL、运行时、缓存、个人视频或历史资料。 |
+| 私用默认版 | 保留内嵌 MiSans 和自带 .NET，仅本地或临时私有验证 | 用户无需联网安装依赖。当前文档和安装流程不足以证明下游修改与再次分发同时满足全部许可。 |
+| Lean 安装版及便携版 | 对外成品的候选路线，暂不公开 | 自行安装微软桌面运行时，应用只使用本机字体。继续携带播放内核，须随相应版本核对完整源码及声明。 |
+| 旧安装包、旧标签及资料库 | 不进入新仓库 | 只保留旧版变更说明。不要从旧本地副本合并历史、推送标签或上传旧目录。 |
 
-## 二进制分发的待核事项
+## MiSans 与界面资源
 
-| 对象 | 核查内容 |
-|---|---|
-| MiSans 4.009 | 对照[小米协议第 2 条](https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf)，核对「设置 → 关于」署名、版权行、[随附协议](licenses/MiSans-Agreement.pdf)和 `YumeCream.dll` 内三个原始字重。确认同一程序集中的字体能否作为独立数据处理，并核查下游修改应用、镜像及转发整包时能否同时满足字体条款与 GPL。开发用系统字体选项不改变这两个成品的授权问题。 |
-| 播放内核 | `licenses/native-manifest.json` 列出自编 libmpv、6 个 FFmpeg DLL 和 28 个 MSYS2 DLL。逐项核对 `licenses/native/`、实际链接配置、源码、补丁、版权、NOTICE 以及许可版本与例外。FFmpeg 启用 GPL 和 version3，复核 nonfree 保持关闭。关注 shaderc 的静态依赖、libdovi 的 Rust 依赖、编译器运行库和运行时加载项，另按分发地区评估编解码专利。仅检查 DLL 导入表无法覆盖这些事项。 |
-| .NET 与 WindowsDesktop 10.0.16 | 对照[微软逐文件说明](https://github.com/dotnet/core/blob/main/license-information-windows.md)和[本版文件表](THIRD-PARTY.md#windows-运行时)复核。对 `coreclr.dll`、`Microsoft.DiaSymReader.Native.amd64.dll`、`PresentationNative_cor3.dll`、`vcruntime140_cor3.dll`、`wpfgfx_cor3.dll` 按 [.NET Library License 第 3 条](https://dotnet.microsoft.com/en-us/dotnet_library_license.htm)分别核实随应用分发、分发方和外部最终用户接受条款、责任及限制。对 `D3DCompiler_47_cor3.dll` 核对 [Windows SDK 条款](https://learn.microsoft.com/en-us/legal/windows-sdk/license)及[再分发清单](https://learn.microsoft.com/en-us/legal/windows-sdk/redist)。分别确认安装包和便携包的处理方式及其与 GPL 的关系。 |
-| 数据库与安装器 | 将 `YumeCream.deps.json` 与实际文件及还原包逐一比对。核对 Microsoft.Data.Sqlite、SQLitePCLRaw、SQLite 引擎及扩展的来源、许可、修改和告知。安装版另查 NSIS 3.13、插件、压缩模块和卸载程序。 |
+[小米许可第 2 条](https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf)允许分发使用该字体创作的应用，要求在软件内标明使用情况，禁止改造字体、单独再分发或再许可字体。保留原版权和协议。已核对 4.009 的 Regular、Demibold、Semibold 三份原始文件、「设置 → 关于」、[字体说明](src/Fonts/README.md)及官方协议。默认版校验程序集资源和协议文件，仓库仅提供官方获取脚本及协议。
 
-## 对应源码与成品验收
+应用按 GPLv3 提供修改和再分发权。字体若作为同一程序集资源随修改后的程序再发行，是否属于独立汇集、如何兼顾字体限制和 GPLv3 第 5、7、10、12 条，不能仅凭允许嵌入得出结论。**下游构建**可以使用 `-Lean`，不取回或嵌入 MiSans，也不随应用分发字体。若选择自己嵌入，须独立核对使用和再分发条件，不能将字体标为 GPL。
 
-1. **核对源码范围**　应用源码包和内核源码材料分开准备。核对本版应用、libmpv、FFmpeg、适用传递依赖的源码、接口定义、补丁、子模块、配置和编译安装脚本。逐项记录排除系统库、通用工具或独立组件的理由。GitHub 自动源码快照、软件包配方和文件哈希都无法单独证明材料完整。
-2. **检查下载方式**　如采用 [GPLv3 第 1 条和第 6(d) 条](https://opensource.org/license/gpl-3.0)的网络分发方式，在二进制下载处提供同等便利、无需额外付费的完整对应源码入口，持续核实可访问性。核查随包许可、无担保说明和适用的界面告知。
-3. **独立复建与解包**　从干净环境用候选材料构建，逐项对比安装版和便携版的共用文件、35 个播放组件的 SHA-256、内嵌字体、许可及清单。保留版本和校验记录。另在隔离 Windows 环境验证离线启动、安装、升级、回退及卸载保留资料。
+项目 A4 图标原稿及派生资源见 [Art](src/Art/README.md)。保留制作来源，不主张生成素材具有独占性。首页示意图使用空库，不嵌入真实海报。图标、名称和商标在公开前由维护者确认。见 [OpenAI 使用条款](https://openai.com/policies/terms-of-use/)。
 
-完成上述核查后，再分别决定源码可见范围和二进制分发范围。打包检查通过仅说明对应的技术检查已完成。
+## 运行时、数据库与安装器
+
+- 按[微软 Windows 文件表](https://github.com/dotnet/core/blob/main/license-information-windows.md)核对自带的 .NET 10.0.16。五个文件适用 [.NET Library License 第 3 条](https://dotnet.microsoft.com/en-us/dotnet_library_license.htm)，另一个是 [Windows SDK 许可](https://learn.microsoft.com/en-us/legal/windows-sdk/license)所涉 D3D 编译器，参见[可再分发文件表](https://learn.microsoft.com/en-us/legal/windows-sdk/redist)。文件名列在[第三方声明](THIRD-PARTY.md#Windows-运行时)。外部用户接受相应保护条款、分发条件和责任尚未在默认安装版与便携版中落实。只附文本无法代替这些要求。
+- Lean 校验外部框架引用及依赖清单，拒收六个例外文件、其他运行时 DLL 和嵌入的字体。框架、字体由用户分别从其提供方取得。安装前请完整备份，已安装的自包含版需先卸载，保留个人资料。
+- 六个 NuGet 包已核对锁定版本及缓存校验值，随附程序的五个数据库 DLL 与上游包一致。Microsoft.Data.Sqlite 使用 [MIT](https://github.com/dotnet/efcore/blob/main/LICENSE.txt)，SQLitePCLRaw 使用 [Apache-2.0](https://github.com/ericsink/SQLitePCL.raw)，[SQLite 核心](https://sqlite.org/copyright.html)为公有领域。本次核验引擎为 3.54.0。升级时另查扩展、NOTICE 和改动要求。
+- [NSIS 3.13](https://nsis.sourceforge.io/License) 使用 zlib 压缩，保留原许可。未捆绑测试编码器和 7-Zip。不得把测试机文件夹整体作为发布附件。
+
+## 播放内核与对应源码
+
+- [mpv](https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/Copyright) 使用 GPL 构建。[FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/a08586ab61540afbf523538f6896af8969a22483/LICENSE.md) 启用 GPL 与 version3，配置检查要求 nonfree 关闭。播放器动态链接自编库。测试视频编码使用的 x264 和 x265 不随应用分发。
+- 核验了 7 个自编 DLL 和 28 个锁定运行库。内核目录包含 58 份许可和清单文件。额外提取了 [PCRE2 的 SLJIT](https://github.com/PCRE2Project/pcre2/blob/pcre2-10.50/LICENCE.md) 与 [HarfBuzz 的 Microsoft USE](https://github.com/harfbuzz/harfbuzz/blob/15.2.0/src/ms-use/COPYING) 原文。两份文件加入主线后重新打包才生效。
+- [源码归档脚本](build/native/Sources.py)核对上游源码、MSYS2 构建记录和配方、补丁、Rust crate 及二进制清单。本次材料包括 3 个上游归档、30 条软件包记录、29 份对应配方、8 份补充配方及 38 个 Rust crate。应保留同一轮编译的清单、源码和工具版本。锁定散列用于校验一致性，不替代上游签名验证。
+- **公开二进制前**，逐个记录静态或传递依赖、编译器运行库及排除的系统库所依据的条款，重点复核 shaderc、SPIRV-Tools、libdovi、Rust 标准库及 [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html)的适用范围。动态导入表无法穷举这些内容。还需按发行地区确认编解码专利问题。
+- 按 [GPLv3 第 1、5、6 条](https://opensource.org/license/gpl-3-0)，保留修改记录、无担保说明、版权和许可。选择网络分发时，在同一下载位置提供本版应用源码、播放依赖对应源码、所需补丁和可重建的构建与安装脚本，保证同等便利且不额外收费。仅链接上游分支或 GitHub 默认源码快照不足以说明覆盖完整。
+
+## 网络资料与发布边界
+
+Bangumi 请求按[官方格式](https://github.com/bangumi/api/blob/master/docs-raw/user%20agent.md)标明开发者、应用、版本和主页。遵守[资料使用约定](https://bangumi.tv/about/copyright)。海报、剧照、评论等可能另有权利人，未纳入源码和构建附件。测试使用本地模拟响应和合成片段。用户导出的个人备份不能直接作为示例库。
+
+每次发布均在新目录生成文件并检查提交、标签、依赖版本、许可哈希、内核清单及两包差异。云端仅保存短期源码包、校验值及文字草稿。公开仓库和发布成品须分别确认。

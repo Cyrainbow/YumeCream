@@ -4,13 +4,16 @@
 param(
     [Parameter(Mandatory)][string] $PackageDir,
     [string] $CoreDir = (Join-Path $PSScriptRoot '../../artifacts/local-core'),
-    [switch] $Gpu
+    [switch] $Gpu,
+    [switch] $Lean
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $version = ([xml](Get-Content -Raw "$root/src/AnimeDesk.csproj")).Project.PropertyGroup[0].Version
-$setup = (Get-Item -LiteralPath (Join-Path $PackageDir "YumeCream-$version-Setup.exe")).FullName
-$zip = (Get-Item -LiteralPath (Join-Path $PackageDir "YumeCream-$version-Portable.zip")).FullName
+$prefix = "YumeCream-$version"
+if ($Lean) { $prefix += '-Lean' }
+$setup = (Get-Item -LiteralPath (Join-Path $PackageDir "$prefix-Setup.exe")).FullName
+$zip = (Get-Item -LiteralPath (Join-Path $PackageDir "$prefix-Portable.zip")).FullName
 $stage = Join-Path $root ('.work/verify-' + [guid]::NewGuid().ToString('N'))
 Write-Host "Verifying extracted packages at $stage"
 foreach ($archive in $setup,$zip) {
@@ -31,7 +34,7 @@ function Read-Payload([string]$Directory) {
         if ($entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw "Unexpected link: $entry" }
         if ($entry.PSIsContainer) { continue }
         $name = [IO.Path]::GetRelativePath($Directory, $entry.FullName)
-        if ($entry.Extension -in '.pdb','.ttf','.otf','.db','.sqlite') { throw "Unexpected file: $name" }
+        if ($entry.Extension -in '.pdb','.ttf','.otf','.ttc','.woff','.woff2','.db','.sqlite') { throw "Unexpected file: $name" }
         $checksums[$name] = (Get-FileHash -LiteralPath $entry.FullName).Hash
     }
     return $checksums
@@ -50,12 +53,13 @@ if ($a.ContainsKey('NSIS-COPYING.txt')) {
     [IO.File]::Move($extra,"$stage/NSIS-COPYING.txt")
 }
 try {
-    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly
+    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly -Lean:$Lean
 } finally {
     if (Test-Path -LiteralPath "$stage/NSIS-COPYING.txt") { [IO.File]::Move("$stage/NSIS-COPYING.txt",$extra) }
 }
 . "$root/build/MiSans.Resources.ps1"
-Assert-YumeCreamFontResources -Directory $portable -Embedded $true
-Write-Host "PASS $($a.Count) identical files plus empty portable.flag. Embedded MiSans verified in both."
+Assert-YumeCreamFontResources -Directory $portable -Embedded (!$Lean)
+$mode = if ($Lean) { 'System fonts and external .NET 10 Desktop Runtime' } else { 'Embedded MiSans' }
+Write-Host "PASS $($a.Count) identical files plus empty portable.flag. $mode verified in both."
 Write-Host "libmpv SHA256 $($a['libmpv-2.dll'])"
 & "$PSScriptRoot/Run.ps1" -Gpu:$Gpu -Dll @("$installed/libmpv-2.dll","$portable/libmpv-2.dll")

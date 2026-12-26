@@ -16,8 +16,10 @@ static class MetadataFailures
         var prefs=new Settings();
         int hits=0;
         var pixels=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        string? agent=null;
         bool reject=false;
         using var client=new BangumiClient(root,prefs,()=>new LocalResponse((req,_)=>{
+            agent=req.Headers.TryGetValues("User-Agent",out var values)?string.Join(" ",values):null;
             Interlocked.Increment(ref hits);
             var response=new HttpResponseMessage(reject?HttpStatusCode.TooManyRequests:HttpStatusCode.OK);
             if(req.RequestUri!.Host=="lain.bgm.tv")response.Content=new ByteArrayContent(pixels);
@@ -30,6 +32,8 @@ static class MetadataFailures
         Directory.CreateDirectory(Path.GetDirectoryName(art)!);
         File.WriteAllText(art,"damaged");
         await client.PictureAsync(pic,default);
+        check(agent==$"Cyrainbow/YumeCream/{typeof(BangumiClient).Assembly.GetName().Version?.ToString(3)} (Windows) (https://github.com/Cyrainbow/YumeCream)",
+            "Bangumi user agent identifies app, developer and version");
         check(hits==1 && File.ReadAllBytes(art).SequenceEqual(pixels),"replace corrupted picture only after validation");
         prefs.Offline=true;
         await client.PictureAsync(pic,default);

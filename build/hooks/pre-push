@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
+guard="$(dirname "$0")/SourceGuard.py"
 if command -v python >/dev/null 2>&1; then
-    exec python -B build/SourceGuard.py --pre-push
+    exec python -B "$guard" --pre-push
 fi
-exec python3 -B build/SourceGuard.py --pre-push
+exec python3 -B "$guard" --pre-push
