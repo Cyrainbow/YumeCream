@@ -1,0 +1,61 @@
+#requires -Version 7.0
+# For local trusted release candidates. Extract the NSIS payload without touching HKCU.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $PackageDir,
+    [string] $CoreDir = (Join-Path $PSScriptRoot '../../artifacts/local-core'),
+    [switch] $Gpu
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+$version = ([xml](Get-Content -Raw "$root/src/AnimeDesk.csproj")).Project.PropertyGroup[0].Version
+$setup = (Get-Item -LiteralPath (Join-Path $PackageDir "YumeCream-$version-Setup.exe")).FullName
+$zip = (Get-Item -LiteralPath (Join-Path $PackageDir "YumeCream-$version-Portable.zip")).FullName
+$stage = Join-Path $root ('.work/verify-' + [guid]::NewGuid().ToString('N'))
+Write-Host "Verifying extracted packages at $stage"
+foreach ($archive in $setup,$zip) {
+    & 7z.exe t -bd $archive | Out-Null
+    if ($LASTEXITCODE) { throw "Archive is corrupt: $archive" }
+}
+& 7z.exe x -bd -y "-o$stage/setup" $setup '-ir!$R1\*' | Out-Null
+if ($LASTEXITCODE) { throw 'Cannot extract NSIS payload' }
+[IO.Compression.ZipFile]::ExtractToDirectory($zip, "$stage/portable")
+$installed = Join-Path "$stage/setup" '$R1'
+$portable = Join-Path "$stage/portable" 'YumeCream'
+if (@(Get-ChildItem -LiteralPath "$stage/portable" -Force).Count -ne 1 -or
+    (Get-Item -LiteralPath "$portable/portable.flag").Length -ne 0 -or
+    (Test-Path -LiteralPath "$installed/portable.flag")) { throw 'Unexpected installation mode' }
+function Read-Payload([string]$Directory) {
+    $checksums = @{}
+    foreach ($entry in Get-ChildItem -LiteralPath $Directory -Force -Recurse) {
+        if ($entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw "Unexpected link: $entry" }
+        if ($entry.PSIsContainer) { continue }
+        $name = [IO.Path]::GetRelativePath($Directory, $entry.FullName)
+        if ($entry.Extension -in '.pdb','.ttf','.otf','.db','.sqlite') { throw "Unexpected file: $name" }
+        $checksums[$name] = (Get-FileHash -LiteralPath $entry.FullName).Hash
+    }
+    return $checksums
+}
+$a = Read-Payload $installed
+$b = Read-Payload $portable
+if ($b.Count -ne $a.Count+1) { throw 'Unexpected portable package contents' }
+foreach ($name in $a.Keys) {
+    if ($b[$name] -ne $a[$name]) { throw "Packages differ: $name" }
+}
+# pack.ps1 checks all allowed names, the complete native payload and the embedded fonts.
+# NSIS may add a second copy of its license at the package root after publishing.
+$extra = Join-Path $installed 'NSIS-COPYING.txt'
+if ($a.ContainsKey('NSIS-COPYING.txt')) {
+    if ($a['NSIS-COPYING.txt'] -ne $a['licenses\nsis-COPYING.txt']) { throw 'Unexpected NSIS notice' }
+    [IO.File]::Move($extra,"$stage/NSIS-COPYING.txt")
+}
+try {
+    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly
+} finally {
+    if (Test-Path -LiteralPath "$stage/NSIS-COPYING.txt") { [IO.File]::Move("$stage/NSIS-COPYING.txt",$extra) }
+}
+. "$root/build/MiSans.Resources.ps1"
+Assert-YumeCreamFontResources -Directory $portable -Embedded $true
+Write-Host "PASS $($a.Count) identical files plus empty portable.flag. Embedded MiSans verified in both."
+Write-Host "libmpv SHA256 $($a['libmpv-2.dll'])"
+& "$PSScriptRoot/Run.ps1" -Gpu:$Gpu -Dll @("$installed/libmpv-2.dll","$portable/libmpv-2.dll")

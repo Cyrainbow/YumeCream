@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.2.10</Version>
+    <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\local-core</NativeCoreDir>
+    <AssemblyName>YumeCream</AssemblyName>
+    <RootNamespace>AnimeDesk</RootNamespace>
+    <Company>YumeCream</Company>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Art\YumeCream.ico</ApplicationIcon>
+    <Product>YumeCream</Product>
+    <AssemblyTitle>YumeCream</AssemblyTitle>
+  </PropertyGroup>
+  <!-- Do not publish the developer's absolute profile path in the PE debug
+       directory. Keep symbols and original line paths for test/debug builds. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(Verification)' != 'true'">
+    <PathMap>$(MSBuildProjectDirectory)=/_/src</PathMap>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Verification)' == 'true'">
+    <DefineConstants>$(DefineConstants);VERIFY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Condition="'$(Verification)' == 'true'" Include="../tests/ShellVerify.cs" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <Resource Include="$(ApplicationIcon)" />
+    <Content Condition="'$(UseExternalCore)' != 'true'" Include="$(NativeCoreDir)\bin\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CheckPlaybackCore" BeforeTargets="PrepareForBuild"
+          Condition="'$(UseExternalCore)' != 'true' and '$(Verification)' != 'true'">
+    <Error Condition="!Exists('$(NativeCoreDir)/manifest.json') or !Exists('$(NativeCoreDir)/bin/libmpv-2.dll')"
+           Text="缺少自编播放内核。请先执行 python -B build/native/core.py --output artifacts/local-core，或指定 NativeCoreDir。" />
+  </Target>
+  <Import Project="Fonts\UiFonts.props" />
+</Project>

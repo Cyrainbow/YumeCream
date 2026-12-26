@@ -1,0 +1,172 @@
+using Microsoft.Data.Sqlite;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+namespace AnimeDesk;
+
+/// <summary>
+/// One row per aggregate. A season owns its nested episodes and versions, a session
+/// owns wall-clock counters. Never serialize the whole library into a single blob.
+/// Save compares canonical payloads and writes only changes in one transaction.
+/// </summary>
+public sealed partial class Store : IDisposable
+{
+    const int Version=1;
+    const string DbName="library.sqlite3";
+    readonly object sync=new();
+    readonly string root;
+    readonly SqliteConnection db;
+    Dictionary<(string Kind,string Id),string>? saved;
+
+    static readonly JsonSerializerOptions HeaderOptions=HeaderJson();
+    static JsonSerializerOptions HeaderJson()
+    {
+        var resolver=new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(type=>{
+            if(type.Type!=typeof(LibraryState))return;
+            foreach(var prop in type.Properties)
+                if(prop.Name is nameof(LibraryState.Seasons) or nameof(LibraryState.History) or nameof(LibraryState.Captures))
+                    prop.ShouldSerialize=(_,_)=>false;
+        });
+        return new(){TypeInfoResolver=resolver};
+    }
+
+    static SqliteConnection Open(string file,SqliteOpenMode mode)
+    {
+        var db=new SqliteConnection(new SqliteConnectionStringBuilder{
+            DataSource=file,Pooling=false,Mode=mode,ForeignKeys=true,DefaultTimeout=5
+        }.ToString());
+        try{
+            db.Open();
+            Execute(db,"PRAGMA trusted_schema=OFF;");
+            return db;
+        }catch{db.Dispose();throw;}
+    }
+    static object? Execute(SqliteConnection connection,string sql)
+    {
+        using var command=connection.CreateCommand();command.CommandText=sql;
+        return command.ExecuteScalar();
+    }
+    public Store(string root)
+    {
+        this.root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        Directory.CreateDirectory(this.root);
+        db=Open(Path.Combine(this.root,DbName),SqliteOpenMode.ReadWriteCreate);
+        try{
+            var version=Convert.ToInt32(Execute(db,"PRAGMA user_version;"));
+            if(version>Version)throw new InvalidDataException("数据库来自更新的版本，请先升级程序。");
+            if(version==0){
+                if(Convert.ToInt64(Execute(db,"SELECT COUNT(*) FROM sqlite_schema WHERE type='table'"))>0)
+                    throw new InvalidDataException("发现未知版本的数据，请先备份并检查原库。");
+                Execute(db,"BEGIN;CREATE TABLE records (kind TEXT NOT NULL, id TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)), PRIMARY KEY(kind,id));PRAGMA user_version=1;COMMIT;");
+            }
+            Execute(db,"PRAGMA journal_mode=WAL;");
+            Execute(db,"PRAGMA synchronous=FULL;");
+            RecoverRestore();
+        }catch{db.Dispose();throw;}
+    }
+    public void Dispose(){lock(sync)db.Dispose();}
+
+    static T Parse<T>(string payload) where T:class=>JsonSerializer.Deserialize<T>(payload)??throw new InvalidDataException("数据记录为空。");
+    static Dictionary<(string Kind,string Id),string> Rows(SqliteConnection source)
+    {
+        var rows=new Dictionary<(string,string),string>();
+        using var cmd=source.CreateCommand();
+        cmd.CommandText="SELECT kind,id,payload FROM records ORDER BY rowid";
+        using var reader=cmd.ExecuteReader();
+        while(reader.Read())rows.Add((reader.GetString(0),reader.GetString(1)),reader.GetString(2));
+        return rows;
+    }
+    static LibraryState Decode(Dictionary<(string Kind,string Id),string> rows)
+    {
+        if(rows.Count==0)return new();
+        if(!rows.TryGetValue(("library","main"),out var payload))throw new InvalidDataException("找不到有效的媒体库设置。");
+        var state=Parse<LibraryState>(payload);
+        if(state.Prefs==null||state.Roots==null||state.Seasons==null||state.History==null||state.Captures==null||
+            state.FolderRules==null||state.IgnoredPaths==null)throw new InvalidDataException("媒体库资料不完整。");
+        foreach(var (key,json) in rows){
+            switch(key.Kind){
+                case "library" when key.Id=="main":break;
+                case "season":
+                    var season=Parse<Season>(json);
+                    if(season.Id!=key.Id||season.Episodes==null||season.Episodes.Any(e=>e?.Files==null))throw new InvalidDataException("季度资料不完整。");
+                    season.Aliases??=[];
+                    season.Aliases.RemoveAll(string.IsNullOrWhiteSpace);
+                    if(season.Name==null||season.Series==null||season.Tags==null||season.Collections==null||
+                       season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null)))
+                        throw new InvalidDataException("季度资料不完整。");
+                    state.Seasons.Add(season);break;
+                case "session":
+                    var session=Parse<WatchSession>(json);
+                    if(session.Id!=key.Id)throw new InvalidDataException("历史记录不匹配。");
+                    state.History.Add(session);break;
+                case "capture":state.Captures.Add(Parse<Capture>(json));break;
+                default:throw new InvalidDataException("存在无法识别的数据类型，请检查应用版本。");
+            }
+        }
+        return state;
+    }
+    public LibraryState Load()
+    {
+        lock(sync){saved=Rows(db);return Decode(saved);}
+    }
+    static Dictionary<(string Kind,string Id),string> Encode(LibraryState state)
+    {
+        var rows=new Dictionary<(string,string),string>{[("library","main")]=JsonSerializer.Serialize(state,HeaderOptions)};
+        foreach(var season in state.Seasons)rows.Add(("season",season.Id),JsonSerializer.Serialize(season));
+        foreach(var session in state.History)rows.Add(("session",session.Id),JsonSerializer.Serialize(session));
+        for(int i=0;i<state.Captures.Count;i++)
+            rows.Add(("capture",i.ToString(System.Globalization.CultureInfo.InvariantCulture)),JsonSerializer.Serialize(state.Captures[i]));
+        return rows;
+    }
+    public void Save(LibraryState state)
+    {
+        lock(sync)WriteRows(Encode(state),full:true);
+    }
+
+    // Called for an already imported season. Seeking alone can update a file's
+    // resume position without creating a watch history entry. The caller checks
+    // that a positive session is still present in the live history list.
+    public void SavePlayback(Season season, WatchSession session)
+    {
+        lock(sync){
+            saved??=Rows(db);
+            if(!saved.ContainsKey(("season",season.Id)))return;
+            var rows=new Dictionary<(string,string),string>{
+                [("season",season.Id)]=JsonSerializer.Serialize(season)
+            };
+            if(session.Seconds>0&&double.IsFinite(session.Seconds)){
+                if(session.SeasonId!=season.Id)throw new ArgumentException("观看记录与当前季度不匹配。",nameof(session));
+                rows.Add(("session",session.Id),JsonSerializer.Serialize(session));
+            }
+            WriteRows(rows,full:false);
+        }
+    }
+
+    // Both save paths share the same lock and transaction. Only advance the
+    // comparison cache after commit so a failed checkpoint can safely retry.
+    void WriteRows(Dictionary<(string Kind,string Id),string> rows,bool full,string? restoreId=null)
+    {
+        saved??=Rows(db);
+        var update=rows.Keys.Where(k=>!saved.TryGetValue(k,out var val)||rows[k]!=val).ToArray();
+        var remove=full?saved.Keys.Except(rows.Keys).ToArray():[];
+        if(update.Length==0&&remove.Length==0&&restoreId==null)return;
+        using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        var kind=cmd.Parameters.Add("$kind",SqliteType.Text);
+        var id=cmd.Parameters.Add("$id",SqliteType.Text);
+        cmd.CommandText="DELETE FROM records WHERE kind=$kind AND id=$id";
+        foreach(var key in remove){kind.Value=key.Kind;id.Value=key.Id;cmd.ExecuteNonQuery();}
+        cmd.CommandText="INSERT INTO records(kind,id,payload) VALUES($kind,$id,$payload) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload";
+        var payload=cmd.Parameters.Add("$payload",SqliteType.Text);
+        foreach(var key in update){
+            kind.Value=key.Kind;id.Value=key.Id;payload.Value=rows[key];cmd.ExecuteNonQuery();
+        }
+        if(restoreId!=null)MarkRestoreCommitted(tx,restoreId);
+        tx.Commit();
+        if(full)saved=rows;
+        else foreach(var key in update)saved[key]=rows[key];
+    }
+}

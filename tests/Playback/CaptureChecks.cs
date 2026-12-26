@@ -1,0 +1,247 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace AnimeDesk;
+
+partial class PlayerWindow
+{
+    static int RunCapture(Application app,string source,string output)
+    {
+        var media=Path.GetFullPath(source);
+        var root=Directory.CreateDirectory(Path.Combine(Path.GetFullPath(output),"capture-"+Guid.NewGuid().ToString("N")));
+        Directory.SetCurrentDirectory(root.FullName);
+        var video=Path.Combine(media,"frame-check.mkv");
+        var items=new[]{new PlayerItem("1",video,"逐帧测试","第 1 集",0,true),new PlayerItem("2",video,"逐帧测试","第 2 集")};
+        var player=new PlayerWindow(new(items,0,Path.GetFullPath("profile"),Path.GetFullPath("shots"),Silent:true));
+        player.Loaded+=async (_,_)=>{
+            int result=0;
+            try{
+                await player.CheckCaptures(media);
+                player.Close();
+                Check(!PlayerPrefs.Read("profile").ScreenshotSubs,"one-time choices did not change the saved default");
+                Log("PASS CAPTURE");
+            }
+            catch(Exception ex){Log("FAIL "+ex);result=1;}
+            finally{if(!player._closed)player.Close();app.Shutdown(result);}
+        };
+        return app.Run(player);
+    }
+
+    // Compare real decoded PNGs. This fixture has eight frame-number blocks,
+    // 20 one-pixel calibration lines and a blank lower half for the subtitles.
+    static byte[] CheckPng(PlayerCapture capture,int expected,bool subtitles,int minY=900,int maxY=1079)
+    {
+        using var file=File.OpenRead(capture.Path);
+        var frame=new PngBitmapDecoder(file,BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames[0];
+        Check(frame.PixelWidth==1920 && frame.PixelHeight==1080,"source resolution 1920 × 1080");
+        var pixels=new byte[1920*1080];
+        new FormatConvertedBitmap(frame,PixelFormats.Gray8,null,0).CopyPixels(pixels,1920,0);
+        int number=0;
+        for(int bit=0;bit<8;bit++)
+            if(pixels[188*1920+166+bit*100]>155)number|=1<<bit;
+        Check(number==expected && capture.Item.Id=="1" && Math.Abs(capture.Position-number/24d)<.021,
+            $"embedded frame {number} at {capture.Position:F4}s, expected {expected}");
+        Check(Enumerable.Range(0,20).All(i=>pixels[188*1920+1344+2*i]-pixels[188*1920+1345+2*i]>125),
+            "distinct one-pixel lines at original resolution");
+        int count=0,first=1080,last=0;
+        for(int i=600*1920;i<pixels.Length;i++)
+        {
+            if(pixels[i]<150)continue;
+            count++;first=Math.Min(first,i/1920);last=i/1920;
+        }
+        Check(capture.Subtitles==subtitles && (subtitles?count>500&&first>=minY&&last<=maxY:count==0),
+            $"subtitle flag={capture.Subtitles}, bright pixels={count}, rows={first}..{last}");
+        return pixels;
+    }
+
+    async Task CheckCaptures(string source)
+    {
+        Directory.CreateDirectory("legacy");
+        File.WriteAllText("legacy/player.json","{\"Volume\":62,\"ScreenshotSubs\":true,\"Keys\":{\"截图\":\"F8\"}}");
+        var old=PlayerPrefs.Read("legacy");
+        Check(!old.ScreenshotSubs && old.Volume==62 && old.Keys["截图"]=="F8","legacy defaults migrated without losing volume or shortcut");
+        old.ScreenshotSubs=true;
+        old.Save("legacy");
+        Check(PlayerPrefs.Read("legacy").ScreenshotSubs,"explicit new subtitle preference persists");
+        Check(!_prefs.ScreenshotSubs&&!_prefs.AlwaysShowCapture&&_prefs.Keys["截图"]=="Ctrl+S","clean, unobtrusive defaults");
+        var shots=new List<PlayerCapture>();
+        Captured+=shots.Add;
+        Button Option(string name)=>_ui.Options.Children.OfType<Button>()
+            .Single(b=>AutomationProperties.GetName(b)==name);
+        void CheckHit(Button button)
+        {
+            var r=button.TransformToAncestor(_ui).TransformBounds(new Rect(button.RenderSize));
+            var hit=_ui.InputHitTest(new Point(r.X+r.Width/2,r.Y+r.Height/2)) as DependencyObject;
+            while(hit!=null && hit is not Button)hit=VisualTreeHelper.GetParent(hit);
+            Check(button.IsVisible && button.IsEnabled && hit==button && r.Left>=0 && r.Top>=0 &&
+                  r.Right<=_ui.ActualWidth && r.Bottom<=_ui.ActualHeight,
+                  $"visible and clickable {button.Name} {AutomationProperties.GetName(button)}");
+        }
+        async Task<PlayerCapture[]> Save(Action action,int count)
+        {
+            var before=shots.Count;
+            action();
+            await WaitFor(()=>shots.Count>=before+count,"capture events received");
+            var saved=shots.Skip(before).ToArray();
+            Check(saved.Length==count && saved.All(c=>File.Exists(c.Path)) &&
+                  shots.Select(c=>c.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()==shots.Count,
+                  "durable separate files without name collisions");
+            return saved;
+        }
+        await WaitFor(()=>_loaded&&Position>.25,"fixture playing");
+        Width=1110;Height=660;ShowControls();
+        await Task.Delay(220);
+        Log($"overlay {_ui.ActualWidth} × {_ui.ActualHeight}, decoder {Core.Get("hwdec-current")}");
+        Snap("capture-playing");
+        var controls=new[]{_ui.PrevFrameButton,_ui.NextFrameButton,_ui.CaptureButton,_ui.CaptureOptionsButton};
+        Check(controls.All(b=>!b.IsVisible),"capture controls hidden during ordinary playback");
+        TogglePause();
+        Jump(2);
+        await WaitFor(()=>_seekTarget==null && Core.Flag("pause") && Math.Abs(Position-2)<.005,"paused on frame 48");
+        ShowControls();
+        await Task.Delay(220);
+        Snap("capture-paused");
+        foreach(var b in controls)CheckHit(b);
+        Check(Tracks(false).Count==0,"fixture initially has no subtitle track");
+        Click(_ui.CaptureOptionsButton);
+        await Task.Delay(160);
+        Snap("capture-no-subtitle");
+        Check(!CanCaptureSubtitles && !Option("带字幕").IsEnabled && !Option("两种都保存").IsEnabled &&
+              Option("无字幕").IsEnabled,"subtitle choices disabled on video without tracks");
+        Press(Key.Escape);
+        AddSubtitle(Path.Combine(source,"字幕 样例.srt"));
+        await WaitFor(()=>Core.Get("sub-text").Contains("SRT") && Core.Flag("sub-visibility"),"external SRT selected");
+        ShowControls();
+        await Task.Delay(160);
+        var clean=(await Save(()=>Click(_ui.CaptureButton),1)).Single();
+        var cleanPixels=CheckPng(clean,48,false);
+        await WaitFor(()=>_ui.CaptureThumb.IsVisible,"saved thumbnail appeared");
+        await Task.Delay(280);
+        Snap("capture-thumbnail");
+        CheckHit(_ui.CaptureThumb);
+        Check(Core.Flag("pause")&&Core.Flag("sub-visibility"),"default capture preserved pause and visible subtitles");
+        void SamePicture(byte[] other)
+        {
+            int mismatch=0;
+            for(int i=0;i<1920*600;i++)if(Math.Abs(cleanPixels[i]-other[i])>4)mismatch++;
+            Check(mismatch==0,$"same picture outside subtitle region, {mismatch} unexpected pixels");
+        }
+        var watchingY=Core.Number("sub-pos");
+        Click(_ui.CaptureOptionsButton);
+        await Task.Delay(180);
+        Snap("capture-options");
+        Check(_menu=="截取画面" && _ui.Panel.IsVisible && !_ui.CaptureThumb.IsVisible,"screenshot options opened");
+        foreach(var name in new[]{"无字幕","带字幕","两种都保存","复制到剪贴板","打开截图文件夹"})CheckHit(Option(name));
+        var pair=await Save(()=>Click(Option("两种都保存")),2);
+        SamePicture(CheckPng(pair[0],48,false));
+        SamePicture(CheckPng(pair[1],48,true));
+        Check(watchingY<100 && Core.Number("sub-pos")==watchingY && pair[0].Position==pair[1].Position,
+            "screen-only subtitle lift restored, exact same timestamp for pair");
+        await WaitFor(()=>_ui.CaptureThumb.IsVisible && _ui.ThumbLabel.Text.Contains('2'),"one thumbnail for both screenshots");
+        PlayerCapture? favorite=null;
+        ToggleCaptureFavorite=shot=>{favorite=shot;return true;};
+        Click(_ui.CaptureThumb);
+        await Task.Delay(250);
+        Snap("capture-preview");
+        foreach(var b in new[]{_ui.ShotVariant,_ui.ShotFavorite,_ui.ShotSave,_ui.ShotCopy,_ui.ShotClose})CheckHit(b);
+        Check(_ui.ShotViewer.IsVisible && _ui.ShotImage.Source is BitmapSource{PixelWidth:1920,PixelHeight:1080} &&
+              _ui.ShotVariant.Content.ToString()=="看字幕版","preview opens full original image first");
+        Click(_ui.ShotVariant);
+        await Task.Delay(100);
+        Check(_ui.ShotVariant.Content.ToString()=="看原画","captioned variant offers original");
+        Snap("capture-preview-subtitles");
+        Click(_ui.ShotFavorite);
+        Check(favorite==pair[1] && _ui.ShotFavorite.Content.ToString()=="已收藏","favorite callback targets captioned variant");
+        Press(Key.Left);
+        Check(_ui.ShotFavorite.Content.ToString()=="收藏","independent favorite state on clean variant");
+        Press(Key.Right);
+        Check(_ui.ShotFavorite.Content.ToString()=="已收藏","favorite persists when switching back");
+        Press(Key.Escape);
+        Check(!_ui.ShotViewer.IsVisible && _ui.ShotImage.Source==null && _ui.Bar.IsEnabled && Core.Flag("pause"),
+            "closing preview releases the picture and preserves pause");
+        ToggleSub();
+        Check(!Core.Flag("sub-visibility") && CanCaptureSubtitles,"hidden track remains selectable");
+        var withText=(await Save(()=>Capture(false,CaptureMode.Subtitles),1)).Single();
+        SamePicture(CheckPng(withText,48,true));
+        Check(!Core.Flag("sub-visibility") && _track.SubtitleHidden && !_prefs.ScreenshotSubs,
+            "explicit captioned capture preserved hidden track and default");
+        ToggleSub();
+        var progress=new List<PlayerProgress>();
+        Progress+=progress.Add;
+        async Task Step(Action step,int expected)
+        {
+            step();
+            await WaitFor(()=>!FrameStepPending && Core.Flag("pause") && !Core.Flag("seeking")
+                && Math.Abs(Core.Number("time-pos")-expected/24d)<.005,$"step settled at {expected}");
+            CheckPng((await Save(()=>Capture(false),1)).Single(),expected,false);
+        }
+        void Press(Key key)
+        {
+            var e=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(_ui),Environment.TickCount,key)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+            HandleKey(_ui,e);
+            Check(e.Handled,$"shortcut {key}");
+        }
+        await Step(()=>Press(Key.OemPeriod),49);
+        await Step(()=>Press(Key.OemComma),48);
+        await Step(()=>Click(_ui.PrevFrameButton),47);
+        await Step(()=>Click(_ui.NextFrameButton),48);
+        Check(progress.All(p=>!p.Ended&&p.Elapsed==0&&p.To==p.From),"no watch credit or end event during frame inspection");
+        var immediate=await Save(()=>{StepFrame(1);Capture(false);},1);
+        CheckPng(immediate[0],49,false);
+        var afterSeek=await Save(()=>{Jump(2);Capture(false);},1);
+        CheckPng(afterSeek[0],48,false);
+
+        AddSubtitle(Path.Combine(source,"字幕 样例.ass"));
+        await WaitFor(()=>Core.Get("sub-text").Contains("ASS"),"external ASS selected");
+        var ass=(await Save(()=>Capture(false,CaptureMode.Subtitles),1)).Single();
+        SamePicture(CheckPng(ass,48,true,640,810));
+        Jump(5);
+        await WaitFor(()=>_seekTarget==null && !Core.Flag("seeking") && Math.Abs(Position-5)<.005,"paused between cues");
+        CheckPng((await Save(()=>Capture(false,CaptureMode.Both),1)).Single(),120,false);
+        Jump(0);
+        await WaitFor(()=>_seekTarget==null && Position==0,"seek to start");
+        await Step(()=>StepFrame(-1),0);
+        Check(Seek(143d/24),"seek to final frame");
+        await WaitFor(()=>_seekTarget==null && Math.Abs(Position-143d/24)<.005,"final frame loaded");
+        StepFrame(1);
+        await Task.Delay(550);
+        Check(_index==0 && Core.Flag("pause") && !progress.Any(p=>p.Ended),"last frame never autoplays next episode");
+        CheckPng((await Save(()=>Capture(false),1)).Single(),143,false);
+        Jump(2);
+        await WaitFor(()=>_seekTarget==null && !Core.Flag("seeking") && Math.Abs(Position-2)<.005,"seek back from last frame");
+        TogglePause();
+        await WaitFor(()=>!Core.Flag("pause") && Position>2.1,"resumed playback");
+        var live=await Save(()=>Capture(false,CaptureMode.Both),2);
+        int expected=(int)Math.Round(live[0].Position*24);
+        CheckPng(live[0],expected,false);
+        CheckPng(live[1],expected,true,640,810);
+        Check(!Core.Flag("pause") && live[0].Position==live[1].Position,"live pair has same timestamp and playback continues");
+        await WaitFor(()=>_ui.CaptureThumb.IsVisible,"thumbnail during playback");
+        Click(_ui.CaptureThumb);
+        await WaitFor(()=>Core.Flag("pause") && _ui.ShotViewer.IsVisible,"preview pauses live playback");
+        Click(_ui.ShotClose);
+        await WaitFor(()=>!Core.Flag("pause") && !_ui.ShotViewer.IsVisible,"closing preview continues live playback");
+        Check(Directory.EnumerateFiles(CaptureFolder).Count()==shots.Count,"no stray temporary images");
+        OpenSettings();
+        Click(Option("截图"));
+        Click(Option("播放时也显示截图按钮"));
+        ClosePanel();
+        await Task.Delay(160);
+        CheckHit(_ui.CaptureButton);
+        Check(!_ui.PrevFrameButton.IsVisible && !_ui.NextFrameButton.IsVisible,
+              "always-on capture option keeps frame controls out of playback");
+        var beforeSwitch=shots.Count;
+        Jump(.5);
+        Capture(false);
+        Play(1);
+        await WaitFor(()=>_loaded && _index==1 && Position>.25,"second episode started");
+        Check(shots.Count==beforeSwitch && !_ui.CaptureThumb.IsVisible && !_ui.ShotViewer.IsVisible,
+            "episode change discards pending capture and any stale previews");
+    }
+}

@@ -1,0 +1,393 @@
+using Microsoft.Data.Sqlite;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace AnimeDesk;
+
+public sealed partial class Store
+{
+    static partial void ResetRestoredNetwork(Settings settings);
+    readonly object archiveSync=new();
+    const string ManifestName="manifest.json";
+    const string RestoreJournalName=".restore-pending.json";
+    const int ArchiveEntryLimit=100000;
+    const long ManifestByteLimit=16L<<20;
+    const long ArchiveByteLimit=100L<<30;
+    const long JournalByteLimit=64L<<20;
+    static readonly StringComparer FileComparer=StringComparer.OrdinalIgnoreCase;
+    static readonly string[] AssetDirs=["images","shots","cache"];
+    static readonly JsonSerializerOptions StrictJson=new(){AllowDuplicateProperties=false};
+    sealed record Manifest(int Version,DateTime CreatedUtc,Dictionary<string,string> Files,bool BeforeExtras=false);
+    sealed record RestoreJournal(string Id,string[] Previous,string[] Incoming,string[] NewDirectories);
+    sealed class WorkDirectory : IDisposable
+    {
+        public string Name {get;}
+        public WorkDirectory(string root,string? name=null)
+        {
+            Name=Path.Combine(root,name??(".stage-"+Guid.NewGuid().ToString("N")));
+            Directory.CreateDirectory(Name);
+        }
+        public bool Keep {get;set;}
+        public void Dispose(){if(!Keep)TryDeleteWorkDirectory(Name);}
+    }
+    static void TryDeleteWorkDirectory(string folder)
+    {
+        try{
+            if(Attributes(folder) is { } attrs&&(attrs&(FileAttributes.Directory|FileAttributes.ReparsePoint))==FileAttributes.Directory)
+                Directory.Delete(folder,true);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    static bool AssetPart(string part)
+    {
+        if(part.Length==0||part.EndsWith('.')||part.EndsWith(' ')||part.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return false;
+        var dot=part.IndexOf('.');
+        var first=(dot<0?part:part[..dot]).TrimEnd(' ').ToUpperInvariant();
+        if(first is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")return false;
+        return first.Length!=4||first[..3] is not ("COM" or "LPT")||!"0123456789¹²³".Contains(first[3]);
+    }
+    static bool Asset(string name)
+    {
+        if(name=="player.json")return true;
+        var parts=name.Split('/');
+        if(parts.Length<2||!AssetDirs.Contains(parts[0],FileComparer))return false;
+        if(!parts.All(AssetPart))return false;
+        return Path.GetExtension(name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" or ".avif" or ".img";
+    }
+    static IEnumerable<(string name,string full)> Assets(string root)
+    {
+        var player=Path.Combine(root,"player.json");
+        if(File.Exists(player)&&!File.GetAttributes(player).HasFlag(FileAttributes.ReparsePoint))yield return ("player.json",player);
+        foreach(string bucket in AssetDirs){
+            string folder=Path.Combine(root,bucket);
+            if(!Directory.Exists(folder)||File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint))continue;
+            var options=new EnumerationOptions{RecurseSubdirectories=true,IgnoreInaccessible=false,AttributesToSkip=FileAttributes.ReparsePoint};
+            foreach(var file in Directory.EnumerateFiles(folder,"*",options)){
+                var name=Path.GetRelativePath(root,file).Replace('\\','/');
+                if(Asset(name))yield return (name,file);
+            }
+        }
+    }
+    static string Copy(Stream input,Stream output,long max)
+    {
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer=new byte[65536];long total=0;
+        int read;
+        while((read=input.Read(buffer,0,buffer.Length))>0){
+            if((total+=read)>max)throw new InvalidDataException("备份文件超过预期大小。");
+            hash.AppendData(buffer,0,read);output.Write(buffer,0,read);
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    static long EntryByteLimit(string name)=>name==DbName?4L<<30:256L<<20;
+
+    public void Backup(string path)=>Backup(path,false);
+
+    void Backup(string path,bool beforeExtras)
+    {
+        lock(archiveSync){
+            lock(sync)RecoverRestore();
+            BackupCore(path,beforeExtras);
+        }
+    }
+
+    void BackupCore(string path,bool beforeExtras=false)
+    {
+        string dest=Path.GetFullPath(path);
+        if(!Path.GetExtension(dest).Equals(".zip",StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("请选择 .zip 备份文件。");
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+        using var stage=new WorkDirectory(root);
+        string snapshot=Path.Combine(stage.Name,DbName);
+        lock(sync){
+            using var target=Open(snapshot,SqliteOpenMode.ReadWriteCreate);
+            db.BackupDatabase(target);
+            Execute(target,"PRAGMA journal_mode=DELETE;");
+            CheckIntegrity(target);
+        }
+        try{
+            using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                using(var zip=new ZipArchive(output,ZipArchiveMode.Create,leaveOpen:true)){
+                    var files=new Dictionary<string,string>(FileComparer);
+                    long remaining=ArchiveByteLimit;
+                    foreach(var item in Assets(root).Prepend((name:DbName,full:snapshot))){
+                        using var source=File.OpenRead(item.full);
+                        if(files.Count>=ArchiveEntryLimit-1||source.Length>EntryByteLimit(item.name)||(remaining-=source.Length)<0)
+                            throw new InvalidDataException("资料超过当前备份格式的大小或数量限制。");
+                        using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
+                        files.Add(item.name,Copy(source,copy,source.Length));
+                    }
+                    var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras));
+                    if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
+                    using var manifest=zip.CreateEntry(ManifestName).Open();
+                    manifest.Write(bytes);
+                }
+                output.Flush(flushToDisk:true);
+            }
+            File.Move(tmp,dest,true);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    static void CheckIntegrity(SqliteConnection source)
+    {
+        if(Convert.ToInt32(Execute(source,"PRAGMA user_version;"))!=Version)
+            throw new InvalidDataException("备份数据库版本与当前应用不一致。");
+        if(Execute(source,"PRAGMA integrity_check;") as string!="ok")
+            throw new InvalidDataException("备份未通过完整性检查。");
+    }
+    public void AutoBackup(string? folder=null)
+    {
+        if(string.IsNullOrWhiteSpace(folder))folder=Path.Combine(root,"backups");
+        var today=DateTime.Today;
+        var file=Path.Combine(folder,FormattableString.Invariant($"YumeCream-auto-{today:yyyy-MM-dd}.zip"));
+        if(!File.Exists(file))Backup(file);
+        var snapshots=Directory.EnumerateFiles(folder,"YumeCream-auto-????-??-??.zip")
+            .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)["YumeCream-auto-".Length..],
+                "yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var d)?d:DateTime.MinValue))
+            .Where(x=>x.Date!=DateTime.MinValue && x.Date<=today).OrderByDescending(x=>x.Date).ToList();
+        var keep=snapshots.Take(7).Select(x=>x.Path)
+            .Concat(snapshots.GroupBy(x=>x.Date.AddDays(-((int)x.Date.DayOfWeek+6)%7)).Take(4).Select(g=>g.First().Path))
+            .Concat(snapshots.GroupBy(x=>(x.Date.Year,x.Date.Month)).Take(12).Select(g=>g.First().Path)).ToHashSet(FileComparer);
+        foreach(var old in snapshots.Where(x=>!keep.Contains(x.Path))){
+            // Never delete an unrelated ZIP just because its filename matches.
+            try{
+                using(var zip=ZipFile.OpenRead(old.Path)){
+                    if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: <= ManifestByteLimit} entry)continue;
+                    var manifest=ReadManifest(entry);
+                    if(manifest?.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true)continue;
+                }
+                File.Delete(old.Path);
+            }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
+        }
+    }
+    static Manifest? ReadManifest(ZipArchiveEntry entry)
+    {
+        using var contents=entry.Open();
+        var bytes=new byte[checked((int)entry.Length)];
+        try{
+            contents.ReadExactly(bytes);
+            if(contents.ReadByte()!=-1)throw new InvalidDataException("备份清单大小与声明不一致。");
+            return JsonSerializer.Deserialize<Manifest>(bytes,StrictJson);
+        }catch(EndOfStreamException e){
+            throw new InvalidDataException("备份清单不完整。",e);
+        }catch(JsonException e){
+            throw new InvalidDataException("无法读取备份清单。",e);
+        }
+    }
+    static LibraryState Stage(string path,string folder,bool durable=false)
+    {
+        using var zip=ZipFile.OpenRead(path);
+        if(zip.GetEntry(ManifestName) is not {Length: <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
+            throw new InvalidDataException("备份缺少有效清单。");
+        var manifest=ReadManifest(manifestEntry);
+        if(manifest is null||manifest.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true)
+            throw new InvalidDataException("无法识别备份格式。");
+        var known=new HashSet<string>(FileComparer);
+        var remaining=Math.Min(ArchiveByteLimit,Math.Max(0,new DriveInfo(Path.GetPathRoot(folder)!).AvailableFreeSpace-(64L<<20)));
+        foreach(var entry in zip.Entries){
+            if(entry==manifestEntry)continue;
+            var name=entry.FullName;
+            if(!known.Add(name)||!manifest.Files.TryGetValue(name,out string? expected)||(name!=DbName&&!Asset(name)))
+                throw new InvalidDataException("备份清单包含重复或无效路径。");
+            if(entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0)
+                throw new InvalidDataException("备份项目过大或剩余空间不足。");
+            var target=Path.GetFullPath(Path.Combine(folder,name));
+            if(!target.StartsWith(folder+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("备份路径越界。");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            using var input=entry.Open();
+            using var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            if(Copy(input,output,entry.Length)!=expected||output.Length!=entry.Length)
+                throw new InvalidDataException("文件校验不一致，已取消本次恢复。");
+            if(durable)output.Flush(flushToDisk:true);
+        }
+        if(known.Count!=manifest.Files.Count)throw new InvalidDataException("备份文件不完整。");
+        using var source=Open(Path.Combine(folder,DbName),SqliteOpenMode.ReadOnly);
+        CheckIntegrity(source);
+        var restored=Decode(Rows(source));
+        // A backup should not cause a program on another machine to launch,
+        // resume playback, or contact a proxy without the user's choice.
+        restored.Prefs.External="";
+        restored.Prefs.Resume=false;
+        restored.Prefs.BackupFolder="";
+        restored.Prefs.WatchFolders=false;
+        ResetRestoredNetwork(restored.Prefs);
+        // An explicit rollback must survive the next launch, even when the ZIP was renamed.
+        if(manifest.BeforeExtras)restored.BonusLayoutReviewed=true;
+        return restored;
+    }
+
+    public string Preview(string path)
+    {
+        using var stage=new WorkDirectory(root);
+        var s=Stage(path,stage.Name);
+        return $"含 {s.Seasons.Count} 季、{s.History.Count} 条历史、{s.Captures.Count} 张截图。恢复将替换当前档案和设置，并保留恢复前快照。自动联网、文件夹监控、代理、外部播放器和备份路径等需要重新设置。请仅选择可信备份。";
+    }
+
+    public LibraryState Restore(string path)
+    {
+        lock(archiveSync)lock(sync){
+            RecoverRestore();
+            var id=Guid.NewGuid().ToString("N");
+            using var work=new WorkDirectory(root,".restore-"+id);
+            var incoming=Directory.CreateDirectory(Path.Combine(work.Name,"incoming")).FullName;
+            var previous=Directory.CreateDirectory(Path.Combine(work.Name,"previous")).FullName;
+            var restored=Stage(path,incoming,durable:true);
+            var oldFiles=Assets(root).Select(x=>x.name).ToHashSet(FileComparer);
+            var newFiles=Assets(incoming).Select(x=>x.name).ToArray();
+            var newDirectories=new HashSet<string>(FileComparer);
+            foreach(var name in newFiles){
+                if(Attributes(LiveRestorePath(name))?.HasFlag(FileAttributes.Directory)==true)
+                    throw new IOException("恢复文件与现有目录同名。");
+                foreach(var parent in AssetParents(name)){
+                    var attrs=Attributes(Path.Combine(root,parent));
+                    if(attrs?.HasFlag(FileAttributes.Directory)==true)continue;
+                    if(attrs!=null&&!oldFiles.Contains(parent))throw new IOException("恢复目录与现有文件同名。");
+                    newDirectories.Add(parent);
+                }
+            }
+            var pre=Path.Combine(root,"backups",$"恢复前-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{id}.zip");
+            BackupCore(pre);
+            using(var snapshot=ZipFile.OpenRead(pre))
+                if(!oldFiles.SetEquals(snapshot.Entries.Select(e=>e.FullName).Where(Asset)))
+                    throw new IOException("备份过程中本地资料发生了变化，请重试。");
+
+            // Publish the complete plan before the first live file is moved.
+            var journal=new RestoreJournal(id,oldFiles.ToArray(),newFiles,newDirectories.OrderByDescending(x=>x.Length).ToArray());
+            string draft=Path.Combine(work.Name,"journal.json");
+            using(var output=new FileStream(draft,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                JsonSerializer.Serialize(output,journal);
+                if(output.Length>JournalByteLimit)throw new InvalidDataException("恢复记录超过大小限制。");
+                output.Flush(flushToDisk:true);
+            }
+            File.Move(draft,Path.Combine(root,RestoreJournalName));
+            work.Keep=true;
+            try{
+                foreach(var name in journal.Previous){
+                    var target=Path.Combine(previous,name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Move(LiveRestorePath(name),target);
+                }
+                foreach(var name in journal.Incoming){
+                    var target=LiveRestorePath(name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Move(Path.Combine(incoming,name),target);
+                }
+                WriteRows(Encode(restored),full:true,restoreId:id);
+            }catch(Exception failure){
+                try{
+                    if(RestoreWasCommitted(id)){
+                        FinishCommittedRestore(work.Name);
+                        return restored;
+                    }
+                    UndoRestore(journal,work.Name);
+                    FinishRestore(work.Name);
+                }catch(Exception rollbackFailure){
+                    throw new IOException($"恢复尚待回滚。重新打开应用可重试回滚，完整快照位于 {pre}。",new AggregateException(failure,rollbackFailure));
+                }
+                throw;
+            }
+            FinishCommittedRestore(work.Name);
+            return restored;
+        }
+    }
+
+    static IEnumerable<string> AssetParents(string name)
+    {
+        for(int sep=name.LastIndexOf('/');sep>=0;sep=name.LastIndexOf('/',sep-1))
+            yield return name[..sep];
+    }
+
+    static FileAttributes? Attributes(string path)
+    {
+        try{return File.GetAttributes(path);}
+        catch(FileNotFoundException){return null;}
+        catch(DirectoryNotFoundException){return null;}
+    }
+
+    string LiveRestorePath(string name)
+    {
+        foreach(var part in AssetParents(name).Reverse().Append(name))
+            if(Attributes(Path.Combine(root,part))?.HasFlag(FileAttributes.ReparsePoint)==true)
+                throw new InvalidDataException("恢复路径包含链接。");
+        return Path.Combine(root,name);
+    }
+
+    void MarkRestoreCommitted(SqliteTransaction transaction,string id)
+    {
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=transaction;
+        cmd.CommandText="CREATE TABLE IF NOT EXISTS restore_commit (id TEXT NOT NULL); DELETE FROM restore_commit; INSERT INTO restore_commit(id) VALUES ($id);";
+        cmd.Parameters.AddWithValue("$id",id);
+        cmd.ExecuteNonQuery();
+    }
+
+    bool RestoreWasCommitted(string id)
+    {
+        if(Convert.ToInt64(Execute(db,"SELECT COUNT(*) FROM sqlite_schema WHERE name='restore_commit' AND type='table';"))==0)return false;
+        return string.Equals(Execute(db,"SELECT id FROM restore_commit;") as string,id,StringComparison.Ordinal);
+    }
+
+    void RecoverRestore()
+    {
+        var file=Path.Combine(root,RestoreJournalName);
+        var attrs=Attributes(file);
+        if(attrs==null)return;
+        if((attrs.Value&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0||new FileInfo(file).Length>JournalByteLimit)
+            throw new InvalidDataException("恢复记录无效。");
+        RestoreJournal? journal;
+        using(var input=File.OpenRead(file))journal=JsonSerializer.Deserialize<RestoreJournal>(input,StrictJson);
+        if(journal==null||!Guid.TryParseExact(journal.Id,"N",out _)||journal.Incoming==null||journal.Previous==null||journal.NewDirectories==null||
+            !journal.Incoming.Concat(journal.Previous).All(name=>name!=null&&Asset(name))||
+            !journal.NewDirectories.All(journal.Incoming.SelectMany(AssetParents).ToHashSet(FileComparer).Contains))
+            throw new InvalidDataException("恢复记录无效。");
+        var work=Path.Combine(root,".restore-"+journal.Id);
+        if(RestoreWasCommitted(journal.Id)){
+            FinishCommittedRestore(work);
+            return;
+        }
+        UndoRestore(journal,work);
+        FinishRestore(work);
+    }
+
+    void UndoRestore(RestoreJournal journal,string work)
+    {
+        string incoming=Path.Combine(work,"incoming");
+        string previous=Path.Combine(work,"previous");
+        foreach(var folder in new[]{work,incoming,previous})
+            if(Attributes(folder) is not { } attrs||(attrs&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=FileAttributes.Directory)
+                throw new InvalidDataException("找不到可用的恢复暂存目录。");
+
+        // A move is atomic on the data volume. Its source is the progress record,
+        // so repeating recovery after another interruption is safe.
+        foreach(var name in journal.Incoming.Reverse()){
+            var staged=Path.Combine(incoming,name);
+            if(Attributes(staged)==null)File.Move(LiveRestorePath(name),staged);
+        }
+        foreach(var name in journal.NewDirectories){
+            var directory=LiveRestorePath(name);
+            if(Directory.Exists(directory))Directory.Delete(directory);
+        }
+        foreach(var name in journal.Previous.Reverse()){
+            var staged=Path.Combine(previous,name);
+            if(Attributes(staged)!=null)File.Move(staged,LiveRestorePath(name));
+        }
+    }
+
+    void FinishRestore(string work)
+    {
+        File.Delete(Path.Combine(root,RestoreJournalName));
+        TryDeleteWorkDirectory(work);
+    }
+
+    void FinishCommittedRestore(string work)
+    {
+        // A blocked cleanup can be retried on startup. The committed database
+        // and live assets are already usable.
+        try{FinishRestore(work);}
+        catch(IOException){}
+        catch(UnauthorizedAccessException){}
+    }
+}

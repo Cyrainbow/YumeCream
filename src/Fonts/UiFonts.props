@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <UseMiSans Condition="'$(UseMiSans)' == ''">true</UseMiSans>
+    <DefineConstants Condition="'$(UseMiSans)' == 'true'">$(DefineConstants);EMBED_MISANS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UseMiSans)' == 'true'">
+    <MiSansFile Include="$(MSBuildThisFileDirectory)MiSans-Regular.ttf" />
+    <MiSansFile Include="$(MSBuildThisFileDirectory)MiSans-Demibold.ttf" />
+    <MiSansFile Include="$(MSBuildThisFileDirectory)MiSans-Semibold.ttf" />
+    <Resource Include="@(MiSansFile)" Link="Fonts\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="CheckMiSans" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(UseMiSans)' != 'true' and '$(UseMiSans)' != 'false'" Text="UseMiSans 必须为 true 或 false。" />
+    <Error Condition="'$(UseMiSans)' == 'true' and !Exists('%(MiSansFile.Identity)')"
+           Text="缺少 %(MiSansFile.Filename)%(MiSansFile.Extension)。请执行 pwsh -File build/get-misans.ps1，或使用 -p:UseMiSans=false 通过系统字体构建。" />
+  </Target>
+</Project>

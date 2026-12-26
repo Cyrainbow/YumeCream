@@ -1,0 +1,120 @@
+namespace AnimeDesk;
+
+public partial class LibraryState
+{
+    public List<Season> Seasons { get; set; } = [];
+    public List<WatchSession> History { get; set; } = [];
+    public List<string> Roots { get; set; } = [];
+    public Settings Prefs { get; set; } = new();
+    public List<Capture> Captures { get; set; } = [];
+}
+
+public partial class Settings
+{
+    public bool Offline { get; set; }
+    public bool Private { get; set; }
+    public bool AutoStart { get; set; } = true;
+    public bool AutoFinish { get; set; } = true;
+    public string Theme { get; set; } = "跟随系统";
+    public string Hero { get; set; } = "最近观看";
+    public string HeroId { get; set; } = "";
+    public string HeroImage { get; set; } = "";
+    public bool Collapsed { get; set; }
+    public int UiZoomPercent { get; set; } = 100;
+    public bool WatchFolders { get; set; } = true;
+    public List<string> HomeRows { get; set; } = ["继续观看", "最近添加"];
+    public string StartupPage { get; set; } = "首页";
+    public string LastPage { get; set; } = "首页";
+    public string Sort { get; set; } = "最近添加";
+    public bool Group { get; set; } = true;
+    public bool ToTray { get; set; }
+    public bool BackgroundScan { get; set; }
+    public bool Resume { get; set; }
+    public bool RememberScreen { get; set; } = true;
+    public string External { get; set; } = "";
+    public string BackupFolder { get; set; } = "";
+    public double Width {get; set;}
+    public double Height {get; set;}
+    public double Left {get; set;}
+    public double Top {get; set;}
+    public bool Maximized {get; set;}
+    public Dictionary<string,string> Filters {get;set;} = [];
+}
+
+public partial class Season
+{
+    public string Id {get;set;} = Guid.NewGuid().ToString("N");
+    public string Series {get;set;} = "";
+    public string Name {get;set;} = "";
+    public int Number {get;set;} = 1;
+    public string Summary {get;set;} = "";
+    public string Cover {get;set;} = "";
+    public string Background {get;set;} = "";
+    public int Year {get;set;}
+    public int BangumiId {get;set;}
+    public double Score {get;set;}
+    public int Total {get;set;}
+    public bool Finished {get;set;}
+    public bool Favorite {get;set;}
+    public int Rating {get;set;}
+    public string Status {get;set;} = "未标记";
+    public bool Manual {get;set;}
+    public string Review {get;set;} = "";
+    public string Draft {get;set;} = "";
+    // A deliberately cleared draft differs from having no draft at all.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DraftActive {get;set;}
+    public DateTime ReviewUtc {get;set;}
+    public DateTime AddedUtc {get;set;} = DateTime.UtcNow;
+    public List<string> Aliases {get;set;} = [];
+    public List<string> Genres {get;set;} = [];
+    public List<string> Tags {get;set;} = [];
+    public List<string> Collections {get;set;} = [];
+    public HashSet<string> Locked {get;set;} = [];
+    public List<Episode> Episodes {get;set;} = [];
+}
+
+public partial class Episode
+{
+    public string Id {get;set;} = Guid.NewGuid().ToString("N");
+    public double Number {get;set;}
+    public string Name {get;set;} = "";
+    public string Kind {get;set;} = "正片";
+    public bool Watched {get;set;}
+    public string PreferredFileId {get;set;} = "";
+    public List<MediaFile> Files {get;set;} = [];
+}
+
+public partial class MediaFile
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EndedNaturally {get;set;}
+    public string Id {get;set;} = Guid.NewGuid().ToString("N");
+    public string Path {get;set;} = "";
+    public double Duration {get;set;}
+    public double Position {get;set;}
+    public DateTime UpdatedUtc {get;set;}
+}
+
+public partial class WatchSession
+{
+    public string Id {get;set;} = Guid.NewGuid().ToString("N");
+    public string SeasonId {get;set;} = "";
+    public string EpisodeId {get;set;} = "";
+    public string FileId {get;set;} = "";
+    public DateTime StartedUtc {get;set;} = DateTime.UtcNow;
+    public double Seconds {get;set;}
+    public double Position {get;set;}
+}
+
+public class Capture
+{
+    public string SeasonId {get;set;} = "";
+    public string EpisodeId {get;set;} = "";
+    public string FileId {get;set;} = "";
+    public double Position {get;set;}
+    public string Path {get;set;} = "";
+    public DateTime CreatedUtc {get;set;} = DateTime.UtcNow;
+    public bool Favorite {get;set;}
+    public bool Subtitles {get;set;}
+}

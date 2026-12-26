@@ -1,0 +1,466 @@
+using System.IO;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using static AnimeDesk.Ui;
+
+namespace AnimeDesk;
+internal sealed partial class Shell
+{
+    sealed class PressProbe : Button { internal void Press(bool down) => IsPressed=down; }
+    static IEnumerable<DependencyObject> Descendants(DependencyObject element)
+    {
+        yield return element;
+        for (int i=0;i<VisualTreeHelper.GetChildrenCount(element);i++)
+            foreach(var item in Descendants(VisualTreeHelper.GetChild(element,i)))yield return item;
+    }
+    static void Png(string name, BitmapSource image)
+    {
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));
+        using var output=File.Create(Local(name+".png"));encoder.Save(output);
+    }
+    async Task CheckPages(Season season,Action<string> report)
+    {
+        message.Visibility=Visibility.Collapsed;
+        foreach(string skin in new[]{"浅灰","深灰"}){
+            pref.Theme=skin;Palette(skin);
+            int views=0;
+            var contact=new DrawingVisual();
+            using var drawing=contact.RenderOpen();
+            async Task Check(string name)
+            {
+                await Task.Delay(225);
+                UpdateLayout();
+                var nodes=Descendants(stage).OfType<FrameworkElement>().Where(t=>t.IsVisible).ToArray();
+                var labels=nodes.OfType<TextBlock>().Where(t=>!string.IsNullOrWhiteSpace(t.Text)).ToList();
+                if(labels.Any(t=>t.FontFamily!=Design.Font && t.FontFamily!=Design.Icons &&
+                        t.FontFamily.Source!=Design.Font.Source && t.FontFamily.Source!=Design.Icons.Source))
+                    throw new Exception("Unstyled text in "+name+": "+string.Join(",",labels.Where(t=>t.FontFamily.Source!=Design.Font.Source&&t.FontFamily.Source!=Design.Icons.Source).Select(t=>t.Text)));
+                if(nodes.OfType<Border>().Any(b=>b is not SoftBorder && b.CornerRadius.TopLeft>0))
+                    throw new Exception("Ordinary corner in "+name);
+                foreach(var b in nodes.OfType<Button>())
+                    if(b.Template?.FindName("Pressed",b) is not SoftBorder)
+                        throw new Exception("Ordinary button in "+name);
+                // Keep machine-specific paths out of the review images. Only the
+                // test view is redacted, never the library or the settings.
+                var tmp=Path.GetFullPath(Path.Combine(App.Root,".."));
+                var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                foreach(var label in nodes.OfType<SharpText>())
+                    if(label.Text.Contains(tmp,StringComparison.OrdinalIgnoreCase) || label.Text.Contains(home,StringComparison.OrdinalIgnoreCase))
+                        label.Text=label.Text.Replace(tmp,"%TEST%",StringComparison.OrdinalIgnoreCase)
+                            .Replace(home,"%USERPROFILE%",StringComparison.OrdinalIgnoreCase);
+                UpdateLayout();
+                var frame=new RenderTargetBitmap((int)stage.ActualWidth,(int)stage.ActualHeight,96,96,PixelFormats.Pbgra32);
+                frame.Render(stage);Png(skin+"-"+name,frame);
+                drawing.DrawImage(frame,new Rect(views%4*376,views/4*236,369,228));
+                report($"UI {skin} {name} text={labels.Count} controls={nodes.OfType<Button>().Count()} {GlyphAudit.Check(stage,name)}");
+                views++;
+            }
+            foreach(var title in new[]{"首页","番剧库","收藏","发现","历史","统计"}){
+                Navigate(title);await Check(title);
+            }
+            foreach(var title in new[]{"常规","外观与首页","媒体库","播放与字幕","网络与资料","数据与备份","关于"}){
+                settingsTab=title;Navigate("设置");await Check(title);
+            }
+            foreach(var title in new[]{"剧集","资料","我的评价","我的截图"}){
+                OpenDetail(season);tab=title;Render();await Check(title);
+            }
+            drawing.Close();
+            var overview=new RenderTargetBitmap(1504,1180,96,96,PixelFormats.Pbgra32);
+            overview.Render(contact);Png("overview-"+skin,overview);
+            foreach(double scale in new[]{1d,1.25,1.50,2d}){
+                var sample=Panel(Stack(Txt("播放与字幕",24,"Text",true),Txt("切换字幕、音轨与倍速",15,"Muted").Pad(0,5,0,12),
+                    Field("搜索番剧").Pad(0,0,0,12),Row(Btn("继续观看",()=>{},"\uE768","primary"),Btn("查看详情",()=>{}).Pad(10,0,0,0))),20,24,"Raised");
+                Design.Apply(sample);
+                VisualTreeHelper.SetRootDpi(sample,new DpiScale(scale,scale));
+                var size=new Size(376,236);sample.Measure(size);sample.Arrange(new Rect(size));sample.UpdateLayout();
+                var bm=new RenderTargetBitmap((int)(size.Width*scale),(int)(size.Height*scale),96*scale,96*scale,PixelFormats.Pbgra32);
+                bm.Render(sample);Png("dpi-"+skin+"-"+(int)(scale*100),bm);
+            }
+        }
+        var probe=new PressProbe{Style=(Style)Application.Current.FindResource("ActionButton"),Content="首页",Width=120,Height=42,Background=Brushes.Transparent};
+        foreground.Children.Add(probe);UpdateLayout();
+        var press=(SoftBorder)probe.Template.FindName("Pressed",probe);
+        probe.Press(true);await Task.Delay(145);
+        if(press.Opacity<.95 || ((SolidColorBrush)press.Background).Color.A>16)throw new Exception("unexpected pressed feedback");
+        probe.Press(false);await Task.Delay(220);
+        if(press.Opacity>.02)throw new Exception("pressed feedback stuck");
+        foreground.Children.Remove(probe);
+        report("PASS 34 themed views, 8 DPI renders and press/release");
+    }
+
+    async Task CheckPageMotion(Season season,Action<string> report)
+    {
+        bool enabled=SystemParameters.ClientAreaAnimation;
+        ScrollViewer Current()=>(ScrollViewer)pageHost.Content;
+        static void Check(bool ok,string tag){if(!ok)throw new InvalidOperationException(tag);}
+        async Task Sample(string name,bool section=false)
+        {
+            UpdateLayout();
+            var scroll=Current();
+            var panel=(FrameworkElement)scroll.Content;
+            UIElement target=section?((StackPanel)panel).Children[^1]:pageHost;
+            var anchor=panel.TranslatePoint(new Point(),stage);
+            var first=target.Opacity;
+            double last=first;
+            int samples=0;
+            var timer=Stopwatch.StartNew();
+            do{
+                Check(panel.TranslatePoint(new Point(),stage)==anchor &&
+                    pageHost.RenderTransform.Value.IsIdentity && scroll.RenderTransform.Value.IsIdentity &&
+                    target.RenderTransform.Value.IsIdentity,"page moved during "+name);
+                Check(target.Opacity>=last-.0001 && target.Opacity<=1 && target.Opacity>=.81 &&
+                    (!section||pageHost.Opacity==1),$"brightness reversed or header faded during {name}: {last} -> {target.Opacity}, host={pageHost.Opacity}");
+                last=target.Opacity;
+                samples++;
+                if(timer.ElapsedMilliseconds>=250)break;
+                await Task.Delay(12);
+            }while(true);
+            Check(last==1 && (enabled?first<1:first==1),"fade did not settle in "+name);
+            report($"OK stationary {name}, samples={samples}, opacity={first:F3} to {last:F3}");
+        }
+        await Task.Delay(240);
+        Navigate("设置");await Sample("settings");
+        settingsTab="关于";Render();await Sample("settings section",true);
+        OpenDetail(season);await Sample("detail");
+        tab="资料";Render();await Sample("detail section",true);
+        Back();await Sample("back");
+        Navigate("统计");await Task.Delay(55);
+        var brightness=pageHost.Opacity;
+        Navigate("历史");Navigate("收藏");Render(true);UpdateLayout();
+        Check(page=="收藏" && pageHost.Opacity>=brightness-.0001,"fast navigation restarted the fade");
+        await Task.Delay(250);
+        Check(pageHost.Opacity==1 && page=="收藏" && selectedRail==page,"wrong final page");
+        settingsTab="常规";Navigate(Library);await Task.Delay(240);
+        report("OK rapid navigation and in-place refresh");
+    }
+
+    async Task Verify()
+    {
+        var log=Local("verify.log");
+        void Print(string s)=>File.AppendAllText(log,s+"\n");
+        void Require(bool ok,string tag){Print((ok?"OK ":"FAIL ")+tag);if(!ok)throw new Exception(tag);}
+        async Task Shot(string name){
+            await Task.Delay(250);UpdateLayout();
+            var img=new RenderTargetBitmap((int)stage.ActualWidth,(int)stage.ActualHeight,96,96,PixelFormats.Pbgra32);
+            img.Render(stage);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(img));
+            using var output=File.Create(Local(name+".png"));encoder.Save(output);
+        }
+        try {
+            Print("Starting PID "+Environment.ProcessId);
+            Require(Title=="YumeCream" && Path.GetFileName(Environment.ProcessPath)=="YumeCream.exe","product and executable name");
+            var profileTest=Local("installed-"+Guid.NewGuid().ToString("N"));
+            var modern=Path.Combine(profileTest,"YumeCream");
+            var legacy=Path.Combine(profileTest,"AnimeDesk");
+            Require(App.InstalledRoot(profileTest)==modern,"fresh install uses YumeCream root");
+            Directory.CreateDirectory(legacy);
+            File.WriteAllText(Path.Combine(legacy,"library.sqlite3"),"");
+            Require(App.InstalledRoot(profileTest)==legacy,"existing install retains original database and lock");
+            Directory.CreateDirectory(modern);
+            File.WriteAllText(Path.Combine(modern,"library.sqlite3"),"");
+            Require(App.InstalledRoot(profileTest)==modern,"existing YumeCream library has precedence");
+            Width=1230;Height=760;
+            if(Environment.GetCommandLineArgs().Contains("--checkpoint")){
+                var sample=state.Seasons.Single(s=>s.Name=="潮声来信");
+                var before=state.History.Count;
+                var file=Best(sample.Episodes.First(e=>e.Number==1))!;
+                var watch=Stopwatch.StartNew();
+                Play(sample,sample.Episodes.First(e=>e.Number==1),null,0,true);
+                await Task.Delay(6550);
+                using var reader=new Store(App.Root);
+                var frozen=reader.Load();
+                Require(frozen.History.Count==before+1 && frozen.History.Last().Position>3,"checkpoint before exit");
+                Print("PASS CHECKPOINT");
+                // Intentionally bypass normal WPF shutdown in this verification-only
+                // subprocess. Exercise SQLite recovery in an isolated test directory.
+                Environment.Exit(0);
+            }
+            if(Environment.GetCommandLineArgs().Contains("--recover")){
+                var sample=state.Seasons.Single(s=>s.Name=="潮声来信");
+                var pos=Best(sample.Episodes.First(e=>e.Number==1))!.Position;
+                Require(state.History.Count==3 && sample.Manual && sample.Status=="看完" && Math.Abs(pos-state.History.Last().Position)<.01 && pos>3,"recovered checkpoint "+pos+"s");
+                // Only the disposable verification copy is touched. Force a
+                // failed write and make sure the window survives for a retry.
+                using var writer=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{
+                    DataSource=Local("library.sqlite3"),Pooling=false}.ToString());
+                writer.Open();
+                using var trigger=writer.CreateCommand();
+                trigger.CommandText="CREATE TRIGGER test_no_write BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'test failure'); END";
+                trigger.ExecuteNonQuery();
+                var favorite=sample.Favorite;
+                try{Favorite(sample);throw new Exception("save unexpectedly succeeded");}
+                catch(Microsoft.Data.Sqlite.SqliteException ex)when(ex.Message.Contains("test failure")){}
+                Require(sample.Favorite==favorite,"failed favorite write rolls back");
+                OpenDetail(sample,"我的评价");UpdateLayout();
+                var reviewView=currentReview!.Value;
+                var previousText=sample.Review;
+                reviewView.Editor.Text="待重试的中文草稿";
+                SaveDelayedEdits();
+                Require(reviewView.Status.Text.Contains("尚未写入") && pendingEdits.Contains(sample),"failed autosave remains pending");
+                CommitReview(sample,reviewView.Editor,reviewView.Status);
+                Require(sample.Review==previousText && sample.DraftActive && sample.Draft==reviewView.Editor.Text,"failed final save keeps draft and last review");
+                sample.Review="测试写入失败后重试";
+                Close();
+                Require(IsVisible&&!ending,"failed close leaves window open");
+                trigger.CommandText="DROP TRIGGER test_no_write";trigger.ExecuteNonQuery();
+                Save();
+                Require(reviewView.Status.Text.Contains("已保存"),"draft status follows successful retry");
+                using(var verified=new Store(App.Root))Require(verified.Load().Seasons.Single(s=>s.Id==sample.Id).Review==sample.Review,"save retry succeeds");
+                reviewView.Editor.Text="";
+                FlushEdits();
+                OpenDetail(sample,"我的评价");UpdateLayout();
+                using(var reader=new Store(App.Root)){
+                    var restoredDraft=reader.Load().Seasons.Single(x=>x.Id==sample.Id);
+                    Require(restoredDraft.DraftActive && restoredDraft.Review!="" && currentReview!.Value.Editor.Text=="","blank draft survives reload without losing saved review");
+                }
+                var latest=currentReview!.Value;
+                latest.Editor.Text="保存后的短评";
+                CommitReview(sample,latest.Editor,latest.Status);
+                Require(sample.Review==latest.Editor.Text && !sample.DraftActive && sample.Draft=="","finalize review clears draft");
+                Print("PASS RECOVERY");Close();return;
+            }
+            if(state.Seasons.Count!=0){
+                Require(pref.UiZoomPercent==125 && Design.Zoom==1.25 && Design.GetZoom(surface)==1.25,"saved zoom restored after restart");
+                ChangeZoom(100);
+                var resumed=state.Seasons.First(s=>s.Name=="潮声来信");
+                var ep=Next(resumed)!;var f=Best(ep)!;
+                Require(f.Position>5 && state.History.Count==1 && resumed.Manual && resumed.Status=="看完","restart state "+f.Position+"s");
+                Require(resumed.Draft=="先存一段中文长评。\n重开后继续写。" && resumed.Rating==9 && resumed.Favorite && resumed.Collections.Count==2,"review draft, rating, favorite and collections");
+                Require(state.Captures.Count==1 && state.Captures[0].Favorite && Picture(state.Captures[0].Path)!=null,"favorite player screenshot in library after restart");
+                var saved=f.Position;
+                Play(resumed,silent:true);
+                await Task.Delay(1750);
+                player!.TogglePause();await Task.Delay(170);
+                Require(Math.Abs(f.Position-(saved-5+1.5))<1.35,"resume with rewind at "+f.Position);
+                player.Close();
+                var pos=f.Position;var entries=state.History.Count;
+                pref.Private=true;Play(resumed,silent:true);
+                await Task.Delay(1600);player!.Close();pref.Private=false;
+                Require(f.Position==pos&&state.History.Count==entries,"private play no updates");
+                pref.AutoCalendar=pref.AutoDiscovery=pref.AutoMetadata=pref.NotifyAiring=true;
+                pref.ProxyMode="自定义";pref.ProxyEndpoint="http://127.0.0.1:1";Save();
+                var health=await Task.Run(db.CheckRecords);
+                Require(health.Seasons==state.Seasons.Count&&health.History==entries,"read-only database check");
+                var coverTest="changed-cover.png";
+                File.Copy(Local(state.Captures[0].Path),Local(coverTest),true);
+                var beforeChange=Picture(coverTest);
+                File.WriteAllText(Local(coverTest),"broken");
+                Require(beforeChange!=null && Picture(coverTest)==null,"discard stale cover while previous image remains referenced");
+                File.Copy(Local(state.Captures[0].Path),Local(coverTest),true);
+                Require(Picture(coverTest)!=null,"read repaired cover");
+                db.Backup(Local("checkpoint.zip")); Print(db.Preview(Local("checkpoint.zip")));
+                using(var destination=new Store(Local("restored"))){
+                    destination.Restore(Local("checkpoint.zip"));var copy=destination.Load();
+                    Require(copy.Seasons.Find(x=>x.Id==resumed.Id)?.Draft==resumed.Draft && copy.History.Count==entries && File.Exists(Path.Combine(Local("restored"),copy.Captures.Single().Path)),"restore across directories");
+                    Require(!copy.Prefs.AutoCalendar&&!copy.Prefs.AutoMetadata&&!copy.Prefs.AutoDiscovery&&!copy.Prefs.NotifyAiring&&!copy.Prefs.WatchFolders && copy.Prefs.ProxyEndpoint=="","no silent opt-in on restore");
+                }
+                Print("PASS RESTART");Close();return;
+            }
+            var resumeFile=new MediaFile{UpdatedUtc=DateTime.UtcNow,Duration=5400,Position=4100};
+            var firstEp=new Episode{Number=1,Files=[resumeFile,new(){UpdatedUtc=DateTime.UtcNow.AddHours(-2),Position=90}]};
+            firstEp.PreferredFileId=firstEp.Files[1].Id;
+            var secondEp=new Episode{Number=2,Files=[new(){Pending=true}]};
+            var sampleSeason=new Season{Episodes=[firstEp,secondEp]};
+            var mini=new LibraryState{Seasons=[sampleSeason]};
+            Require(StartupTarget(mini)?.File==resumeFile,"startup uses exact watched cut even after one hour");
+            resumeFile.Problem="文件已变化";
+            Require(StartupTarget(mini)==null,"no automatic fallback to another cut after loss");
+            resumeFile.Problem="";resumeFile.Position=5400;
+            Require(StartupTarget(mini)==null && CountLocal(sampleSeason)==1,"ignore pending next file");
+            secondEp.Files[0].Pending=false;
+            Require(StartupTarget(mini)==null,"seek to end cannot start another episode");
+            resumeFile.EndedNaturally=true;
+            Require(StartupTarget(mini,false)==null,"startup honors disabled consecutive playback");
+            Require(StartupTarget(mini)?.Episode==secondEp,"contiguous confirmed next episode");
+            sampleSeason.Manual=true;sampleSeason.Status="看完";
+            Require(StartupTarget(mini)==null,"no automatic new episode after manual completion");
+            sampleSeason.Status="在看";secondEp.Watched=true;
+            Require(StartupTarget(mini)==null,"do not wrap to episode one");
+            secondEp.Watched=false;secondEp.Number=3;
+            Require(StartupTarget(mini)==null,"no startup jumps over missing episodes");
+            firstEp.Files.ForEach(f=>f.Pending=true);secondEp.Files[0].Pending=true;
+            Require(Next(sampleSeason)==null && !Available(sampleSeason),"pending media can only be opened explicitly");
+            await Shot("first");
+            pref.Offline=true;pref.WatchFolders=false;
+            var root=Environment.GetEnvironmentVariable("ANIME_TEST_MEDIA")!;
+            await Import([root]);
+            Print(string.Join(";",state.Seasons.Select(s=>s.Name+":"+s.Episodes.Count)));
+            var season=state.Seasons.Single(s=>s.Name=="潮声来信");
+            Require(season.Episodes.Count>=2,"import and parse");
+            await Shot("library");
+            var poster=Descendants(pageHost).OfType<Button>().First(b=>AutomationProperties.GetName(b).StartsWith(season.Name+"  ·"));
+            if(poster.Focus()){
+                await Task.Delay(190);UpdateLayout();
+                Require(Descendants((Grid)poster.Parent).OfType<Button>().Any(b=>AutomationProperties.GetName(b)=="播放"&&b.IsHitTestVisible&&((Grid)b.Parent).Opacity>.98),"poster actions visible on keyboard focus");
+                await Shot("focused-poster");
+            }
+            Require(railItems.All(item=>item.Value.button.ToolTip==null &&
+                AutomationProperties.GetName(item.Value.button)==item.Key) && collapseButton?.ToolTip==null,
+                "rail has accessible names and no hover tips");
+            var libraryButton=railItems["番剧库"].button;
+            var menu=collapseButton!;
+            var icon=Descendants(libraryButton).OfType<TextBlock>().First(t=>t.FontFamily==Design.Icons);
+            double iconX=icon.TransformToAncestor(surface).Transform(new Point()).X;
+            Press(menu);
+            await Task.Delay(300);UpdateLayout();
+            Require(RailExtent==ClosedRail && railPanel!.Width==ClosedRail &&
+                pageHost.Margin.Left==110 && railItems.Values.All(x=>x.label.Visibility==Visibility.Collapsed) &&
+                railItems["番剧库"].button==libraryButton && menu==collapseButton &&
+                Math.Abs(icon.TransformToAncestor(surface).Transform(new Point()).X-iconX)<1,
+                "rail folds in place with stationary icons");
+            Press(menu);
+            await Task.Delay(65);
+            var beforeReverse=RailExtent;
+            Press(menu);
+            Require(!SystemParameters.ClientAreaAnimation || Math.Abs(beforeReverse-RailExtent)<1,
+                "rail reversal continues from the current position");
+            await Task.Delay(290);
+            Require(pref.Collapsed && RailExtent==ClosedRail && pageHost.Margin.Left==110,"reversal ends folded");
+            Press(menu);
+            await Task.Delay(300);UpdateLayout();
+            Require(!pref.Collapsed && RailExtent==OpenRail && railItems.Values.All(x=>x.label.Opacity==1 &&
+                x.label.Visibility==Visibility.Visible) && pageHost.Margin.Left==214 &&
+                AutomationProperties.GetName(menu)=="收起导航","rail expansion completes");
+            railItems["收藏"].button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));UpdateLayout();
+            Require(selectedRail=="收藏" && railItems["番剧库"].button==libraryButton,"navigation retains live button and changes selection");
+            settingsTab="常规";Navigate("设置");UpdateLayout();
+            var toggle=Descendants(pageHost).OfType<CheckBox>().First(c=>c.IsChecked==true);
+            var knob=(FrameworkElement)toggle.Template.FindName("Thumb",toggle);
+            Require(knob.HorizontalAlignment==HorizontalAlignment.Right,"enabled switch starts in final position");
+            Width=800;await Task.Delay(340);UpdateLayout();
+            Require(toggle.IsLoaded&&railItems["设置"].label.Visibility==Visibility.Collapsed&&pageHost.Margin.Left==110,"settings compact navigation keeps current form");
+            Navigate("发现");UpdateLayout();
+            var search=Descendants(pageHost).OfType<TextBox>().First();
+            search.Text="保留搜索词";Width=1230;await Task.Delay(340);UpdateLayout();
+            Require(search.IsLoaded&&search.Text=="保留搜索词"&&railItems["发现"].label.Visibility==Visibility.Visible&&pageHost.Margin.Left==214,"discovery expands with search intact");
+            Press(collapseButton!);
+            await Task.Delay(270);UpdateLayout();
+            Require(search.IsLoaded && search.Text=="保留搜索词" && captionTools?.Margin.Left==106,
+                "folding keeps search input and moves caption");
+            Press(collapseButton!);
+            await Task.Delay(270);UpdateLayout();
+            ChangeZoom(150);UpdateLayout();
+            Require(search.IsLoaded && search.Text=="保留搜索词","zoom retains discovery input");
+            ChangeZoom(100);UpdateLayout();
+            libraryButton=railItems["番剧库"].button;
+            libraryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));UpdateLayout();
+            await Task.Delay(210);
+            Require(railItems["番剧库"].selection.Opacity>.99&&railItems["发现"].selection.Opacity<.01,"selected background remains on current page");
+            Require(page==Library&&selectedRail==Library,"navigation returns to library");
+            await CheckPageMotion(season,Print);
+            int count=state.Seasons.Sum(s=>Files(s).Count());
+            await Import([root]);
+            Require(count==state.Seasons.Sum(s=>Files(s).Count()),"duplicate scan");
+            var stable=await LibraryScanner.ScanAsync(state,state.Roots.ToArray());
+            Require(stable.Count>0&&LibraryScanner.Unchanged(state,stable),"unchanged automatic scan skips reconciliation");
+            var item=Files(season).First(f=>stable.Entries.ContainsKey(f.Path));
+            var savedProblem=item.Problem;
+            item.Problem="暂时不可用";
+            Require(!LibraryScanner.Unchanged(state,stable),"reconnected file cannot be skipped");
+            item.Problem=savedProblem;
+            season.Manual=true;season.Status="看完";
+            OpenDetail(season);UpdateLayout();
+            var heart=Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="收藏" && b.Content is StackPanel);
+            heart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(season.Favorite,"favorite via detail button");
+            pref.Filters["收藏"]="未收藏";
+            Navigate("收藏");UpdateLayout();
+            Require(Pass(season)&&Descendants(pageHost).OfType<TextBlock>().Any(t=>t.Text==season.Name),"favorite visible despite library filter");
+            Navigate("番剧库");Require(!Pass(season),"library filter preserved");
+            pref.Filters.Clear();OpenDetail(season);
+            await Shot("detail");
+            Play(season,season.Episodes.First(x=>x.Number==1),null,5.25,true);
+            await Task.Delay(3700);
+            player!.TogglePause();await Task.Delay(250);
+            player.Capture(false);
+            var captureOverlay=Application.Current.Windows.OfType<PlaybackOverlay>().Single();
+            for(int i=0;i<40&&!captureOverlay.CaptureThumb.IsVisible;i++)await Task.Delay(50);
+            Require(captureOverlay.CaptureThumb.IsVisible && state.Captures.Count==1&&!state.Captures[0].Subtitles,"clean shot with thumbnail");
+            Press(captureOverlay.CaptureThumb);
+            Require(captureOverlay.ShotViewer.IsVisible && captureOverlay.ShotImage.Source is BitmapSource,"full picture preview");
+            Press(captureOverlay.ShotFavorite);
+            Require(state.Captures[0].Favorite,"favorite from preview");
+            Press(captureOverlay.ShotClose);
+            Require(!captureOverlay.ShotViewer.IsVisible,"return to same player");
+            player.Close();await Task.Delay(250);
+            Require(state.History.Count==1&&state.History[0].Seconds>0,"actual watching "+state.History.FirstOrDefault()?.Seconds);
+            Require(season.Status=="看完"&&Best(Next(season))?.Position>5,"manually watched, progress "+Best(Next(season))?.Position);
+            var watched=Next(season)!;
+            var cut=Best(watched)!;
+            var alternative=new MediaFile{Path="alternate.mkv"};
+            watched.Files.Add(alternative);watched.PreferredFileId=alternative.Id;
+            Require(ResumeCut(Next(season))==cut&&Best(watched)==alternative,"resume exact cut and retain preferred version");
+            watched.PreferredFileId="";watched.Files.Remove(alternative);
+            Require(await LibraryScanner.CanResumeAsync(cut),"verify resume target");
+            var changed=new MediaFile{Path=cut.Path,Size=cut.Size,Fingerprint="different"};
+            Require(!await LibraryScanner.CanResumeAsync(changed),"replaced video blocked from automatic resume");
+            Navigate("首页");await Shot("home");
+            foreach(var k in new[]{"收藏","历史","统计","发现"}){Navigate(k);await Shot(k);}
+            foreach(var k in new[]{"外观与首页","媒体库","网络与资料","播放与字幕","常规","数据与备份","关于"}){settingsTab=k;Navigate("设置");await Shot(k);}
+            foreach(var k in new[]{"资料","我的评价"}){OpenDetail(season);tab=k;Render();await Shot(k);}
+            var editor=currentReview!.Value.Editor;
+            editor.Focus();
+            editor.Text="待保存的评价";
+            editor.Select(1,3);
+            Render(true);
+            await Task.Delay(120);UpdateLayout();
+            Require(currentReview!.Value.Editor.SelectedText=="保存的","review selection survives page reflow");
+            await Task.Delay(710);UpdateLayout();
+            Require(currentReview.Value.Status.Text.Contains("已保存"),"draft success follows database commit");
+            await Shot("draft-saved");
+            var review=(StackPanel)((Border)Review(season)).Child;
+            ((TextBox)review.Children[1]).Text="先存一段中文长评。\n重开后继续写。";
+            var score=(ComboBox)((StackPanel)review.Children[0]).Children[1];
+            score.SelectedItem="9";season.Collections.AddRange(["假期补番","喜欢的作品"]);
+            OpenDetail(season);tab="我的截图";Render();await Shot("gallery");
+            Width=798;Height=562;Navigate("番剧库");await Shot("narrow");
+            Width=1230;Height=760;
+            pref.Theme="深灰";Palette(pref.Theme);Navigate("首页");await Shot("dark");
+            await CheckPages(season,Print);
+            settingsTab="外观与首页";Navigate("设置");await Shot("zoom-100");
+            var controls=zoomControls!.Value;
+            var option=collapseOption!;
+            Press(collapseButton!);
+            await Task.Delay(300);UpdateLayout();
+            Require(option.IsChecked==true && option.IsLoaded && controls.value.IsLoaded,
+                "settings switch tracks rail and retains the form");
+            option.IsChecked=false;
+            option.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await Task.Delay(300);UpdateLayout();
+            Require(!pref.Collapsed && option.IsLoaded && RailExtent==OpenRail,"settings switch expands rail");
+            void Press(Button b)=>b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<5;i++)Press(controls.larger);
+            await Shot("zoom-125");
+            Require(controls.value.Text=="125%"&&controls.value.RenderedScale==VisualTreeHelper.GetDpi(this).DpiScaleX*1.25 &&
+                controls.value.IsLoaded,"zoom + repaints live labels");
+            var picker=Descendants(pageHost).OfType<ComboBox>().First();
+            picker.IsDropDownOpen=true;
+            await Task.Delay(260);
+            var opt=(ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(0);
+            var itemLabel=Descendants(opt).OfType<SharpText>().First(t=>t.RenderedSamples>0);
+            var itemWidth=(opt.PointToScreen(new Point(opt.ActualWidth,0))-opt.PointToScreen(new Point())).Length;
+            var density=itemWidth/opt.ActualWidth;
+            Print($"Picker scale={density:0.###} text={itemLabel.RenderedScale:0.###}");
+            Require(Math.Abs(density-itemLabel.RenderedScale)<.04,"drop-down ink matches popup scale");
+            picker.IsDropDownOpen=false;
+            Press(controls.smaller);UpdateLayout();
+            Require(pref.UiZoomPercent==120,"zoom - decreases by five");
+            Press(controls.reset);UpdateLayout();
+            Require(pref.UiZoomPercent==100&&!controls.reset.IsEnabled,"reset to 100%");
+            ChangeZoom(160);await Shot("zoom-150");
+            Require(pref.UiZoomPercent==150&&!controls.larger.IsEnabled,"upper zoom limit");
+            ChangeZoom(60);await Shot("zoom-80");
+            Require(pref.UiZoomPercent==80&&!controls.smaller.IsEnabled,"lower zoom limit");
+            ChangeZoom(125);
+            FlushEdits();
+            Print("PASS FIRST");Close();
+        } catch(Exception ex){Print("FAILED "+ex);Application.Current.Shutdown(4);}
+    }
+}

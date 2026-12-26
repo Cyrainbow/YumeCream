@@ -1,0 +1,73 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using AnimeDesk;
+
+static class MetadataFailures
+{
+    sealed class LocalResponse(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> reply) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct)=>reply(req,ct);
+    }
+    internal static async Task Run(string root,Action<bool,string> check)
+    {
+        string pic="https://lain.bgm.tv/pic/cover/test.jpg";
+        var prefs=new Settings();
+        int hits=0;
+        var pixels=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        bool reject=false;
+        using var client=new BangumiClient(root,prefs,()=>new LocalResponse((req,_)=>{
+            Interlocked.Increment(ref hits);
+            var response=new HttpResponseMessage(reject?HttpStatusCode.TooManyRequests:HttpStatusCode.OK);
+            if(req.RequestUri!.Host=="lain.bgm.tv")response.Content=new ByteArrayContent(pixels);
+            else response.Content=new StringContent(req.RequestUri.AbsolutePath=="/v0/subjects/9"?
+                """{"id":9,"name_cn":"海岸","type":2}""":"{}",Encoding.UTF8,"application/json");
+            return Task.FromResult(response);
+        }));
+        var catalog=new BangumiCatalog(client,root);
+        var art=Path.Combine(root,BangumiClient.ImagePath(pic));
+        Directory.CreateDirectory(Path.GetDirectoryName(art)!);
+        File.WriteAllText(art,"damaged");
+        await client.PictureAsync(pic,default);
+        check(hits==1 && File.ReadAllBytes(art).SequenceEqual(pixels),"replace corrupted picture only after validation");
+        prefs.Offline=true;
+        await client.PictureAsync(pic,default);
+        check(hits==1,"cached picture read without network");
+        prefs.Offline=false;
+        var board=Path.Combine(root,"cache","bgm",BangumiClient.CacheKey("broken")+".json");
+        foreach(var json in new[]{"{","""{"Items":[null]}""","""{"Items":[{"Id":1,"Name":"A","Date":null}]}"""}){
+            File.WriteAllText(board,json);
+            check(catalog.Cached("broken")==null,"ignore malformed cached board");
+        }
+        foreach(var text in new[]{@"D:\个人\视频.mkv","file:///D:/secret","../测试.srt","https://example.com"}){
+            try{await catalog.SearchAsync(text,default);throw new Exception("local filename sent");}
+            catch(ArgumentException){}
+        }
+        check(hits==1,"block private inputs before sending");
+        var incoming=await catalog.LoadAsync(9,default);
+        var season=new Season{BangumiId=9,Metadata=new(){Id=9,Original="原名",Votes=63,Summary="已保存",Chapters=[new(1,1,"归来","","")]}};
+        BgmMerge.Apply(season,incoming,root,true);
+        check(incoming.Incomplete && incoming.Chapters.Count==1 && incoming.Votes==63 && incoming.Original=="原名" &&
+            incoming.Summary=="已保存","preserve previous snapshot when optional endpoints return invalid JSON shape");
+        reject=true;
+        var start=hits;
+        for(int n=0;n<2;n++){
+            try{await client.PictureAsync(pic,default,true);throw new Exception("rate limit ignored");}
+            catch(HttpRequestException ex)when(ex.StatusCode==HttpStatusCode.TooManyRequests){}
+        }
+        check(hits==start+1 && File.ReadAllBytes(art).SequenceEqual(pixels),"rate limit cooldown and keep previous art");
+        int active=0;
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var slow=new BangumiClient(root,prefs,()=>new LocalResponse(async (_,ct)=>{
+            if(Interlocked.Increment(ref active)==2)started.SetResult();
+            await Task.Delay(15000,ct);return new(HttpStatusCode.OK);
+        }));
+        var pending=Enumerable.Range(0,5).Select(i=>slow.ApiAsync("test/"+i,default)).ToArray();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        prefs.Offline=true;slow.Reset();
+        try{await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2));}
+        catch(OperationCanceledException){}
+        check(active==2 && pending.All(t=>t.IsCanceled),"offline transition cancels active and queued requests");
+    }
+}

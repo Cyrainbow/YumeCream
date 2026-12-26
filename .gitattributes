@@ -1,0 +1,5 @@
+# Preserve the original bytes of imported snapshots on Windows.
+* -text
+*.png binary
+*.ico binary
+*.pdf binary

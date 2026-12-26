@@ -1,0 +1,283 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using static AnimeDesk.Ui;
+
+namespace AnimeDesk;
+
+// The runner selects this entry point only for its disposable build. No Window.Show,
+// desktop DPI change, media decoder, native video surface or network fetch is involved.
+internal static class DpiEntry
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if(!args.Contains("--verify") || Environment.GetEnvironmentVariable("ANIME_TEST_ROOT") is not {Length:>0} path)return 2;
+        App.Test=true;
+        App.Root=Path.GetFullPath(path);
+        using var log=new StreamWriter(Local("dpi.log")){AutoFlush=true};
+        try {
+            var app=new App();
+            app.InitializeComponent();
+            Palette("浅灰");
+            double scale=args[1] switch {"100"=>1,"125"=>1.25,"150"=>1.50,_=>throw new ArgumentException("Invalid scale")};
+            var shell=new Shell();
+            int zoom=int.Parse(args.Skip(2).FirstOrDefault(x=>int.TryParse(x,out _))??"100");
+            shell.ApplyTestZoom(zoom);
+            int count=shell.TestDpi(log,args.Contains("--images"),scale);
+            if(count!=100)throw new InvalidOperationException($"Only {count}/100 frames passed.");
+            log.WriteLine($"PASS {count} DPI views");
+            return 0;
+        } catch(Exception ex){ log.WriteLine("FAIL "+ex);return 1; }
+    }
+}
+
+internal sealed partial class Shell
+{
+    // Without a native source Window.ActualWidth/Height are always zero. Make
+    // Shell's responsive calculations use the actual arranged client area.
+    new double ActualWidth=>stage.ActualWidth;
+    new double ActualHeight=>stage.ActualHeight;
+    Task Verify()=>throw new InvalidOperationException("Use DpiEntry for this test.");
+
+    internal void ApplyTestZoom(int percent)=>ApplyZoom(percent);
+
+    internal int TestDpi(TextWriter log,bool images,double scale)
+    {
+        pref.Offline=true;pref.WatchFolders=false;pref.BackupFolder=@"D:\番剧\备份";
+        var file=new MediaFile{Path=@"D:\番剧\潮声来信 - 01.mkv",Duration=1440,Position=295,UpdatedUtc=DateTime.UtcNow};
+        var ep=new Episode{Number=1,Files=[file]};
+        var season=new Season{Name="潮声来信",Year=2026,Favorite=true,Status="在看",Collections=["夏日片单"],Total=12,
+            Summary="收到一封来自海边的信。",Draft="一段中文长评。\n下一段。",Episodes=[ep],
+            Metadata=new(){Cast=[new("小汐","主角","青山澄","海边的邮递员","")],Related=[new(2,"山间邮局","续集",true)]}};
+        state.History.Add(new(){SeasonId=season.Id,EpisodeId=ep.Id,FileId=file.Id,Seconds=file.Position,Position=file.Position});
+        state.Captures.Add(new(){SeasonId=season.Id,EpisodeId=ep.Id,FileId=file.Id,Position=file.Position,Path="shot.png"});
+        GlyphAudit.Fixture(Local("shot.png"),960,540);
+        GlyphAudit.Fixture(Local("cover.png"),360,540);
+        var overlay=new PlaybackOverlay();
+        // LayoutTransform acts inside the unscaled HWND client area.
+        var viewport=new Grid{UseLayoutRounding=true,SnapsToDevicePixels=true};
+        overlay.Content=null;
+        viewport.Children.Add(overlay.Scene);
+        overlay.Content=viewport;
+        overlay.Caption.Text="潮声来信   ·   第 1 集";
+        overlay.Elapsed.Text="04:55 / 24:00";
+        overlay.SetCaptureState(true,true);
+        overlay.Seek.SizeChanged+=(_,_)=>{
+            var offset=overlay.Seek.ActualWidth*file.Position/file.Duration;
+            overlay.Played.Width=offset;
+            overlay.Knob.Margin=new Thickness(offset-7,0,0,0);
+        };
+
+        log.WriteLine($"UI zoom {pref.UiZoomPercent}%");
+        int count=0;
+
+        foreach(var size in new[]{new Size(1232,760),new Size(800,560)})
+        foreach(string skin in new[]{"浅灰","深灰"}){
+            pref.Theme=skin;Palette(skin);
+            // Before Window.Show the stage is the root visual and keeps the real
+            // logical Window parent, resource lookup and inherited text options.
+            VisualTreeHelper.SetRootDpi(stage,new DpiScale(scale,scale));
+            ArrangePage(stage,size);
+            void Check(string name,FrameworkElement? root=null){
+                root??=stage;
+                string id=$"{skin}-{size.Width:0}-{scale*100:0}-{name}";
+                ArrangePage(root,size);
+                var frame=new RenderTargetBitmap((int)(size.Width*scale),(int)(size.Height*scale),96*scale,96*scale,PixelFormats.Pbgra32);
+                frame.Render(root);
+                if(images){
+                    var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(frame));
+                    using var stream=File.Create(Local(id+".png"));png.Save(stream);
+                }
+                try {
+                    var audit=GlyphAudit.Check(root,id,scale);
+                    if(root==stage && (pageHost.Content is not ScrollViewer {ViewportWidth:>0,ViewportHeight:>0}
+                        || VisualTreeHelper.GetDescendantBounds(pageHost).IsEmpty))throw new InvalidOperationException("Empty page");
+                    if(root==stage){
+                        if(railItems.Any(item=>item.Value.button.ToolTip!=null||
+                            System.Windows.Automation.AutomationProperties.GetName(item.Value.button)!=item.Key))
+                            throw new InvalidOperationException("Navigation now duplicates its labels or lacks accessible names");
+                        var sample=railItems["首页"].label.Visibility==Visibility.Visible?railItems["首页"].label:FindButtonText(pageHost);
+                        if(sample==null || Math.Abs(sample.RenderedScale-scale*pref.UiZoomPercent/100d)>.001)
+                            throw new InvalidOperationException($"Wrong effective text scale {sample?.RenderedScale}");
+                    }
+                    var shape=CheckLayout(root,id,size);
+                    if(name=="欢迎" && (audit.Regular==0||audit.Emphasis==0||
+                        (Design.Heading!=Design.Emphasis && audit.Heading==0)||audit.Icons==0))
+                        throw new InvalidOperationException($"{id}: missing weight or icon coverage");
+                    log.WriteLine($"OK {id} {frame.PixelWidth}x{frame.PixelHeight} labels={shape.labels} buttons={shape.buttons} {audit}");
+                    count++;
+                } catch(Exception ex) {log.WriteLine($"FAIL {id} {ex.Message}");}
+            }
+            state.Seasons.Clear();
+            Navigate("首页");Check("欢迎");
+            state.Seasons.Add(season);
+            if(FeatureImage(season,true)!=null)throw new Exception("Unselected capture in header");
+            season.Cover="cover.png";Navigate("首页");Check("竖封面");
+            state.Captures[0].Favorite=true;Navigate("首页");Check("收藏画面");
+            state.Captures[0].Favorite=false;
+            pref.HeroImage="shot.png";pref.Hero="指定图片";Navigate("首页");Check("指定图片");
+            if(FeatureImage(season,true)?.PixelWidth<=FeatureImage(season,true)?.PixelHeight)throw new Exception("Ignored landscape selection");
+            pref.HeroImage="";pref.Hero="最近观看";
+            season.Cover="";
+            var unavailable=new Season{Name="只有资料的长片名番剧 第二季 · 特别篇 01 片名较长时仍要看得见详情入口"};
+            state.Seasons.Add(unavailable);pref.Hero="指定作品";pref.HeroId=unavailable.Id;
+            Navigate("首页");Check("无本地文件");
+            state.Seasons.Remove(unavailable);pref.Hero="最近观看";pref.HeroId="";
+
+            foreach(string name in new[]{"首页","番剧库","收藏","发现","历史","统计"}){ Navigate(name);Check(name); }
+            foreach(string name in new[]{"常规","外观与首页","媒体库","播放与字幕","网络与资料","数据与备份","关于"}){
+                settingsTab=name;Navigate("设置");Check(name);
+            }
+            OpenDetail(season);
+            foreach(string name in new[]{"剧集","资料","我的评价","角色与声优","关联作品","我的截图"}){
+                tab=name;Render();
+                if(tab!=name)throw new InvalidOperationException($"Missing detail tab {name}");
+                Check(name);
+            }
+            VisualTreeHelper.SetRootDpi(viewport,new DpiScale(scale,scale));
+            Check("播放器",viewport);
+        }
+        // Exercise both sides of the player toolbar breakpoints with real
+        // controls, including the smallest resizable window at 150% UI zoom.
+        foreach(var width in new[]{470,480,530,560,680,700,730,770,815,850,940,1050,1160}){
+            var size=new Size(Math.Ceiling(width*scale)/scale,Math.Ceiling(Math.Max(275,width*.56)*scale)/scale);
+            foreach(var mode in new[]{"paused","playing-camera","preview"}){
+                bool preview=mode=="preview";
+                overlay.SetCaptureState(mode=="paused",true);
+                overlay.ShotViewer.Visibility=preview?Visibility.Visible:Visibility.Collapsed;
+                overlay.Bar.Opacity=overlay.Header.Opacity=preview?0:1;
+                overlay.ShotVariant.Visibility=Visibility.Visible;
+                overlay.ShotVariant.Content="看字幕版";
+                overlay.ShotFavorite.Content="已收藏";
+                var id=$"capture-{width}-{scale*100:0}-{mode}";
+                ArrangePage(viewport,size);
+                overlay.Elapsed.Text=overlay.TimeLabel("04:55","24:00");
+                ArrangePage(viewport,size);
+                var frame=new RenderTargetBitmap((int)Math.Ceiling(width*scale),(int)Math.Ceiling(size.Height*scale),96*scale,96*scale,PixelFormats.Pbgra32);
+                frame.Render(viewport);
+                if(images&&width==470){
+                    var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(frame));
+                    using var stream=File.Create(Local(id+".png"));png.Save(stream);
+                }
+                try{
+                    CheckLayout(viewport,id,size);
+                    GlyphAudit.Check(viewport,id,scale);
+                    var group=preview?overlay.ShotActions:(FrameworkElement)overlay.CaptureTools;
+                    var bounds=group.TransformToAncestor(viewport).TransformBounds(new Rect(group.RenderSize));
+                    if(!preview){
+                        var left=overlay.PlayButton.TransformToAncestor(viewport).TransformBounds(new Rect(overlay.PlayButton.RenderSize));
+                        var right=overlay.SubButton.TransformToAncestor(viewport).TransformBounds(new Rect(overlay.SubButton.RenderSize));
+                        if(bounds.Left<left.Right || bounds.Right>right.Left+1)throw new InvalidOperationException($"Toolbar overlap {bounds}, {left}..{right}");
+                    }
+                }catch(Exception ex){throw new InvalidOperationException(id+" "+ex.Message,ex);}
+            }
+        }
+        log.WriteLine("PASS 39 capture layouts");
+        CheckRepaint(log);
+        hub.Dispose();db.Dispose();
+        return count;
+    }
+
+    // Re-use the same controls while the root's device scale changes. Rebuilding
+    // a fresh page at each scale would miss stale bitmaps after moving the window.
+    static void CheckRepaint(TextWriter log)
+    {
+        var caption=Txt("从第一部番剧开始",29,"Text",true);
+        var small=Txt("字幕、音轨与倍速",14,"Muted");
+        var scene=Stack(caption,small);
+        Design.Apply(scene);
+        byte[] Paint(double d) {
+            VisualTreeHelper.SetRootDpi(scene,new DpiScale(d,d));
+            ArrangePage(scene,new Size(320,80));
+            var frame=new RenderTargetBitmap((int)(320*d),(int)(80*d),96*d,96*d,PixelFormats.Pbgra32);
+            frame.Render(scene);
+            var a=GlyphAudit.Check(scene,"DPI-repaint",d);
+            if(a.QuadLabels!=1 || a.DoubleLabels!=1)throw new Exception("missing sampled label");
+            var pixels=new byte[frame.PixelWidth*frame.PixelHeight*4];
+            frame.CopyPixels(pixels,frame.PixelWidth*4,0);
+            if(!pixels.Any(b=>b!=0))throw new Exception("empty text frame");
+            return pixels;
+        }
+        var first=Paint(1);
+        Paint(1.25);Paint(1.5);
+        var before=TextRaster.Stats;
+        if(!first.SequenceEqual(Paint(1))||TextRaster.Stats.Hits<=before.Hits)throw new Exception("cached DPI round trip");
+        small.Text="点击选择或关闭";
+        var next=Paint(1);
+        if(first.SequenceEqual(next))throw new Exception("stale replacement");
+        small.FontWeight=Design.Emphasis;
+        var strong=Paint(1);
+        if(next.SequenceEqual(strong))throw new Exception("stale navigation weight");
+        small.Foreground=Brushes.White;
+        if(strong.SequenceEqual(Paint(1)))throw new Exception("stale colour");
+        var stats=TextRaster.Stats;
+        log.WriteLine($"PASS DPI 96-120-144-96 and live content / weight / colour updates. Cache hits={stats.Hits} misses={stats.Misses} masks={stats.Count} maskBytes={stats.Bytes}");
+    }
+
+    static SharpText? FindButtonText(Visual node)
+    {
+        if(node is SharpText label && label.RenderedSamples>0)return label;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++){
+            if(VisualTreeHelper.GetChild(node,i) is Visual child && FindButtonText(child) is {} t)return t;
+        }
+        return null;
+    }
+
+    static void ArrangePage(FrameworkElement root,Size size)
+    {
+        root.Measure(size);
+        root.Arrange(new Rect(size));
+        root.UpdateLayout();
+    }
+
+    static (int labels,int buttons) CheckLayout(FrameworkElement root,string id,Size size)
+    {
+        if(!root.IsMeasureValid || !root.IsArrangeValid || root.RenderSize!=size || !root.UseLayoutRounding || !root.SnapsToDevicePixels)
+            throw new InvalidOperationException($"{id}: invalid page layout {root.RenderSize} {root.UseLayoutRounding} {root.SnapsToDevicePixels}");
+        var labels=new List<(Rect rect,string text)>();
+        int buttons=0;
+        void Visit(Visual visual,Rect view){
+            if(visual is UIElement e && (e.Visibility!=Visibility.Visible||e.Opacity==0))return;
+            if(visual is FrameworkElement f && f!=root){
+                var transform=f.TransformToAncestor(root);
+                var box=transform.TransformBounds(new Rect(f.RenderSize));
+                // Off-screen text reached by scrolling still belongs to the layout.
+                // Allow it down to the full extent, but flag horizontal overflow.
+                if(f is ScrollContentPresenter && f.TemplatedParent is ScrollViewer sv){
+                    view=transform.TransformBounds(new Rect(0,-sv.VerticalOffset,f.RenderSize.Width,Math.Max(f.RenderSize.Height,sv.ExtentHeight)));
+                }else if(VisualTreeHelper.GetClip(f) is {} clip){
+                    view.Intersect(transform.TransformBounds(clip.Bounds));
+                }
+                if(f is Button or ComboBox or TextBox or CheckBox){
+                    if(!f.IsArrangeValid||box.Width<=0||box.Height<=0 || box.Left<view.Left-1||box.Right>view.Right+1
+                        || box.Top<view.Top-1||box.Bottom>view.Bottom+1)
+                        throw new InvalidOperationException($"Control {f.GetType().Name} outside viewport {view}, bounds {box}");
+                    if(f is Button)buttons++;
+                }
+                var t=f switch {SharpText s=>(TextBlock)s.Child, TextBlock block=>block, _=>null};
+                if(t!=null && !string.IsNullOrWhiteSpace(t.Text)){
+                    var ink=VisualTreeHelper.GetDrawing(f)?.Bounds??Rect.Empty;
+                    if(!t.IsArrangeValid || ink.IsEmpty || box.Width<=0 || f.RenderSize.Height<t.FontSize-1)
+                        throw new InvalidOperationException($"Empty or collapsed label ‘{t.Text}’ at {box}");
+                    var rect=transform.TransformBounds(ink);
+                    if(rect.Left<view.Left-2||rect.Right>view.Right+2||rect.Top<view.Top-2||rect.Bottom>view.Bottom+2)
+                        throw new InvalidOperationException($"‘{t.Text}’ outside viewport {view}, ink {rect}");
+                    foreach(var other in labels){
+                        var intersection=Rect.Intersect(rect,other.rect);
+                        if(intersection.Width>2&&intersection.Height>2)
+                            throw new InvalidOperationException($"Overlapping labels ‘{t.Text}’ {rect} and ‘{other.text}’ {other.rect}");
+                    }
+                    labels.Add((rect,t.Text));
+                }
+            }
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(visual);i++)
+                if(VisualTreeHelper.GetChild(visual,i) is Visual child)Visit(child,view);
+        }
+        Visit(root,new Rect(size));
+        if(labels.Count<2||buttons<1)throw new InvalidOperationException("No page content");
+        return (labels.Count,buttons);
+    }
+}

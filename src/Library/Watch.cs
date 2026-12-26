@@ -1,0 +1,116 @@
+using System.Text.Json.Serialization;
+
+namespace AnimeDesk;
+
+public partial class Season
+{
+    public int Round {get;set;} = 1;
+    // Null identifies records saved before the per-round counter existed.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public double? AutoStartSeconds {get;set;}
+}
+public partial class WatchSession { public int Round {get;set;} = 1; }
+public partial class Settings { public int WatchedPercent {get;set;} = 90; }
+public partial class MediaFile
+{
+    public List<Coverage> Played {get;set;} = [];
+    public long Size {get;set;}
+    public string Resolution {get;set;} = "";
+    public string Problem {get;set;} = "";
+    public string Reason {get;set;} = "";
+    public bool Pending {get;set;}
+    public string Fingerprint {get;set;} = "";
+    public long ModifiedTicks {get;set;}
+}
+
+public sealed record Coverage(double Start,double End);
+
+/// <summary>Positions and durations use seconds. Coverage is the union of actual
+/// media intervals for ONE cut. Statistics count elapsed wall time instead.</summary>
+public static class Watch
+{
+    const double AutoStartThreshold = 60;
+
+    public static void Update(LibraryState state, Season season, Episode episode, MediaFile file,
+        WatchSession session,double from,double to,double duration,double elapsedSeconds,bool privacy=false)
+    {
+        if(privacy||state.Prefs.Private||!double.IsFinite(to)||to<0)return;
+        if(session.Seconds>0 && session.Round!=season.Round)return;
+        if(double.IsFinite(duration)&&duration>0)file.Duration=duration;
+        if(file.Duration>0)to=Math.Min(file.Duration,to);
+        file.Position=to;
+        file.UpdatedUtc=DateTime.UtcNow;
+        session.Position=to;
+        if(!double.IsFinite(from)||from<0||!double.IsFinite(elapsedSeconds)||elapsedSeconds<=0||to<=from)return;
+        // Even if a discontinuity slips past the player, a single seek must not
+        // turn into a huge interval. Normal playback supports up to 4x.
+        if(to-from>elapsedSeconds*4.3+0.35)return;
+        bool regular=episode.Kind=="正片"&&!file.Pending;
+        double priorRegularTime=regular?(season.AutoStartSeconds??PriorRegularTime(state,season)):0;
+        if(session.Seconds==0){
+            session.SeasonId=season.Id;session.EpisodeId=episode.Id;session.FileId=file.Id;
+            session.Round=season.Round;
+            if(!state.History.Any(h=>h.Id==session.Id))state.History.Add(session);
+        }
+        session.Seconds+=elapsedSeconds;
+        AddCoverage(file.Played,from,to);
+        if(file.Pending)return;
+        if(regular)season.AutoStartSeconds=Math.Min(AutoStartThreshold,priorRegularTime+elapsedSeconds);
+        if(!episode.Watched&&file.Duration>0&&file.Played.Sum(x=>x.End-x.Start)>=file.Duration*Math.Clamp(state.Prefs.WatchedPercent,1,100)/100d)
+            episode.Watched=true;
+        if(season.Manual||!regular)return;
+        if(state.Prefs.AutoStart && season.Status=="未标记" && season.AutoStartSeconds>=AutoStartThreshold)season.Status="在看";
+        if(state.Prefs.AutoFinish && season.Finished && season.Total>0 && episode.Watched) {
+            // Require every regular whole episode from 1 through the confirmed total.
+            var seen=season.Episodes.Where(x=>x.Kind=="正片" && x.Number>=1 && x.Number<=season.Total &&
+                x.Number==Math.Truncate(x.Number) && x.Watched &&
+                (x.Files.Count==0 || x.Files.Any(v=>!v.Pending))).Select(x=>x.Number);
+            if(seen.Distinct().Count()==season.Total)season.Status="看完";
+        }
+    }
+
+    static double PriorRegularTime(LibraryState state,Season season)
+    {
+        var eligible=season.Episodes.Where(episode=>episode.Kind=="正片")
+            .SelectMany(episode=>episode.Files.Where(file=>!file.Pending).Select(file=>(episode.Id,file.Id)))
+            .ToHashSet();
+        double elapsed=0;
+        foreach(var entry in state.History){
+            if(entry.SeasonId!=season.Id||entry.Round!=season.Round||entry.Seconds<=0||
+                !double.IsFinite(entry.Seconds)||!eligible.Contains((entry.EpisodeId,entry.FileId)))continue;
+            elapsed+=entry.Seconds;
+            if(elapsed>=AutoStartThreshold)return AutoStartThreshold;
+        }
+        return elapsed;
+    }
+
+    static void AddCoverage(List<Coverage> intervals,double from,double to)
+    {
+        var i=intervals.FindIndex(r=>r.End>=from);
+        if(i<0){intervals.Add(new(from,to));return;}
+        var j=i;
+        while(j<intervals.Count && intervals[j].Start<=to){
+            from=Math.Min(from,intervals[j].Start);
+            to=Math.Max(to,intervals[j].End);
+            j++;
+        }
+        intervals.RemoveRange(i,j-i);
+        intervals.Insert(i,new(from,to));
+    }
+    public static void Rewatch(Season season)
+    {
+        season.Round++;
+        season.AutoStartSeconds=0;
+        season.Status="在看";
+        season.Manual=false;
+        foreach(var ep in season.Episodes){
+            ep.Watched=false;
+            foreach(var f in ep.Files){
+                f.Position=0;
+                f.EndedNaturally=false;
+                f.UpdatedUtc=default;
+                f.Played.Clear();
+            }
+        }
+    }
+}
