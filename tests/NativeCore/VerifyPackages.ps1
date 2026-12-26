@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string] $PackageDir,
     [string] $CoreDir = (Join-Path $PSScriptRoot '../../artifacts/local-core'),
+    [string] $InstalledDir,
     [switch] $Gpu,
     [switch] $Lean
 )
@@ -20,10 +21,27 @@ foreach ($archive in $setup,$zip) {
     & 7z.exe t -bd $archive | Out-Null
     if ($LASTEXITCODE) { throw "Archive is corrupt: $archive" }
 }
-& 7z.exe x -bd -y "-o$stage/setup" $setup '-ir!$R1\*' | Out-Null
-if ($LASTEXITCODE) { throw 'Cannot extract NSIS payload' }
-[IO.Compression.ZipFile]::ExtractToDirectory($zip, "$stage/portable")
 $installed = Join-Path "$stage/setup" '$R1'
+if ($InstalledDir) {
+    # Test the exact files produced by NSIS on the ephemeral host. Its uninstall
+    # program is created by WriteUninstaller and is not part of the application.
+    $real = (Get-Item -LiteralPath $InstalledDir).FullName
+    if (!(Test-Path -LiteralPath "$real/Uninstall.exe" -PathType Leaf)) { throw 'Missing uninstaller' }
+    [void][IO.Directory]::CreateDirectory($installed)
+    foreach ($item in Get-ChildItem -LiteralPath $real -Force -Recurse) {
+        if ($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected link in installation' }
+        $name = [IO.Path]::GetRelativePath($real,$item.FullName)
+        if ($item.PSIsContainer -or $name -ieq 'Uninstall.exe') { continue }
+        $dest = Join-Path $installed $name
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        [IO.File]::Copy($item.FullName,$dest,$false)
+    }
+    Write-Host 'Checking the real installation against the portable archive.'
+} else {
+    & 7z.exe x -bd -y "-o$stage/setup" $setup '-ir!$R1\*' | Out-Null
+    if ($LASTEXITCODE) { throw 'Cannot extract NSIS payload' }
+}
+[IO.Compression.ZipFile]::ExtractToDirectory($zip, "$stage/portable")
 $portable = Join-Path "$stage/portable" 'YumeCream'
 if (@(Get-ChildItem -LiteralPath "$stage/portable" -Force).Count -ne 1 -or
     (Get-Item -LiteralPath "$portable/portable.flag").Length -ne 0 -or
@@ -41,7 +59,10 @@ function Read-Payload([string]$Directory) {
 }
 $a = Read-Payload $installed
 $b = Read-Payload $portable
-if ($b.Count -ne $a.Count+1) { throw 'Unexpected portable package contents' }
+if ($b.Count -ne $a.Count+1) {
+    $diff = Compare-Object -ReferenceObject @($a.Keys) -DifferenceObject @($b.Keys) | Select-Object -First 12
+    throw "Setup files $($a.Count), portable files $($b.Count). Differences $($diff | Out-String)"
+}
 foreach ($name in $a.Keys) {
     if ($b[$name] -ne $a[$name]) { throw "Packages differ: $name" }
 }

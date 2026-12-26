@@ -23,6 +23,7 @@ $sentinel = [guid]::NewGuid().ToString('N')
 Set-Content -LiteralPath "$data/keep.txt" -Value $sentinel -NoNewline
 function Invoke-InstallerTest([string]$Exe,[int]$Expected=0,[string]$Arguments='/S') {
     $process = Start-Process -FilePath $Exe -ArgumentList $Arguments -WindowStyle Hidden -PassThru -Wait
+    Write-Host "Installer $(Split-Path $Exe -Leaf) exited with $($process.ExitCode), expected $Expected."
     if ($process.ExitCode -ne $Expected) { throw "Unexpected installer exit code $($process.ExitCode)" }
     if ((Get-Content "$data/keep.txt" -Raw) -cne $sentinel) { throw 'Profile was changed' }
 }
@@ -47,6 +48,7 @@ function Test-Removal {
 }
 Invoke-InstallerTest $full
 Confirm-Installation $true
+& "$PSScriptRoot/VerifyPackages.ps1" -PackageDir $PackageDir -InstalledDir $folder
 Invoke-InstallerTest $full
 Confirm-Installation $true
 Invoke-InstallerTest $lean -Expected 37
@@ -54,5 +56,6 @@ Confirm-Installation $true
 Test-Removal
 Invoke-InstallerTest $lean
 Confirm-Installation $false
+& "$PSScriptRoot/VerifyPackages.ps1" -PackageDir $LeanDir -InstalledDir $folder -Lean
 Test-Removal
 Write-Host 'PASS installation, reinstall, incompatible upgrade rejection, Lean install, both uninstalls and data retention.'

@@ -78,6 +78,9 @@ jobs:
           python-version: '3.12'
       - name: Install pinned build and test tools in the disposable runner
         run: |
+          # Pin the SDK for the offline native test harness even on hosts with newer SDKs.
+          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+          if ($LASTEXITCODE -or (dotnet --version) -ne '10.0.405') { throw 'Unexpected SDK' }
           python -m pip install --only-binary=:all: --no-deps --require-hashes -r build/native/ci-requirements.txt
           if ($LASTEXITCODE) { throw 'Build dependencies missing' }
           $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
@@ -89,16 +92,12 @@ jobs:
           Get-Command 7z.exe -ErrorAction Stop | Out-Null
       - name: Rebuild the locked native libraries
         run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
-      - name: Verify Setup and Portable with embedded MiSans and bundled runtime
+      - name: Create Setup and Portable for both runtime options
         run: |
           ./build/Release.ps1 -OutputDir artifacts/candidate
-          ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/candidate
-      - name: Verify Setup and Portable with system fonts and external runtime
-        run: |
           ./build/Release.ps1 -OutputDir artifacts/lean -Lean
-          ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/lean -Lean
-      - name: Test installation, reinstall and uninstall with an isolated profile
-        timeout-minutes: 5
+      - name: Install both editions, compare installed files, test playback, reinstall and remove
+        timeout-minutes: 10
         env:
           HOSTED_ENVIRONMENT: ${{ runner.environment }}
         run: ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/candidate -LeanDir artifacts/lean
