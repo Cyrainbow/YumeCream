@@ -265,6 +265,26 @@ def notices(cache, tree, out, files):
     return selected
 
 
+def check_build_paths(path, tree, profile):
+    raw = path.read_bytes()
+    data = raw.lower()
+    # The reviewed MSYS2 Rust binary was built on the same type of hosted VM.
+    # Ignore only its original Cargo registry prefix in the in-memory scan.
+    # The distributed bytes and the checks for our own builds remain unchanged.
+    if path == tree / 'ucrt64/bin/libdovi.dll':
+        expected = '255dfd14064465c5ec0b209e5b76d71dc38baeb123b9ea03600c5848474d70e2'
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise RuntimeError('Unreviewed MSYS2 libdovi.dll')
+        cargo = b'\\'.join((b'c:', b'users', b'runneradmin', b'.cargo', b'registry', b'src', b'index.crates.io-'))
+        data = data.replace(cargo, b'<upstream-crate>')
+    if re.search(rb'[a-z]:[\\/]users[\\/]', data.replace(b'\0', b'')):
+        raise RuntimeError(f'Windows profile path detected in {path.name}')
+    for marker in ('ycbuild-', str(tree).lower(), str(tree.resolve()).lower(), profile.lower()):
+        for enc in ('utf-8', 'utf-16le'):
+            if marker.encode(enc) in data or marker.replace('\\', '/').encode(enc) in data:
+                raise RuntimeError(f'Local path detected in {path.name}')
+
+
 def stage(cache, tree, out):
     config = (tree / 'ffmpeg/config.h').read_text('utf-8')
     components = (tree / 'ffmpeg/config_components.h').read_text('utf-8')
@@ -276,17 +296,7 @@ def stage(cache, tree, out):
             raise RuntimeError('Unexpected FFmpeg flag: ' + k)
     files, graph, system = dependencies(tree)
     for path in files.values():
-        data = path.read_bytes().lower()
-        markers = ['ycbuild-', str(tree).lower(), str(tree.resolve()).lower(),
-                   os.environ['USERPROFILE'].lower()]
-        # Upstream MSYS2 Rust binaries can contain the distributor's Cargo paths.
-        # Enforce generic redaction on our builds, and local identities on all DLLs.
-        if path.parent == tree / 'core/bin' and re.search(rb'[a-z]:[\\/]users[\\/]', data.replace(b'\0', b'')):
-            raise RuntimeError(f'Windows profile path detected in {path.name}')
-        for marker in markers:
-            for enc in ('utf-8', 'utf-16le'):
-                if marker.encode(enc) in data or marker.replace('\\', '/').encode(enc) in data:
-                    raise RuntimeError(f'Local path detected in {path.name}')
+        check_build_paths(path, tree, os.environ['USERPROFILE'])
     out.mkdir(parents=True, exist_ok=False)
     (out / 'bin').mkdir()
     for name, src in files.items():

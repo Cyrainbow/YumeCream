@@ -180,6 +180,7 @@ Section "${PRODUCT}（必选）" SecApp
 !ifdef LEAN
   ; A Lean uninstall manifest cannot account for a previous self-contained runtime.
   ${If} ${FileExists} "$INSTDIR\coreclr.dll"
+    SetErrorLevel 37
     MessageBox MB_ICONEXCLAMATION|MB_OK "请先卸载自带运行环境的版本，再安装此版本。卸载会保留个人资料。" /SD IDOK
     Abort
   ${EndIf}

@@ -85,6 +85,8 @@ jobs:
           Copy-Item -LiteralPath $ff -Destination "$env:RUNNER_TEMP/ffmpeg.exe"
           $env:RUNNER_TEMP | Out-File -FilePath $env:GITHUB_PATH -Append
           ./build/PrepareNsis.ps1
+          ./build/get-misans.ps1
+          Get-Command 7z.exe -ErrorAction Stop | Out-Null
       - name: Rebuild the locked native libraries
         run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
       - name: Verify Setup and Portable with embedded MiSans and bundled runtime

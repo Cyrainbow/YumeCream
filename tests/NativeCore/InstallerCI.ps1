@@ -21,9 +21,9 @@ $lean = (Get-Item "$LeanDir/YumeCream-$version-Lean-Setup.exe").FullName
 $sentinel = [guid]::NewGuid().ToString('N')
 [void][IO.Directory]::CreateDirectory($data)
 Set-Content -LiteralPath "$data/keep.txt" -Value $sentinel -NoNewline
-function Invoke-InstallerTest([string]$Exe,[switch]$Reject) {
-    $process = Start-Process -FilePath $Exe -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
-    if (($process.ExitCode -eq 0) -eq [bool]$Reject) { throw "Unexpected installer exit code $($process.ExitCode)" }
+function Invoke-InstallerTest([string]$Exe,[int]$Expected=0,[string]$Arguments='/S') {
+    $process = Start-Process -FilePath $Exe -ArgumentList $Arguments -WindowStyle Hidden -PassThru -Wait
+    if ($process.ExitCode -ne $Expected) { throw "Unexpected installer exit code $($process.ExitCode)" }
     if ((Get-Content "$data/keep.txt" -Raw) -cne $sentinel) { throw 'Profile was changed' }
 }
 function Confirm-Installation([bool]$Bundled) {
@@ -34,14 +34,22 @@ function Confirm-Installation([bool]$Bundled) {
         (Test-Path "$folder/coreclr.dll") -ne $Bundled) { throw 'Incorrect installed application' }
 }
 function Test-Removal {
-    Invoke-InstallerTest "$folder/Uninstall.exe"
-    if ((Test-Path "$folder/YumeCream.exe") -or (Test-Path $registry)) { throw 'Uninstall incomplete' }
+    # Run the copy ourselves so that the exit code belongs to the actual uninstaller.
+    $copy = Join-Path $env:RUNNER_TEMP ("yc-uninstall-" + [guid]::NewGuid().ToString('N') + ".exe")
+    Copy-Item -LiteralPath "$folder/Uninstall.exe" -Destination $copy
+    Invoke-InstallerTest $copy -Arguments "/S _?=$folder"
+    for ($i=0; $i -lt 40; $i++) {
+        if (!(Test-Path "$folder/YumeCream.exe") -and !(Test-Path "$folder/Uninstall.exe") -and
+            !(Test-Path "$folder/coreclr.dll") -and !(Test-Path $registry)) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw 'Uninstall incomplete'
 }
 Invoke-InstallerTest $full
 Confirm-Installation $true
 Invoke-InstallerTest $full
 Confirm-Installation $true
-Invoke-InstallerTest $lean -Reject
+Invoke-InstallerTest $lean -Expected 37
 Confirm-Installation $true
 Test-Removal
 Invoke-InstallerTest $lean
