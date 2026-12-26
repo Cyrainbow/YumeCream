@@ -4,16 +4,24 @@
     Render and audit the actual WPF library pages and playback controls off screen.
 .EXAMPLE
     pwsh -File tests/RunDpiChecks.ps1 -Keep
+.EXAMPLE
+    pwsh -File tests/RunDpiChecks.ps1 -LocalMiSansArchive C:\Downloads\MiSans.zip
 .NOTES
     Requires Windows x64, the three MiSans files in src/Fonts (or -SystemFonts), .NET 10 SDK and the
     restored .work/packages cache. Runs offline and never opens a visible window.
+    -SystemFonts includes invalid archive checks and needs no Xiaomi files.
+    -LocalMiSansArchive also tests opt-in import, rendering and reset inside a disposable build.
     -Keep retains PNG files and logs under a private test directory.
 #>
 [CmdletBinding()]
-param([string]$Root=(Split-Path -Parent $PSScriptRoot),[string]$Dotnet,[ValidateRange(80,150)][int]$UiZoom=100,[switch]$Keep,[string]$OutputRoot=[IO.Path]::GetTempPath(),[switch]$SystemFonts)
+param([string]$Root=(Split-Path -Parent $PSScriptRoot),[string]$Dotnet,[ValidateRange(80,150)][int]$UiZoom=100,[switch]$Keep,[string]$OutputRoot=[IO.Path]::GetTempPath(),[switch]$SystemFonts,[string]$LocalMiSansArchive)
 $ErrorActionPreference='Stop'
 if (!$IsWindows) { throw 'Windows WPF is required.' }
 $Root=(Resolve-Path -LiteralPath $Root).Path
+if($LocalMiSansArchive){
+    $SystemFonts=$true
+    $LocalMiSansArchive=(Resolve-Path -LiteralPath $LocalMiSansArchive).Path
+}
 if (!$Dotnet) {
     $Dotnet=Join-Path $Root '.tools/dotnet/dotnet.exe'
     if (!(Test-Path -LiteralPath $Dotnet)) { $Dotnet=(Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source }
@@ -55,6 +63,7 @@ try {
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $run 'src') -Recurse }
     $fontDir=New-Item -ItemType Directory -Path (Join-Path $run 'src/Fonts')
     Copy-Item -LiteralPath (Join-Path $Root 'src/Fonts/UiFonts.props') -Destination $fontDir.FullName
+    Copy-Item -LiteralPath (Join-Path $Root 'src/Fonts/LocalMiSans.cs') -Destination $fontDir.FullName
     if(!$SystemFonts){
         foreach($name in 'Regular','Demibold','Semibold'){
             Copy-Item -LiteralPath (Join-Path $Root "src/Fonts/MiSans-$name.ttf") -Destination $fontDir.FullName
@@ -64,6 +73,14 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     Invoke-DpiProcess $Dotnet @('build','src/AnimeDesk.csproj','--disable-build-servers','-c','Release','-o','bin',
         "-p:UseMiSans=$(!$SystemFonts)",'-p:StartupObject=AnimeDesk.DpiEntry','-p:Verification=true','-p:RestoreLockedMode=true','-p:NuGetAudit=false','--source',$packages)
+    if($SystemFonts){
+        $profileDir=(New-Item -ItemType Directory -Path (Join-Path $run 'font-checks')).FullName
+        $log=Join-Path $profileDir 'dpi.log'
+        $options=@('--verify','--font-checks')
+        if($LocalMiSansArchive){$options+=$LocalMiSansArchive}
+        Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
+        Write-Host (Get-Content -LiteralPath $log -Tail 1)
+    }
     # Dynamically created WPF templates can reuse the first DPI in the process.
     # Isolate each DPI, then verify the recorded counts against the first run.
     $baseline=$null
@@ -71,6 +88,10 @@ try {
         $profileDir=(New-Item -ItemType Directory -Path (Join-Path $run $percent)).FullName
         $log=Join-Path $profileDir 'dpi.log'
         $options=@('--verify',$percent,"$UiZoom")
+        if($LocalMiSansArchive){
+            $options+='--expect-local'
+            if($percent -eq '150'){$options+='--restore-fonts'}
+        }
         if($Keep){$options+='--images'}
         Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
         $lines=[IO.File]::ReadAllLines($log)
@@ -81,6 +102,12 @@ try {
             if($diff){throw "Label or button count changed at $percent%: $($diff | Out-String)"}
         } else { $baseline=$shapes }
         Write-Host "$percent%  $($lines[-1])"
+    }
+    if($LocalMiSansArchive){
+        $profileDir=(New-Item -ItemType Directory -Path (Join-Path $run 'font-reset')).FullName
+        $log=Join-Path $profileDir 'dpi.log'
+        Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') @('--verify','--check-reset')
+        Write-Host (Get-Content -LiteralPath $log -Tail 1)
     }
     Write-Host 'PASS 300 frames (25 views x 2 sizes x 2 themes x 3 DPI settings).'
 } catch {

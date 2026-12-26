@@ -67,7 +67,12 @@ internal sealed class GlyphAudit
             if(!face.FontUri.AbsoluteUri.Equals($"pack://application:,,,/Fonts/MiSans-{file}.ttf",StringComparison.OrdinalIgnoreCase)
                 || !face.FamilyNames.Values.Contains("MiSans"))throw Error("Unexpected embedded font");
 #else
-            if(!face.FontUri.IsFile || !face.FamilyNames.Values.Contains(Design.Font.Source,StringComparer.OrdinalIgnoreCase))
+            if(Design.UsesLocalMiSans){
+                string file=weight switch {330=>"Regular",450=>"Demibold",520=>"Semibold",_=>throw Error("Unexpected local weight")};
+                if(!Design.IsUiFace(face)||!face.FamilyNames.Values.Contains("MiSans")||
+                   !System.IO.Path.GetFileName(face.FontUri.LocalPath).Equals($"MiSans-{file}.ttf",StringComparison.OrdinalIgnoreCase))
+                    throw Error("Unexpected local font");
+            }else if(!face.FontUri.IsFile || !face.FamilyNames.Values.Contains(Design.Font.Source,StringComparer.OrdinalIgnoreCase))
                 throw Error("Unexpected installed font");
 #endif
             if(face.Weight==Design.Regular)audit.Regular++;

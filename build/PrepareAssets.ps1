@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputDir,
     [Parameter(Mandatory)][string]$CoreSources,
+    [Parameter(Mandatory)][string]$DatabaseSources,
     [switch]$Lean,
     [string]$CoreDir = (Join-Path $PSScriptRoot '../artifacts/local-core')
 )
@@ -75,8 +76,19 @@ if ($CoreSources -ine $target) {
         }
     } else { [IO.File]::Copy($CoreSources,$target,$false) }
 }
+$database=(Get-Item -LiteralPath $DatabaseSources).FullName
+$databaseTarget=Join-Path $OutputDir "$prefix-DatabaseSources.zip"
+python -B "$PSScriptRoot/database/Sources.py" --verify-index $database --version $version --portable (Join-Path $OutputDir "$binaryPrefix-Portable.zip")
+if ($LASTEXITCODE) { throw 'Database sources do not match this package.' }
+if ($database -ine $databaseTarget) {
+    if (Test-Path -LiteralPath $databaseTarget) {
+        if ((Get-FileHash -LiteralPath $databaseTarget).Hash -ne (Get-FileHash -LiteralPath $database).Hash) {
+            throw 'Conflicting database source archive.'
+        }
+    } else { [IO.File]::Copy($database,$databaseTarget,$false) }
+}
 & "$root/packaging/source.ps1" -OutputDir $OutputDir | Out-Null
-$lines = foreach ($name in "$binaryPrefix-Setup.exe","$binaryPrefix-Portable.zip","$prefix-Source.zip","$prefix-CoreSources.zip") {
+$lines = foreach ($name in "$binaryPrefix-Setup.exe","$binaryPrefix-Portable.zip","$prefix-Source.zip","$prefix-CoreSources.zip","$prefix-DatabaseSources.zip") {
     $file = Join-Path $OutputDir $name
     & 7z.exe t -bd $file | Out-Null
     if ($LASTEXITCODE) { throw "Invalid archive: $name" }

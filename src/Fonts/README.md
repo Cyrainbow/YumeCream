@@ -4,6 +4,10 @@
 
 安装版、便携版和自编内核测试版都默认内嵌 MiSans，无需向 Windows 安装字体，首次启动也无需下载字体。
 
+## 精简版在本机使用 MiSans
+
+无需系统安装。自行从小米官网获取原版压缩包，阅读并接受小米许可后，在「设置 → 关于」导入。应用仅在本机保存 SHA-256 和长度匹配的三个字重。选择「恢复系统字体」并完全重启可以移除导入副本。如果 Windows 已另行安装 MiSans，系统字体选择仍可能命中该字体。导入副本仅用于 UI，不能随软件、备份或衍生作品复制给别人。详情见[使用手册](../../USAGE.md)。
+
 ## 开发者选项，使用本机字体
 
 打包使用 `./build/Release.ps1 -Lean -OutputDir artifacts/Lean`。该选项也将 .NET 桌面运行时留给用户自行安装。
@@ -19,6 +23,17 @@
 1. 在项目根目录执行 `pwsh -File build/get-misans.ps1`。脚本只向项目私有目录写入文件，不安装系统字体。
 2. 离线时可用 `pwsh -File build/get-misans.ps1 -Archive <小米官方下载的压缩包路径>`。脚本核对每个原始文件的 SHA-256，遇到版本变化将停止。
 3. 执行 `dotnet build src/AnimeDesk.csproj -c Release`。`UiFonts.props` 仅列入下表三个文件，嵌入路径为 `./Fonts/#MiSans`。项目 Git 忽略原始 TTF，打包源码也不会收录它们。
+
+## 验证本机导入和恢复
+
+在项目根目录准备好依赖后，执行下列命令。测试仅写入隔离目录。
+
+~~~powershell
+./tests/RunDpiChecks.ps1 -SystemFonts
+./tests/RunDpiChecks.ps1 -LocalMiSansArchive <官方压缩包路径>
+~~~
+
+第一组验证无字体包时的行为和无效输入保护。第二组在验证目录导入原包，检查多个 DPI、字体来源和字重，再恢复到系统字体。两组均不修改 Windows 字体安装目录。
 
 ## 版本 4.009
 

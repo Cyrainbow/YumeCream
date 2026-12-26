@@ -8,6 +8,7 @@ param(
     [string]$MakeNsis,
     [string]$CoreDir=(Join-Path $PSScriptRoot '../artifacts/local-core'),
     [Parameter(Mandatory)][string]$CoreSources,
+    [Parameter(Mandatory)][string]$DatabaseSources,
     [switch]$Lean,
     [switch]$Upload
 )
@@ -15,6 +16,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $CoreDir=(Get-Item -LiteralPath $CoreDir).FullName
 $CoreSources=(Get-Item -LiteralPath $CoreSources).FullName
+$DatabaseSources=(Get-Item -LiteralPath $DatabaseSources).FullName
 Push-Location -LiteralPath $root
 try {
     $version=([xml](Get-Content -Raw -LiteralPath 'src/AnimeDesk.csproj')).Project.PropertyGroup[0].Version
@@ -55,12 +57,12 @@ try {
     $params.CoreDir=$CoreDir
     & ./build/Release.ps1 @params
     & ./tests/NativeCore/VerifyPackages.ps1 -PackageDir $out -CoreDir $CoreDir -Lean:$Lean
-    & ./build/PrepareAssets.ps1 -OutputDir $out -CoreDir $CoreDir -CoreSources $CoreSources -Lean:$Lean
+    & ./build/PrepareAssets.ps1 -OutputDir $out -CoreDir $CoreDir -CoreSources $CoreSources -DatabaseSources $DatabaseSources -Lean:$Lean
     python -B build/SourceGuard.py --archive (Join-Path $out "YumeCream-$version-Source.zip")
     if ($LASTEXITCODE) { throw 'Source archive differs from release commit.' }
     $binaryPrefix=if($Lean){"YumeCream-$version-Lean"}else{"YumeCream-$version"}
     $packages=@("$binaryPrefix-Setup.exe","$binaryPrefix-Portable.zip",
-                "YumeCream-$version-Source.zip","YumeCream-$version-CoreSources.zip")
+                "YumeCream-$version-Source.zip","YumeCream-$version-CoreSources.zip","YumeCream-$version-DatabaseSources.zip")
     Assert-CleanTree
     if ($Upload) {
         Assert-PrivateRepository

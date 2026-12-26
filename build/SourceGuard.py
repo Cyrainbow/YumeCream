@@ -12,6 +12,15 @@ BASE = '63c42095092f089e36394f3e4b60aaeb74701346'
 TREE = '52813c67be6ed6b859df193087ed033bd34f95fb'
 BINARY = {'src/Art/YumeCream-A4.png', 'src/Art/YumeCream.ico', 'docs/empty-library.png',
           'licenses/MiSans-Agreement.pdf'}
+# New screenshot files are allowed only after reviewing their complete pixel content.
+SCREENSHOTS = {
+    'docs/screenshots/home-light.png': 'ade1d9e80f08df3a81416ef6b8fbddaee1752494',
+    'docs/screenshots/home-dark.png': '07fef53cfafd706bf52c61925ca35572b869b7fc',
+    'docs/screenshots/library.png': '6987f93f014df822fc86d1f0fec4a270e2cfec38',
+    'docs/screenshots/episodes.png': '0cb94a1b4c4cf7704ccd29fd91d3f85627ac7e35',
+    'docs/screenshots/review.png': '42de35aab6ffaef918a0b7a9ea7d72ce8c202b67',
+    'docs/screenshots/playback.png': '8f23e8387f94e6d67ecfeaf40b6618f3a6973aa2',
+}
 SPECIAL = {'LICENSE', '.gitattributes', '.gitignore', 'build/hooks/pre-push',
            '.github/workflows/windows.yml', 'src/packages.lock.json', 'build/native/lock.json',
            'build/native/payload.json'}
@@ -39,7 +48,7 @@ def files(revision):
         path = raw.decode('utf-8')
         mode, kind, oid = header.decode().split()
         require(kind == 'blob' and mode in ('100644', '100755'), 'link or submodule: ' + path)
-        require(path in BINARY or path in SPECIAL or Path(path).suffix.lower() in SUFFIXES,
+        require(path in BINARY or path in SCREENSHOTS or path in SPECIAL or Path(path).suffix.lower() in SUFFIXES,
                 'review file type: ' + path)
         require(not set(path.lower().split('/')) & {'data', 'bin', 'obj', '.work', '.tools',
                 'dist', 'artifacts', 'backups', 'cache', 'shots', 'node_modules'}, 'local data: ' + path)
@@ -59,6 +68,9 @@ def check(revision, archive=None):
     changed = {}
     for rev in git('rev-list', BASE + '..' + tip).decode().splitlines():
         for path, oid in files(rev).items():
+            if path in SCREENSHOTS:
+                require(oid == SCREENSHOTS[path], 'review changed screenshot: ' + path)
+                continue
             if path in BINARY:
                 require(oid == baseline[path], 'review changed binary resource: ' + path)
             if oid not in seen:

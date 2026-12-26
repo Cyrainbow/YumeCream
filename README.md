@@ -1,63 +1,74 @@
 <p align="center">
-  <img src="src/Art/YumeCream-A4.png" width="108" alt="YumeCream 柔卷图标">
+  <img src="src/Art/YumeCream-A4.png" width="92" alt="YumeCream 柔卷图标">
 </p>
+
 <h1 align="center">YumeCream</h1>
-<p align="center">在 Windows 上整理你的本地番剧，接着上次的进度看。</p>
+
+<p align="center"><strong>把硬盘里的番剧整理成片库，打开就能接着看。</strong></p>
+<p align="center">Windows x64 · 本地播放 · 离线可用 · 无需账号</p>
 <p align="center">
   <a href="README_EN.md">English</a> ·
+  <a href="docs/screenshots/README.md">界面预览</a> ·
   <a href="USAGE.md">使用手册</a> ·
-  <a href="CHANGELOG.md">版本记录</a> ·
-  <a href="DEVELOPMENT.md">构建与测试</a>
+  <a href="docs/RELEASE.md">发布说明</a> ·
+  <a href="DEVELOPMENT.md">开发指南</a>
 </p>
 
-**Windows x64 · 0.2.10 · 私有候选版**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png">
+  <img src="docs/screenshots/home-light.png" width="100%" alt="YumeCream 首页，继续观看第六集并浏览最近添加的番剧">
+</picture>
 
-YumeCream 把同一部番的不同季度、正片、OVA 和特典收在一起。拖入本地文件夹就能开始使用。观看记录、收藏和长评保存在自己的电脑上。
+<sub>截图来自 Windows 实机。片名、封面和进度均为演示内容，第一次启动时是<a href="docs/empty-library.png">空白片库</a>。</sub>
 
-![YumeCream 空库首页](docs/empty-library.png)
+## 昨天看到哪里了？
 
-## 开始看番
+YumeCream 会记住上次播放的季度、剧集、视频版本和时间。即使只是想回看第一集，手动标记的「看完」也会保留。
 
-1. **导入**　将文件夹拖进窗口。像 `作品名 S02E03.mkv` 这样的文件名可以帮助识别季度和集数。在「文件与版本」里可以修正归属。
-2. **播放**　选择剧集，切换字幕、音轨或速度。暂停后可逐帧选取画面，默认截图不包含可关闭的字幕。压进视频画面的字幕会保留。
-3. **续看**　下次打开首页，直接接着看。手动标为「看完」后，重播第一集也不会自动改回「在看」。
-
-| 想做什么 | 操作 |
+| 整理片库 | 看番与记录 |
 | --- | --- |
-| 找到某部番 | `Ctrl + K` 搜索片名、别名、标签或拼音 |
-| 收藏、标记状态、加标签 | 右键海报或点「更多」，点空白处收起 |
-| 保存一帧 | 播放时按 `Ctrl + S`，或从相机菜单选择带字幕版本 |
-| 调整界面大小 | 在设置里调整整体缩放，文字与控件一起缩放 |
-| 换机或做备份 | 「设置 → 数据与备份」创建完整备份，视频另行保管 |
+| 从文件夹导入，按作品、季度和集数整理 | 切换字幕、音轨、倍速，暂停后逐帧选图 |
+| 区分正片与特别篇，手动修正识别结果 | 用 `Ctrl + S` 保存原帧，默认隐藏可关闭的字幕 |
+| 按片名、别名、拼音或标签搜索 | 收藏、评分、写长评，查看历史和个人统计 |
+| 按需从 Bangumi 补全封面和简介 | 导出片单，或将整份个人资料库备份到本地 |
 
-## 下载与安装
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" alt="深灰模式下的番剧库"></a></td>
+    <td width="50%"><a href="docs/screenshots/episodes.png"><img src="docs/screenshots/episodes.png" alt="浅灰模式下的剧集与观看进度"></a></td>
+  </tr>
+  <tr><td align="center">按系列浏览</td><td align="center">选集与续看</td></tr>
+</table>
 
-当前没有公开下载。默认安装版和便携版均带有自编的 libmpv、FFmpeg、.NET 10.0.16 桌面运行时和内嵌 MiSans 4.009，首次启动无需联网安装组件。另有 Lean 构建选项，沿用同一播放内核，使用本机字体和另装的 .NET 10 桌面运行时。见[打包说明](packaging/README.md)。
+## 第一次使用
 
-- **安装版**　运行 `YumeCream-0.2.10-Setup.exe`，按向导为当前用户安装。安装程序尚未签名。
-- **便携版**　将 `YumeCream-0.2.10-Portable.zip` 完整解压到新的可写目录，保留 `portable.flag` 和所有 DLL，打开 `YumeCream.exe`。
+1. **导入文件夹**　拖入自己的视频目录。文件名如 `风从海岸来 S01E06.mkv` 有助于识别季度与集数。
+2. **确认剧集**　点开海报，在「文件与版本」里检查归属。同一集有多个版本时可以指定偏好。
+3. **开始播放**　按空格暂停，按 `S` 开关字幕，按 `,` 或 `.` 逐帧查看。已压进画面的字幕无法从截图中移除。
 
-两种版本各自存档。切换或升级前请先[备份资料库](USAGE.md#备份换机和更新)。
+## 获取与构建
 
-## 本地构建
-
-按[开发指南](DEVELOPMENT.md)准备工具并阅读 [MiSans 协议](licenses/MiSans-Agreement.pdf)。在仓库根目录用 PowerShell 7 运行以下命令。第一行需要全新的输出目录，已有经校验的同版内核时可直接执行第二行。
+**0.2.11 正在准备发布。** 当前没有公开安装包。请参考[开发指南](DEVELOPMENT.md)准备 .NET 10 SDK、Python 3.12、PowerShell 7 和打包工具。在 Windows x64 上可从源码构建精简版。
 
 ```powershell
+./build/PrepareNsis.ps1
 python -B build/native/core.py --output artifacts/local-core
-./build/Release.ps1
+./build/Release.ps1 -Lean -OutputDir artifacts/Lean
 ```
 
-应用源码包和[播放内核的源码与构建材料](build/native/README.md)分开准备。仓库不含字体文件或已编译的播放组件。项目文件和内部命名空间沿用旧名 AnimeDesk。
+以上命令适用于全新工作目录。已有匹配的 NSIS 和内核时可跳过前两步。
 
-## 个人资料与网络
+- **精简版 Lean** 使用本机字体，需安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。想使用 MiSans，可在「设置 → 关于」导入小米官方原包。
+- **默认自用版** 保留内嵌 MiSans 和自带运行时。构建前阅读[字体说明](src/Fonts/README.md)。两种构建都能生成安装版和便携版，详见[打包说明](packaging/README.md)。
 
-- 无需账号，可完全离线使用。程序不提供视频源，也不上传本地视频。
-- Bangumi 资料补全、放送日历和当季发现均可选用。查询会发送所需的片名、条目编号或筛选条件。遇到网络问题时可继续访问本地资料。
-- 备份 ZIP 未加密，可能包含个人目录、历史、评论、封面与截图。请妥善保管，反馈问题时请勿附上完整备份。
+## 数据留在自己手里
 
-## 项目与许可
+软件不提供视频源，也不上传本地视频。Bangumi 查询为可选功能，联网时会发送所需的片名、条目编号或筛选条件。断网时可继续使用自己的片库。
 
-本仓库以 `v0.2.10` 为起点。此前的功能变化只见于[版本记录](CHANGELOG.md)，不包含旧提交或旧标签。首次开发先按[开发指南](DEVELOPMENT.md)启用本地推送检查。
+切换版本或换机前，请在「设置 → 数据与备份」创建完整备份。备份不含视频，且未经加密，可能包含本机路径、评论、封面和截图。分享片单请使用专用导出功能。
 
-自有代码采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。第三方库、字体等保留各自条款。对外分发条件仍在核查，见[第三方声明](THIRD-PARTY.md)和[发行前检查](LICENSE-AUDIT.md)。
+## 参与项目
+
+自有代码采用 [GPL-3.0-only](LICENSE)。第三方组件、字体和在线资料各自适用原有许可。仓库不含 MiSans 字体文件、播放 DLL 和个人片库。
+
+[贡献指南](CONTRIBUTING.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD-PARTY.md) · [分发核验](LICENSE-AUDIT.md)

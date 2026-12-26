@@ -1,6 +1,6 @@
 # 项目维护与构建
 
-项目当前版本为 0.2.10。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
+项目当前版本为 0.2.11。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
 
 ## 首次协作与自动验证
 
@@ -39,7 +39,7 @@
 
 ## 本地构建
 
-安装版和便携版共用自编 FFmpeg、libmpv 和锁定的 MSYS2 UCRT64 运行库，内嵌三个 MiSans 字重，随包提供 .NET 10 桌面运行时。用户无需单独安装字体、播放内核或 .NET。开发时也可以使用[依赖本机运行时的测试版](build/native/README.md)。
+默认安装版和便携版共用自编 FFmpeg、libmpv 和锁定的 MSYS2 UCRT64 运行库，内嵌三个 MiSans 字重，随包提供 .NET 10 桌面运行时。用户无需单独安装字体、播放内核或 .NET。开发时也可以使用[依赖本机运行时的测试版](build/native/README.md)。
 
 在 Windows x64 下准备 .NET 10 SDK、PowerShell 7、Python 3.12、zstandard、pefile 和 curl.exe。打包和验证还需要 NSIS 3.13、7-Zip，以及可用 libx264、libx265、libaom 和 AAC 生成测试视频的 ffmpeg.exe。项目可使用本地的 `.tools/dotnet` 和 `.tools/nsis`。项目源码 ZIP 不含这些工具、编译后的依赖和 NuGet 缓存。
 
@@ -108,9 +108,9 @@ RunScaleChecks.ps1 分别为 100、1,000、5,000、10,000 个模拟季度启动�
 准备好上面的内核后，选用新的成品目录。在项目根目录执行以下命令。
 
 ~~~powershell
-& ./build/Release.ps1 -Dotnet $dotnet -CoreDir artifacts/local-core -OutputDir artifacts/Release-0.2.10
-& ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.10 -Gpu
-& ./packaging/source.ps1 -OutputDir artifacts/Release-0.2.10
+& ./build/Release.ps1 -Dotnet $dotnet -CoreDir artifacts/local-core -OutputDir artifacts/Release-0.2.11
+& ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.11 -Gpu
+& ./packaging/source.ps1 -OutputDir artifacts/Release-0.2.11
 ~~~
 
 `Release.ps1` 从项目读取版本号，在独立的 `.work/release-*` 和 `artifacts/publish-*` 目录完成锁定还原、构建和发布。可用 `-MakeNsis` 指向 makensis.exe。默认安装版和便携版均附带程序说明、运行时、内核清单和许可材料。精简版使用 `-Lean`，运行时由用户安装。验证成品后，按[源码材料说明](build/native/README.md#生成内核源码包)生成配套的 CoreSources.zip。关于产物、验证范围和安装升级的说明见[打包文档](packaging/README.md)。
@@ -129,12 +129,16 @@ RunScaleChecks.ps1 分别为 100、1,000、5,000、10,000 个模拟季度启动�
 - 每次候选发布重新执行上述测试，更新变更记录、许可证与校验清单。先在隔离 Windows 标准账户验证安装、托盘退出、升级失败回退、卸载保留数据，再考虑扩大使用范围。
 - 下一轮优先复测真实长片、HDR、多屏、复杂字幕、目录大规模变化与安装生命周期，之后再评估视觉微调、资料增强或同步。所有涉及外部账号、服务器、代理规则、公开发布和付费服务的改动都需要用户另行授权。
 
+## 源码包与说明
+
+项目源码包会收录已经人工核对的界面截图。新图片必须在独立离线片库中实拍，逐张检查内容，核查图片来源和隐私后，在 `build/SourceGuard.py` 中登记路径和 Git 对象 ID，并加入 `packaging/source.ps1` 的明确清单。任何其他 PNG 文件或替换截图都会被拒绝。更新 `docs/RELEASE.md` 时应保持标题版本与应用一致。提交前确认本机已运行新版 `./build/EnableSourceGuard.ps1`。
+
 ## 私有发行草稿
 
-先在与项目版本一致的 Git 标签上完成回归，确认工作区干净，并准备与本次内核匹配的源码包。以下命令会重新构建并在新的 `artifacts/draft-*` 目录生成安装版、便携版、项目源码、内核源码和 `SHA256SUMS.txt`。默认仅在本地生成文件。
+先在与项目版本一致的 Git 标签上完成回归，确认工作区干净，并准备与本次内核和[数据库](build/database/README.md)匹配的源码包。以下命令会重新构建并在新的 `artifacts/draft-*` 目录生成安装版、便携版、项目源码、内核源码、数据库源码和 `SHA256SUMS.txt`。默认仅在本地生成文件。
 
 ~~~powershell
-& ./build/New-PrivateDraft.ps1 -CoreDir artifacts/local-core -CoreSources artifacts/Release-0.2.10/YumeCream-0.2.10-CoreSources.zip
+& ./build/New-PrivateDraft.ps1 -CoreDir artifacts/local-core -CoreSources artifacts/Release-0.2.11/YumeCream-0.2.11-CoreSources.zip -DatabaseSources artifacts/deps/YumeCream-0.2.11-DatabaseSources.zip
 ~~~
 
 用实际草稿目录再次运行 `VerifyPackages.ps1`。只有 Lean 版可创建远端私有草稿。完成许可复核且明确授权上传后，才可在匹配的新标签上追加 `-Lean -Upload -Repository Cyrainbow/YumeCream`。该操作需要已经认证的 GitHub CLI。脚本核对私有仓库和远端标签指向，仅创建草稿，保留仓库可见性和既有版本。上传中断后先检查残留草稿及附件校验值。候选文件不得向公开仓库上传。

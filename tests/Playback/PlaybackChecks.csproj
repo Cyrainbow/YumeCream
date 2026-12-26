@@ -7,6 +7,7 @@
     <Compile Include="..\..\src\Playback\*.cs" />
     <Compile Include="..\GlyphAudit.cs" />
     <Compile Include="..\..\src\SoftBorder.cs;..\..\src\Design.cs;..\..\src\DialogFrame.cs"/>
+    <Compile Include="..\..\src\Fonts\LocalMiSans.cs"/>
     <Compile Include="..\..\src\SharpText.cs;..\..\src\TextRaster.cs"/>
     <Page Include="..\..\src\Playback\*.xaml" Link="Playback\%(Filename)%(Extension)"/>
     <Content Include="$(NativeCoreDir)\bin\*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />

@@ -19,6 +19,20 @@ internal static class DpiEntry
         App.Root=Path.GetFullPath(path);
         using var log=new StreamWriter(Local("dpi.log")){AutoFlush=true};
         try {
+#if !EMBED_MISANS
+            if(args[1]=="--font-checks"){
+                VerifyFontImport(args.ElementAtOrDefault(2));
+                log.WriteLine("PASS invalid font archives, staging cleanup and existing file protection");
+                return 0;
+            }
+            if(args[1]=="--check-reset"){
+                if(Design.UsesLocalMiSans||Directory.Exists(Path.Combine(AppContext.BaseDirectory,"verification-local","YumeCream","LocalFonts","4.009")))
+                    throw new InvalidOperationException("Imported font still present after reset.");
+                log.WriteLine("PASS restored system font after restart");
+                return 0;
+            }
+            if(Design.UsesLocalMiSans!=args.Contains("--expect-local"))throw new InvalidOperationException("Unexpected font source.");
+#endif
             var app=new App();
             app.InitializeComponent();
             Palette("浅灰");
@@ -28,10 +42,44 @@ internal static class DpiEntry
             shell.ApplyTestZoom(zoom);
             int count=shell.TestDpi(log,args.Contains("--images"),scale);
             if(count!=100)throw new InvalidOperationException($"Only {count}/100 frames passed.");
+#if !EMBED_MISANS
+            if(args.Contains("--restore-fonts"))LocalMiSans.Current.RestoreSystem();
+#endif
             log.WriteLine($"PASS {count} DPI views");
             return 0;
         } catch(Exception ex){ log.WriteLine("FAIL "+ex);return 1; }
     }
+#if !EMBED_MISANS
+    static void VerifyFontImport(string? archive)
+    {
+        static void Reject(Action attempt)
+        {
+            try{attempt();}
+            catch(Exception ex) when(ex is InvalidDataException or IOException){return;}
+            throw new InvalidOperationException("Invalid or conflicting font import succeeded.");
+        }
+        string invalid=Local("bad-font.zip"),sandbox=Local("test-files");
+        var test=new LocalMiSans(sandbox);
+        using(var zip=System.IO.Compression.ZipFile.Open(invalid,System.IO.Compression.ZipArchiveMode.Create)){
+            zip.CreateEntry("../unwanted.ttf");
+            using var fake=zip.CreateEntry("MiSans/ttf/MiSans-Regular.ttf").Open();
+            fake.Write(new byte[8122324]); // Correct length, wrong digest.
+        }
+        Reject(()=>test.Import(invalid));
+        if(Directory.EnumerateFiles(sandbox,"*",SearchOption.AllDirectories).Any()||File.Exists(Local("unwanted.ttf")))
+            throw new InvalidOperationException("Unexpected file from an invalid archive.");
+        var target=Directory.CreateDirectory(Path.Combine(sandbox,"YumeCream","LocalFonts","4.009"));
+        var foreign=Path.Combine(target.FullName,"MiSans-Regular.ttf");
+        File.WriteAllText(foreign,"keep");
+        Reject(()=>test.Import(archive??invalid));
+        Reject(test.RestoreSystem);
+        if(test.Load()!=null||File.ReadAllText(foreign)!="keep")throw new InvalidOperationException("Unowned file changed.");
+        if(archive==null)return;
+        if(Design.UsesLocalMiSans)throw new InvalidOperationException("Expected a fresh font cache.");
+        LocalMiSans.Current.Import(archive);
+        if(Design.UsesLocalMiSans)throw new InvalidOperationException("Font cache changed before restart.");
+    }
+#endif
 }
 
 internal sealed partial class Shell

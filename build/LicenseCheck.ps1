@@ -19,6 +19,10 @@ $notices = @{
     'licenses/mpv-GPL.txt' = 'edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6'
     'licenses/nsis-COPYING.txt' = '388357c1215ff403c5ebde3a5ecd273e68f8b79a579996775245d1ee65442aba'
     'licenses/pcre2-sljit.txt' = '5f216505c0f6ea3273caec89e766eef93cdeb7bbb0c429f9360116d7c938feeb'
+    'licenses/rust-core-arch-MIT.txt' = '29662666b44dff84977b46e05642cdef910bc3a93a17b5fd86e632bafa59cf21'
+    'licenses/rust-core-simd-MIT.txt' = 'eb07d497d26e6d68fbc76e793f5e5c9cfa197df2a580e47383569c287a55edf9'
+    'licenses/rust-libm.txt' = '3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7'
+    'licenses/SQLitePCLRaw-NOTICE.txt' = '485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b'
     'licenses/windowsdesktop-MIT.txt' = 'a89886665765362eb77e0f8e26602c924520041d1711b2eedc136434fe4d01ab'
 }
 foreach ($name in $notices.Keys) {

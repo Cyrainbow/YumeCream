@@ -15,11 +15,17 @@ public static class Design
     internal static bool IsUiFace(GlyphTypeface face) =>
         face.FontUri.AbsoluteUri.StartsWith("pack://application:,,,/Fonts/MiSans-",StringComparison.OrdinalIgnoreCase);
 #else
-    public static FontFamily Font {get;} = InstalledFont();
-    internal static bool UsesMiSans => Font.Source=="MiSans";
-    internal static string FontNotice => UsesMiSans ? "本软件使用本机安装的小米 MiSans 字体。" :
+    // WPF and TextRaster cache faces by URI. Select once per process, never
+    // replace a file beneath a live GlyphTypeface.
+    static readonly FontFamily? ImportedFont=LocalMiSans.Current.Load();
+    public static FontFamily Font {get;} = ImportedFont??InstalledFont();
+    internal static bool UsesLocalMiSans => ImportedFont!=null;
+    internal static bool UsesMiSans => UsesLocalMiSans||Font.Source=="MiSans";
+    internal static string FontNotice => UsesLocalMiSans ? "本软件使用你在本机导入的小米 MiSans 4.009 字体。" :
+        UsesMiSans ? "本软件使用本机安装的小米 MiSans 字体。" :
         $"界面使用系统字体 {Font.Source}。";
     internal static bool IsUiFace(GlyphTypeface face) =>
+        UsesLocalMiSans ? LocalMiSans.Current.IsFace(face) :
         face.FontUri.IsFile && face.FamilyNames.Values.Contains(Font.Source,StringComparer.OrdinalIgnoreCase);
 
     static FontFamily InstalledFont()

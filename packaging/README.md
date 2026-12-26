@@ -14,16 +14,16 @@
 
 ## 本地打包与核对
 
-从项目根目录执行。先按照[开发说明](../DEVELOPMENT.md)准备 .NET 10 SDK、Python 环境和 7-Zip。运行播放验证还需能编码 H.264、HEVC、AV1 和 AAC 的 ffmpeg.exe。以下示例使用版本 0.2.10，换版时同步修改输出目录。
+从项目根目录执行。先按照[开发说明](../DEVELOPMENT.md)准备 .NET 10 SDK、Python 环境和 7-Zip。运行播放验证还需能编码 H.264、HEVC、AV1 和 AAC 的 ffmpeg.exe。以下示例使用版本 0.2.11，换版时同步修改输出目录。
 
 ```powershell
 ./build/get-mpv.ps1 -CoreDir artifacts/local-core
-./build/Release.ps1 -CoreDir artifacts/local-core -OutputDir artifacts/Release-0.2.10
-./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.10 -Gpu
+./build/Release.ps1 -CoreDir artifacts/local-core -OutputDir artifacts/Release-0.2.11
+./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.11 -Gpu
 ```
 
 1. `get-mpv.ps1` 调用 Python 自编 FFmpeg 和 libmpv。默认内核目录为 `artifacts/local-core`。已有对应内核可跳过第一行。要从缓存重新编译，指定新目录并加 `-Offline`，打包和验证都通过 `-CoreDir` 指向该目录。
-2. `Release.ps1` 准备并核对[MiSans 字体](../src/Fonts/README.md)，在独立路径还原锁定依赖、发布自包含程序，再加入自编内核、使用说明和许可材料。默认使用工作区中的 NSIS，也可传入 `-MakeNsis` 指向 makensis.exe。成品为 `YumeCream-0.2.10-Setup.exe` 和 `YumeCream-0.2.10-Portable.zip`。
+2. `Release.ps1` 准备并核对[MiSans 字体](../src/Fonts/README.md)，在独立路径还原锁定依赖、发布自包含程序，再加入自编内核、使用说明和许可材料。默认使用工作区中的 NSIS，也可传入 `-MakeNsis` 指向 makensis.exe。成品为 `YumeCream-0.2.11-Setup.exe` 和 `YumeCream-0.2.11-Portable.zip`。
 3. `VerifyPackages.ps1` 用 7-Zip 检查归档，将两份程序解到 `.work/verify-*`，逐文件比较 SHA-256，并检查便携标记、运行时、内核文件和内嵌字体。随后从各自目录载入 libmpv 运行解码测试。`-Gpu` 增加隐藏窗口 D3D11 播放验证。这里没有运行安装程序或改动安装注册信息。
 
 ## 本机字体和运行时构建
@@ -33,10 +33,10 @@ Lean 构建不运行字体下载脚本，不打包字体或 .NET 桌面运行时
 ~~~powershell
 ./build/Release.ps1 -Lean -OutputDir artifacts/Lean
 ./tests/NativeCore/VerifyPackages.ps1 -Lean -Gpu -PackageDir artifacts/Lean
-./build/PrepareAssets.ps1 -Lean -OutputDir artifacts/Lean -CoreSources artifacts/core-sources/YumeCream-0.2.10-CoreSources.zip
+./build/PrepareAssets.ps1 -Lean -OutputDir artifacts/Lean -CoreSources artifacts/core-sources/YumeCream-0.2.11-CoreSources.zip -DatabaseSources artifacts/deps/YumeCream-0.2.11-DatabaseSources.zip
 ~~~
 
-最后一行需先准备与本版对应的[内核源码包](../build/native/README.md#生成内核源码包)。生成的安装程序和便携压缩包名称中带有 `-Lean-`，应用及内核源码包由两种构建共用。校验文件须与本次实际成品匹配，不能从另一版本复制。
+最后一行需先按下文准备数据库源码包，并准备与本版对应的[内核源码包](../build/native/README.md#生成内核源码包)。生成的安装程序和便携压缩包名称中带有 `-Lean-`，应用、数据库及内核源码包由两种构建共用。校验文件须与本次实际成品匹配，不能从另一版本复制。
 
 ## 核对与升级
 
@@ -44,15 +44,19 @@ Lean 构建不运行字体下载脚本，不打包字体或 .NET 桌面运行时
 
 ## 编制源码包与校验清单
 
-`./packaging/source.ps1 -OutputDir artifacts/Release-0.2.10` 生成 `YumeCream-0.2.10-Source.zip`。项目源码按文件白名单收录，排除内部评审、日志、字体二进制和用户档案，截图仅包含核对过的空库。另按[内核源码包说明](../build/native/README.md#生成内核源码包)生成 `YumeCream-0.2.10-CoreSources.zip`。核对两份源码与本轮构建所用版本。
+`./packaging/source.ps1 -OutputDir artifacts/Release-0.2.11` 生成 `YumeCream-0.2.11-Source.zip`。项目源码按文件白名单收录，排除内部评审、日志、字体二进制和用户档案，界面截图仅含已审核的演示画面。另按[内核源码包说明](../build/native/README.md#生成内核源码包)生成 `YumeCream-0.2.11-CoreSources.zip`。再用下列命令准备[数据库对应材料](../build/database/README.md)。核对三份源码与本轮构建所用版本。
 
-工作区干净且当前提交与本地标签 `v0.2.10` 一致时，可在本地重建一套私有草稿材料。
+~~~powershell
+python -B build/database/Sources.py --version 0.2.11 --output artifacts/deps
+~~~
+
+工作区干净且当前提交与本地标签 `v0.2.11` 一致时，可在本地重建一套私有草稿材料。
 
 ```powershell
-./build/New-PrivateDraft.ps1 -CoreDir artifacts/local-core -CoreSources artifacts/Release-0.2.10/YumeCream-0.2.10-CoreSources.zip
+./build/New-PrivateDraft.ps1 -CoreDir artifacts/local-core -CoreSources artifacts/Release-0.2.11/YumeCream-0.2.11-CoreSources.zip -DatabaseSources artifacts/deps/YumeCream-0.2.11-DatabaseSources.zip
 ```
 
-该命令在独立的 `artifacts/draft-*` 目录准备四个成品和 `SHA256SUMS.txt`。使用该目录重新执行成品验证。默认只生成本地文件，上传与对外分发须单独确认。另见[私有发行草稿](../DEVELOPMENT.md#私有发行草稿)和[许可检查](../LICENSE-AUDIT.md)。
+该命令在独立的 `artifacts/draft-*` 目录准备五个成品和 `SHA256SUMS.txt`。使用该目录重新执行成品验证。默认只生成本地文件，上传与对外分发须单独确认。另见[私有发行草稿](../DEVELOPMENT.md#私有发行草稿)和[许可检查](../LICENSE-AUDIT.md)。
 
 ## 0.2.5 起的安装和升级
 

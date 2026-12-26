@@ -16,20 +16,14 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot prepare a draft from unverified sources.' }
     $hash=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
     "$hash  $name" | Set-Content -Encoding utf8 -LiteralPath "$Directory/SHA256SUMS.txt"
-    $changes=Get-Content -Raw -LiteralPath CHANGELOG.md
-    $section=[regex]::Match($changes,'(?ms)^## [^\r\n]+\r?\n(?<notes>.*?)(?=^## |\z)')
-    if (!$section.Success) {throw 'Missing changelog entry'}
+    $notes=(Get-Content -Raw -LiteralPath 'docs/RELEASE.md').Trim()
+    if (!$notes.StartsWith("# YumeCream $version ")) {throw 'Review release notes for this version'}
     @"
-# YumeCream · 源码发布说明草稿
+$notes
 
-项目版本号为 $version，提交为 [$($head.Substring(0,12))](https://github.com/Cyrainbow/YumeCream/commit/$head)。
-此草稿仅供维护者复核。对应源码以提交编号为准，未创建版本标签或发布软件。
+## 源码核验
 
-## 变更
-
-$($section.Groups['notes'].Value.Trim())
-
-## 构建与核对
+本次草稿对应提交 [$($head.Substring(0,12))](https://github.com/Cyrainbow/YumeCream/commit/$head)。校验值适用于本次工作流生成的源码包，不适用于 GitHub 自动生成的压缩文件。
 
 - 按 DEVELOPMENT.md 在 Windows x64 上构建，使用 LICENSE 和 THIRD-PARTY.md 核对许可。
 - 源码压缩包为 $name。解压前请核对 SHA-256。
