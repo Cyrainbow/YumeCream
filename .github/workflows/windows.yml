@@ -47,14 +47,19 @@ jobs:
         run: ./build/CheckWindows.ps1
       - name: Check the public player with no installed component or network
         run: dotnet run --project tests/LocalCore/LocalCore.csproj -c Release
+      - name: Build the Public installer and portable archive
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: |
+          ./build/PrepareNsis.ps1
+          ./build/Release.ps1 -Public -OutputDir artifacts/public
+      - name: Compare the unpacked installer and portable files before merging
+        if: github.event_name == 'pull_request'
+        run: ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/public -Public
       - name: Test Public setup, portable files and profile retention on a disposable Windows host
         if: github.event_name == 'push' && github.repository == 'Cyrainbow/YumeCream' && github.ref == 'refs/heads/main'
         env:
           HOSTED_ENVIRONMENT: ${{ runner.environment }}
-        run: |
-          ./build/PrepareNsis.ps1
-          ./build/Release.ps1 -Public -OutputDir artifacts/public
-          ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/public -Public
+        run: ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/public -Public
       - name: Assemble source and match every file to the commit
         run: |
           ./packaging/source.ps1 -OutputDir artifacts/source
