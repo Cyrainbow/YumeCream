@@ -24,7 +24,7 @@ internal static class Ui
     {
         Dark=mode=="深灰" || mode=="跟随系统" && Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) is 0;
         var a=Application.Current.Resources;
-        a["UiFont"]=Design.Font;
+        Design.PublishFonts();
         void Put(string name,string day,string night) => a[name]=Ink(Dark?night:day);
         Put("Text","#232326","#F3F3F4"); Put("Muted","#66666D","#AFAFB6");
         Put("Panel","#FFFFFF","#2B2B2E");Put("Stroke","#0B121216","#0EFFFFFF");
@@ -42,10 +42,12 @@ internal static class Ui
     }
     public static SharpText Txt(string text,double size=15,string color="Text",bool bold=false,bool wrap=false)
     {
-        var b=new SharpText{Text=text,FontFamily=Design.Font,FontSize=size,Foreground=B(color),FontWeight=Design.Weight(size,bold),
+        var b=new SharpText{Text=text,FontSize=size,Foreground=B(color),
             LineStackingStrategy=LineStackingStrategy.BlockLineHeight,LineHeight=Design.Leading(size,wrap),
             VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis,
             TextWrapping=wrap?TextWrapping.Wrap:TextWrapping.NoWrap};
+        if(Application.Current!=null)b.SetResourceReference(SharpText.FontFamilyProperty,"UiFont");
+        Design.ApplyWeight(b,size,bold);
         if(size>=23)TextOptions.SetTextFormattingMode(b,TextFormattingMode.Ideal);
         return b;
     }

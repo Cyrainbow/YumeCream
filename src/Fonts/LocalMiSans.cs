@@ -1,4 +1,3 @@
-#if !EMBED_MISANS
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -17,7 +16,7 @@ internal sealed partial class LocalMiSans
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
 #endif
     );
-    // Same original faces and SHA-256 values as build/MiSans.Resources.ps1.
+    // Accept only the original Xiaomi files from the supported release.
     static readonly (string Name,int Weight,int Bytes,string Hash)[] Faces = [
         ("MiSans-Regular.ttf",330,8122324,"9C120F0A849BC0AA5048DAAE2A3C0F6EECD828B5B33FCE682A9622833F5FEEA6"),
         ("MiSans-Demibold.ttf",450,8066052,"209BC982DDA59DC05F6DDA1C6145B91DEA8FD24A28F903FE7F009313B06DC8E3"),
@@ -46,11 +45,12 @@ internal sealed partial class LocalMiSans
 
     // Reject redirected app folders, junctions and file links before enumerating
     // a WPF font collection, writing files, or acting on a removal marker.
-    bool SafeRoot(bool create)
+    bool SafeRoot(bool create,bool parentOnly=false)
     {
         if(!Path.IsPathFullyQualified(local)||local.StartsWith(@"\\")||new DriveInfo(local).DriveType==DriveType.Network)return false;
         string path=local;
         foreach(string part in new[]{"YumeCream","LocalFonts","4.009"}){
+            if(parentOnly&&part=="4.009")return true;
             path=Path.Combine(path,part);
             if(create&&part!="4.009")Directory.CreateDirectory(path);
             if(!Directory.Exists(path))return create&&part=="4.009";
@@ -89,6 +89,9 @@ internal sealed partial class LocalMiSans
     internal FontFamily? Load()
     {
         try{
+            // A live window may still hold a glyph cache for these files.
+            // Switch faces immediately, remove the files on next launch.
+            if(PendingRemoval)return null;
             if(!SafeRoot(false))return null;
             if(OwnMarker(Remove,out bool prior)){FinishRemoval(prior);return null;}
             if(!OwnMarker(Active,out bool legacy))return null;
@@ -204,4 +207,3 @@ internal sealed partial class LocalMiSans
         Directory.Delete(folder,false);
     }
 }
-#endif

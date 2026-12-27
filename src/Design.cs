@@ -8,59 +8,62 @@ namespace AnimeDesk;
 /// <summary>All measurements are device-independent units. Only icon glyphs use a symbol font.</summary>
 public static class Design
 {
-#if EMBED_MISANS
-    public static FontFamily Font {get;} = new(new Uri("pack://application:,,,/"),"./Fonts/#MiSans");
-    internal static bool UsesMiSans => true;
-    internal static string FontNotice => "本软件使用小米 MiSans 字体。";
-    internal static bool IsUiFace(GlyphTypeface face) =>
-        face.FontUri.AbsoluteUri.StartsWith("pack://application:,,,/Fonts/MiSans-",StringComparison.OrdinalIgnoreCase);
-#else
-    // WPF and TextRaster cache faces by URI. Select once per process, never
-    // replace a file beneath a live GlyphTypeface.
-    static readonly FontFamily? ImportedFont=LocalMiSans.Current.Load();
-    public static FontFamily Font {get;} = ImportedFont??InstalledFont();
-    internal static bool UsesLocalMiSans => ImportedFont!=null;
-    internal static bool UsesMiSans => UsesLocalMiSans||Font.Source=="MiSans";
-    internal static string FontNotice => UsesLocalMiSans ? "本软件使用你在本机导入的小米 MiSans 4.009 字体。" :
-        UsesMiSans ? "本软件使用本机安装的小米 MiSans 字体。" :
-        $"界面使用系统字体 {Font.Source}。";
-    internal static bool IsUiFace(GlyphTypeface face) =>
-        UsesLocalMiSans ? LocalMiSans.Current.IsFace(face) :
-        face.FontUri.IsFile && face.FamilyNames.Values.Contains(Font.Source,StringComparer.OrdinalIgnoreCase);
+    // Keep private font files out of the application resources. Every package
+    // has the same offline baseline, independent of the Windows font catalog.
+    static readonly FontFamily bundled=new(new Uri("pack://application:,,,/"),"./Fonts/#Source Han Sans CN");
+    static FontFamily? imported=LocalMiSans.Current.Load();
+    public static FontFamily Font => imported??bundled;
+    internal static bool UsesLocalMiSans => imported!=null;
+    internal static bool UsesMiSans => UsesLocalMiSans;
+    internal static bool UsesSourceHanSans => imported==null;
+    internal static string FontNotice => UsesMiSans ? "界面使用小米 MiSans 4.009 字体。" :
+        "界面使用内置思源黑体（Source Han Sans CN）。";
 
-    static FontFamily InstalledFont()
+    internal static bool IsUiFace(GlyphTypeface face)
     {
-        // Resolve by family name only. A partial installation may silently map
-        // several requested weights to one face or substitute another family.
-        static bool HasFace(FontFamily family,int weight)
-        {
-            try {
-                var type=new Typeface(family,FontStyles.Normal,FontWeight.FromOpenTypeWeight(weight),FontStretches.Normal);
-                return type.TryGetGlyphTypeface(out var face) && face.FontUri.IsFile &&
-                    face.FamilyNames.Values.Contains(family.Source,StringComparer.OrdinalIgnoreCase) &&
-                    face.Weight.ToOpenTypeWeight()==weight && face.StyleSimulations==StyleSimulations.None &&
-                    "番剧播放".All(c=>face.CharacterToGlyphMap.TryGetValue(c,out var glyph) && glyph!=0);
-            } catch(Exception ex) when(ex is System.IO.IOException or ArgumentException or
-                InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.COMException){
-                return false;
-            }
-        }
-        var mi=new FontFamily("MiSans");
-        if(HasFace(mi,330) && HasFace(mi,450) && HasFace(mi,520))return mi;
-        foreach(string name in new[]{"Microsoft YaHei UI","Microsoft YaHei","Microsoft JhengHei UI","Yu Gothic UI"}){
-            var family=new FontFamily(name);
-            if(HasFace(family,400) && HasFace(family,700))return family;
-        }
-        return new FontFamily("Segoe UI");
+        if(UsesMiSans)return LocalMiSans.Current.IsFace(face);
+        if(face.StyleSimulations!=StyleSimulations.None || face.FontUri.Scheme!="pack")return false;
+        string path=face.FontUri.AbsolutePath;
+        return face.Weight.ToOpenTypeWeight() switch{
+            400=>path.Equals("/Fonts/SourceHanSansCN-Regular.otf",StringComparison.OrdinalIgnoreCase),
+            500=>path.Equals("/Fonts/SourceHanSansCN-Medium.otf",StringComparison.OrdinalIgnoreCase),
+            700=>path.Equals("/Fonts/SourceHanSansCN-Bold.otf",StringComparison.OrdinalIgnoreCase),
+            _=>false
+        };
     }
-#endif
     public static FontFamily Icons {get;} = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+    public static FontWeight Regular => UsesMiSans ? FontWeight.FromOpenTypeWeight(330) : FontWeights.Normal;
+    public static FontWeight Emphasis => UsesMiSans ? FontWeight.FromOpenTypeWeight(450) : FontWeights.Medium;
+    public static FontWeight Heading => UsesMiSans ? FontWeight.FromOpenTypeWeight(520) : FontWeights.Bold;
 
-    // Xiaomi MiSans 4.009 uses nonstandard OS/2 weight values. Asking WPF for
-    // Normal (400) selects Demibold, and Bold (700) synthesizes a heavier face.
-    public static FontWeight Regular {get;} = UsesMiSans ? FontWeight.FromOpenTypeWeight(330) : FontWeights.Normal;
-    public static FontWeight Emphasis {get;} = UsesMiSans ? FontWeight.FromOpenTypeWeight(450) : FontWeights.Bold;
-    public static FontWeight Heading {get;} = UsesMiSans ? FontWeight.FromOpenTypeWeight(520) : FontWeights.Bold;
+    // Update dynamic resources on the UI thread. Do not reconstruct a page,
+    // interrupt playback, or lose focus and unsaved edits in an open form.
+    internal static void PublishFonts()
+    {
+        if(Application.Current?.Resources is not {} resources)return;
+        if(ReferenceEquals(resources["UiFont"],Font) && resources.Contains("UiHeading"))return;
+        resources["UiFont"]=Font;
+        resources["UiRegular"]=Regular;
+        resources["UiEmphasis"]=Emphasis;
+        resources["UiHeading"]=Heading;
+    }
+    internal static bool ReloadFont()
+    {
+        Application.Current?.Dispatcher.VerifyAccess();
+        var next=LocalMiSans.Current.Load();
+        if((next!=null)!=UsesMiSans){
+            imported=next;
+            TextRaster.Clear();
+            PublishFonts();
+        }
+        return UsesMiSans;
+    }
+    internal static void ApplyWeight(FrameworkElement label,double size,bool emphasized)
+    {
+        if(Application.Current==null)label.SetValue(TextElement.FontWeightProperty,Weight(size,emphasized));
+        else label.SetResourceReference(TextElement.FontWeightProperty,
+            !emphasized?"UiRegular":size>=PageTitle?"UiHeading":"UiEmphasis");
+    }
 
     public const double Small = 8, Standard = 10, Field = 11, Action = 12,
         Tile = 13, Group = 14, Poster = 15, Card = 16, Rail = 20,
@@ -171,8 +174,10 @@ public static class Design
     public static void Apply(FrameworkElement root)
     {
         if(root is Window window && ApplicationMark!=null)window.Icon=ApplicationMark;
-        root.SetValue(TextElement.FontFamilyProperty,Font);
-        root.SetValue(TextElement.FontWeightProperty,Regular);
+        PublishFonts();
+        if(Application.Current==null)root.SetValue(TextElement.FontFamilyProperty,Font);
+        else root.SetResourceReference(TextElement.FontFamilyProperty,"UiFont");
+        ApplyWeight(root,0,false);
         root.UseLayoutRounding=true;
         root.SnapsToDevicePixels=true;
         TextOptions.SetTextFormattingMode(root,TextFormattingMode.Ideal);
@@ -181,7 +186,7 @@ public static class Design
     }
 
     public static FontWeight Weight(double size,bool emphasized) =>
-        !emphasized ? Regular : size>=27 ? Heading : Emphasis;
+        !emphasized ? Regular : size>=PageTitle ? Heading : Emphasis;
 
     public static double Leading(double size,bool paragraph) =>
         Math.Ceiling(size*(paragraph?1.62:size>=23?1.30:1.43));

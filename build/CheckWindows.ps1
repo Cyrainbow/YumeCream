@@ -6,8 +6,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
+    & ./build/PrepareFonts.ps1
     $out = Join-Path $root ('.work/checks-' + [guid]::NewGuid().ToString('N'))
-    $props = @('-p:UseExternalCore=true','-p:UseMiSans=false','--artifacts-path',$out)
+    $props = @('--artifacts-path',$out)
     & ./build/LicenseCheck.ps1
     & $Dotnet restore src/AnimeDesk.csproj --locked-mode @props
     & $Dotnet build src/AnimeDesk.csproj -c Release --no-restore @props

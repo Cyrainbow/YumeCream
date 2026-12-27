@@ -97,19 +97,24 @@ internal sealed partial class Shell
     FrameworkElement Shelf()
     {
         bool favorites=page=="收藏";
-        var search=pageSearch=Field(query,Math.Min(bodyWidth*.35,286));search.ToolTip="搜索番剧、别名、拼音、标签";
+        var search=pageSearch=Field(query,bodyWidth<510?0:Math.Min(bodyWidth*.35,286));search.ToolTip="搜索番剧、别名、拼音、标签";
         var hint=Txt("搜索番剧",14,"Muted").Pad(14,0,0,0);hint.IsHitTestVisible=false;
         var activeCount=pref.Filters.Keys.Count(ActiveFilter);
         var filter=Btn("筛选"+(activeCount>0?$" · {activeCount}":""),Filter,"\uE71C");
         var field=new Grid();field.Children.Add(search);field.Children.Add(hint);
-        var control=Row(field,filter.Pad(9,0,8,0),Btn("添加",AddMenu,"\uE710","primary"));
-        FrameworkElement title=bodyWidth<500?Stack(TitleLine(page),control):Pair(Txt(page,Design.PageTitle,"Text",true),control);
+        var actions=Row(filter.Pad(0,0,8,0));
+        if(!favorites)actions.Children.Add(Btn("补全资料",hub.LibraryTools,"\uE72C").Pad(0,0,8,0));
+        actions.Children.Add(Btn("添加",AddMenu,"\uE710","primary"));
+        FrameworkElement control=bodyWidth<510?Stack(field,actions.Pad(0,9,0,0)):Row(field,actions.Pad(9,0,0,0));
+        FrameworkElement title=bodyWidth<(favorites?530:690)?Stack(TitleLine(page),control):Pair(Txt(page,Design.PageTitle,"Text",true),control);
         var holder=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch};
         var tools=new WrapPanel();
         int pending=0;
         foreach(var s in state.Seasons)foreach(var episode in s.Episodes)foreach(var f in episode.Files)
             if(f.Pending)pending++;
         if(pending>0)tools.Children.Add(Btn($"待确认 · {pending}",()=>ManageFiles(null),"\uE946").Pad(0,0,8,0));
+        if(!favorites && SeasonLinks.Find(state).Count is >0 and var count)
+            tools.Children.Add(Btn($"季度待确认 · {count}",ReviewSeasons,"\uE8A9").Pad(0,0,8,0));
         tools.Children.Add(Btn(pref.Group?"按系列":"按季度",()=>{pref.Group=!pref.Group;SaveSoon();Render(true); },"\uE8A9","plain","切换系列与季度视图"));
         tools.Children.Add(Btn(pref.Sort,()=>Choose("排序方式",new[]{"最近添加","最近观看","名称","个人评分","Bangumi 评分","上映年份"}.Select(k=>(k,(Action)(()=>{pref.Sort=k;SaveSoon();Render(true);})))),"\uE8CB","plain"));
         if(favorites){
@@ -139,7 +144,11 @@ internal sealed partial class Shell
         var wait=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(130)};
         wait.Tick+=(_,_)=>{wait.Stop();if(search.IsLoaded)Update();};
         search.TextChanged+=(_,_)=>{wait.Stop();wait.Start();hint.Visibility=Visibility.Hidden;};
-        Update();return Stack(title.Pad(0,0,10,15),tools.Pad(0,0,0,16),holder);
+        Update();
+        var content=Stack(title.Pad(0,0,10,15),tools.Pad(0,0,0,16));
+        if(!favorites)content.Children.Add(hub.LibraryNotice(bodyWidth));
+        content.Children.Add(holder);
+        return content;
     }
     // Retain first-seen series order. Only compare seasons for multi-season titles.
     static IEnumerable<Season> GroupSeries(IEnumerable<Season> items)
@@ -230,7 +239,7 @@ internal sealed partial class Shell
         text.Unloaded+=(_,_)=>debounce.Stop();
         ShowHistory();
         return Stack(Pair(TitleLine("观看历史"),Row(Txt("搜索",14,"Muted").Pad(0,0,9,0),text,Btn("清空",()=>{
-            if(Confirm("清空全部观看历史并重算统计？个人评价、观看进度和状态会保留。")){BeforeChanges();state.History.Clear();Save();ShowHistory();}
+            if(Confirm("清空全部观看历史并重算统计？个人评价、观看进度和状态会保留。"))WithSnapshot(()=>{state.History.Clear();Save();ShowHistory();});
         },"","plain"))),grid,older);
     }
     int year=DateTime.Now.Year;

@@ -1,9 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <ApplicationManifest>..\..\src\app.manifest</ApplicationManifest>
+    <!-- Keep optional font state and deferred cleanup inside the test output. -->
+    <DefineConstants>$(DefineConstants);VERIFY</DefineConstants>
     <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\local-core</NativeCoreDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="BundledPlayback.cs" />
     <Compile Include="..\..\src\Playback\*.cs" />
     <Compile Include="..\GlyphAudit.cs" />
     <Compile Include="..\..\src\SoftBorder.cs;..\..\src\Design.cs;..\..\src\DialogFrame.cs"/>

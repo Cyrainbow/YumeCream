@@ -28,14 +28,17 @@ Drag in a folder to organize local videos by series, season and episode. A name 
 
 ## Build on Windows
 
-Version 0.2.12 targets Windows x64 with the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Follow the [build guide](DEVELOPMENT.md) to install the prerequisites. In a fresh checkout, run these commands in PowerShell 7.
+The unreleased 0.2.18 candidate targets Windows x64 with the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). For published downloads, see [GitHub Releases](https://github.com/Cyrainbow/YumeCream/releases). Follow the [build guide](DEVELOPMENT.md) to install the prerequisites. In a full clone, run `./build/StartDev.ps1 -InstallGuard` in PowerShell 7 to build and launch an isolated development copy.
+
+To build both packages locally, install the additional [packaging tools](packaging/README.md) and run the following commands.
 
 ~~~powershell
+./build/get-mpv.ps1
 ./build/PrepareNsis.ps1
-./build/Release.ps1 -Public -OutputDir artifacts/Public
+./build/Release.ps1 -OutputDir artifacts/Release
 ~~~
 
-During installation or at first playback, choose a verified local component or fetch the [third-party Windows build listed by mpv](https://mpv.io/installation/). After setup the player works offline. You can also opt in to [MiSans from Xiaomi](https://hyperos.mi.com/font/zh/download/) or keep your system font. Public packages exclude the player libraries, runtime and font files. See [packaging notes](packaging/README.md).
+The installer and portable archive include the same player, built from pinned mpv and FFmpeg sources. First playback works offline. The app includes Source Han Sans CN for offline use. If you opt in to [MiSans from Xiaomi](https://hyperos.mi.com/font/download), it switches automatically after a verified download. Offline mode pauses retries. See the [packaging notes](packaging/README.md) for the matching application, player and database sources.
 
 Use a full backup to move a library between machines or installation types. Backups can contain private paths and screenshots, are unencrypted and exclude video files. Keep them private.
 

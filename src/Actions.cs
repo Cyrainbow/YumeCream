@@ -55,7 +55,7 @@ internal sealed partial class Shell
     {
         var options=Statuses.Select(t=>(t+(s.Status==t?"     ✓":""),(Action)(()=>{s.Status=t;s.Manual=true;FlushEdits(s);Render(true);Toast("已由你指定，重播不会改动此状态");}))).ToList();
         options.Add(("恢复自动管理",()=>{s.Manual=false;FlushEdits(s);Render(true);Toast("已恢复自动管理");}));
-        options.Add(("重新追番",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}if(Confirm("开始新一轮，重置单集进度并恢复自动管理？历史和评价会保留。")){BeforeChanges();Watch.Rewatch(s);FlushEdits(s);Render(true);}}));
+        options.Add(("重新追番",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}if(Confirm("开始新一轮，重置单集进度并恢复自动管理？历史和评价会保留。"))WithSnapshot(()=>{Watch.Rewatch(s);FlushEdits(s);Render(true);});}));
         Choose("观看状态",options);
     }
     void Options(Season s)
@@ -64,16 +64,21 @@ internal sealed partial class Shell
             ("编辑资料、标签与收藏夹",()=>Edit(s)),("设置观看状态",()=>Status(s)),("个人评分与长评",()=>OpenDetail(s,"我的评价")),
             ("使用 Bangumi 匹配资料",()=>hub.Match(s)),("更换封面",()=>ImageChoice(s,false)),("更换详情背景",()=>ImageChoice(s,true)),
             ("文件与版本",()=>ManageFiles(s)),("用外部播放器打开",()=>External(s)),("删除个人档案",()=>Delete(s))};
+        if(s.SeasonDecision is {} decision)
+            opts.Insert(1,(decision.Grouped?"还原季度分组":"重新确认季度",()=>ResetSeason(s)));
+        else if(SeasonLinks.Find(state).FirstOrDefault(x=>x.Next==s) is {} item)
+            opts.Insert(1,("确认季度",()=>ReviewSeason(item)));
         Choose(s.Name,opts);
     }
     void Delete(Season s){
         if(player!=null||scanning){Toast("请先停止播放和扫描。");return;}
         if(!Confirm($"将删除「{s.Name}」本季的档案、评价和历史，保留硬盘上的视频文件。操作前会自动备份。确定删除？"))return;
-        BeforeChanges();hub.Cancel();
-        foreach(var file in Files(s).ToArray())LibraryScanner.Detach(state,file);
-        state.Seasons.Remove(s);state.History.RemoveAll(x=>x.SeasonId==s.Id);
-        state.Captures.RemoveAll(x=>x.SeasonId==s.Id);state.FolderRules.RemoveAll(x=>x.SeasonId==s.Id);
-        Save();Navigate(Library);
+        WithSnapshot(()=>{
+            foreach(var file in Files(s).ToArray())LibraryScanner.Detach(state,file);
+            state.Seasons.Remove(s);state.History.RemoveAll(x=>x.SeasonId==s.Id);
+            state.Captures.RemoveAll(x=>x.SeasonId==s.Id);state.FolderRules.RemoveAll(x=>x.SeasonId==s.Id);
+            Save();Navigate(Library);
+        });
     }
     string? NewImage(bool portrait=false)
     {
@@ -119,11 +124,19 @@ internal sealed partial class Shell
         var dlg=Dialog(existing==null?"新建番剧档案":"编辑资料",panel,590);
         panel.Children.Add(Btn("保存",()=>{
             if(name.Text.Trim()==""||!int.TryParse(number.Text,out var n)||n<0||!int.TryParse(total.Text,out var t)||t<0||!int.TryParse(year.Text,out var y)||y<0){Warn("请检查名称、年份、季度和总集数。");return;}
+            var nextSeries=series.Text.Trim()==""?name.Text.Trim():series.Text.Trim();
+            if(existing==null || s.Number!=n || s.Series!=nextSeries){
+                if(SeasonLinks.Occupied(state,s,nextSeries,n)){Warn("这个系列的该季已有档案，请核对系列和季度。");return;}
+                if(existing!=null){
+                    s.CaptureImportSource();
+                    s.SeasonDecision=null;
+                }
+            }
             void Lock(string key,bool changed){if(changed)s.Locked.Add(key);}
             Lock(nameof(s.Name),s.Name!=name.Text.Trim());Lock(nameof(s.Summary),s.Summary!=summary.Text);
             Lock(nameof(s.Year),s.Year!=y);Lock(nameof(s.Total),s.Total!=t);Lock(nameof(s.Finished),s.Finished!=finished.IsChecked);
             Lock(nameof(s.Genres),!s.Genres.SequenceEqual(Split(genres.Text)));Lock(nameof(s.Aliases),!s.Aliases.SequenceEqual(Split(aliases.Text)));
-            s.Name=name.Text.Trim();s.Number=n;s.Series=series.Text.Trim()==""?s.Name:series.Text.Trim();
+            s.Name=name.Text.Trim();s.Number=n;s.Series=nextSeries;
             s.Total=t;s.Year=y;s.Finished=finished.IsChecked==true;s.Summary=summary.Text;
             s.Aliases=[..Split(aliases.Text)];s.Genres=[..Split(genres.Text)];s.Tags=[..Split(tags.Text)];s.Collections=[..Split(groups.Text)];
             if(existing==null)state.Seasons.Add(s);

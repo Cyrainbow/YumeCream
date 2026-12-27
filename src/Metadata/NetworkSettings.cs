@@ -7,6 +7,7 @@ namespace AnimeDesk;
 
 public sealed partial class MetadataHub
 {
+    internal Action? ConnectionChanged {get;set;}
     static SharpText Hint(string text) => Txt(text,13,"Muted",false,true).Pad(0,5,0,6);
     static SharpText Title(string text) => Txt(text,19,"Text",true).Pad(0,10,0,12);
 
@@ -21,7 +22,7 @@ public sealed partial class MetadataHub
         return p;
     }
 
-    Window Dialog(string title,double width=670,double height=570)
+    Window Dialog(string title,double width=670,double height=570,bool compact=false)
     {
         var win=new Window
         {
@@ -29,6 +30,11 @@ public sealed partial class MetadataHub
             Width=width,Height=height,
             MinWidth=380,MinHeight=280,WindowStartupLocation=WindowStartupLocation.CenterOwner
         };
+        if(compact){
+            win.MinHeight=0;
+            win.SizeToContent=SizeToContent.Height;
+            win.ResizeMode=ResizeMode.NoResize;
+        }
         DialogFrame.Apply(win);
         return win;
     }
@@ -36,6 +42,41 @@ public sealed partial class MetadataHub
     FrameworkElement Switch(string label,bool value,Action<bool> set)
     {
         return Ui.SwitchControl(label,value,b=>{set(b);save();});
+    }
+
+    void Bulk(bool force,bool fromLibrary=false)
+    {
+        if(P.Offline){toast("当前为完全离线，可在网络设置中切换。");return;}
+        var targets=state.Seasons.Where(BgmMerge.BatchEligible)
+            .Where(x=>force?x.BangumiId>0:BgmMerge.Missing(x,root)).ToList();
+        if(targets.Count==0){var note=force?"还没有匹配的季度。":"没有需要补全的番剧。";SetStatus(note);if(fromLibrary)toast(note);return;}
+        var prompt=Dialog(force?"刷新已有资料":"补全缺失资料",535,450);
+        var list=Stack();
+        int shown=0;
+        void ShowPage(){
+            if(shown>0)list.Children.RemoveAt(list.Children.Count-1);
+            foreach(var s in targets.Skip(shown).Take(50))
+            {
+                var title=s.BangumiId>0?"":BgmMerge.BatchQuery(s);
+                var label=s.BangumiId>0?$"#{s.BangumiId}":title==""?"需手动匹配":"按片名";
+                var item=Stack(Txt(s.Name,15,"Text",false,true));
+                if(title!="" && title!=s.Name)item.Children.Add(Hint($"将搜索「{title}」"));
+                list.Children.Add(Pair(item,Txt(label,13,"Muted").Pad(12,0,0,0)).Pad(0,7,0,7));
+            }
+            shown+=50;
+            if(shown<targets.Count)list.Children.Add(Btn("查看更多",ShowPage,"","plain"));
+        }
+        ShowPage();
+        var ok=Btn("开始更新",()=>prompt.DialogResult=true,"","primary");
+        var top=Stack(Title($"将处理 {targets.Count} 季"),Hint("只向 Bangumi 发送片名或条目编号。"+
+            (force?"刷新已有资料，保留手动锁定的内容。":"保留手动修改，无法确定的条目需手动匹配。")));
+        var footer=Options(ok,Btn("取消",()=>prompt.Close()));
+        var outer=new DockPanel{Margin=new Thickness(24,0,24,18)};
+        DockPanel.SetDock(top,Dock.Top);DockPanel.SetDock(footer,Dock.Bottom);
+        outer.Children.Add(top);outer.Children.Add(footer);outer.Children.Add(Scroll(list));
+        prompt.Content=outer;
+        if(prompt.ShowDialog()==true)
+            _=RunAsync(ct=>BatchAsync(targets,force,false,ct));
     }
 
     public FrameworkElement NetworkSettings()
@@ -50,7 +91,7 @@ public sealed partial class MetadataHub
         FrameworkElement AutomaticSwitch(string title,bool enabled,Action<bool> set) =>
             Switch(title,enabled,b=>{set(b);if(!b && automaticJob)Cancel();});
         var switches=Stack(
-            AutomaticSwitch("自动补全番剧资料",P.AutoMetadata,b=>P.AutoMetadata=b),
+            ImportModes(),
             AutomaticSwitch("自动更新放送日历",P.AutoCalendar,b=>P.AutoCalendar=b),
             AutomaticSwitch("自动更新当季发现",P.AutoDiscovery,b=>P.AutoDiscovery=b));
         var notices=Stack(
@@ -78,6 +119,7 @@ public sealed partial class MetadataHub
             {
                 Cancel();
                 P.ProxyEndpoint=value;
+                ConnectionChanged?.Invoke();
                 save();
             }
             address.Text=value;
@@ -95,7 +137,7 @@ public sealed partial class MetadataHub
                     if(active)return;
                     P.Offline=kind=="完全离线";
                     if(!P.Offline)P.ProxyMode=kind;
-                    Cancel();save();DrawMode();
+                    Cancel();ConnectionChanged?.Invoke();save();DrawMode();
                     SetStatus(P.Offline?"已停止联网任务，仍可查看本地资料。":P.ProxyMode=="自定义"?"保存有效的代理地址后再连接。":"已切换连接方式。");
                 },"",active?"selected":"").Pad(0,3,7,4));
             }
@@ -103,51 +145,14 @@ public sealed partial class MetadataHub
             switches.IsEnabled=!P.Offline;
             notices.Children[1].IsEnabled=notices.Children[2].IsEnabled=!P.Offline;
         }
-        var test=Btn("测试 Bangumi 连接",()=>{
-            if(!ApplyAddress())return;
-            _=RunAsync(async ct=>{
-                var probes=await Task.WhenAll(api.ProbeAsync(false,ct),api.ProbeAsync(true,ct));
-                return string.Join("　·　",probes);
-            },message:_=>{});
-        },"\uE774");
-        void Bulk(bool force)
-        {
-            if(!ApplyAddress())return;
-            var targets=state.Seasons.Where(BgmMerge.BatchEligible)
-                .Where(x=>force?x.BangumiId>0:BgmMerge.Missing(x,root)).ToList();
-            if(targets.Count==0){SetStatus(force?"还没有匹配的季度。":"没有需要补全的番剧。");return;}
-            var prompt=Dialog(force?"刷新已有资料":"补全缺失资料",535,450);
-            var list=Stack();
-            int shown=0;
-            void ShowPage(){
-                if(shown>0)list.Children.RemoveAt(list.Children.Count-1);
-                foreach(var s in targets.Skip(shown).Take(50))
-                {
-                    var detail=s.BangumiId>0?$"#{s.BangumiId}":
-                        BgmMerge.BatchQuery(s) is {Length:>0} title?$"将搜索「{title}」":"待确认";
-                    list.Children.Add(Txt($"{s.Name}    ·    {detail}",14).Pad(4,6,4,6));
-                }
-                shown+=50;
-                if(shown<targets.Count)list.Children.Add(Btn("查看更多",ShowPage,"","plain"));
-            }
-            ShowPage();
-            var ok=Btn("开始更新",()=>prompt.DialogResult=true,"","primary");
-            var top=Stack(Title($"将处理 {targets.Count} 季"),Hint("只向 Bangumi 发送必要的片名或条目编号。不会上传视频、路径、评分和评价。"+
-                (force?"将刷新简介、集数、制作信息、评分和封面，保留锁定内容。":"不会覆盖手动修改。无法确定的作品将列为待确认。")));
-            var footer=Options(ok,Btn("取消",()=>prompt.Close()));
-            var outer=new DockPanel{Margin=new Thickness(24,0,24,18)};
-            DockPanel.SetDock(top,Dock.Top);DockPanel.SetDock(footer,Dock.Bottom);
-            outer.Children.Add(top);outer.Children.Add(footer);outer.Children.Add(Scroll(list));
-            prompt.Content=outer;
-            if(prompt.ShowDialog()==true)
-                _=RunAsync(ct=>BatchAsync(targets,force,false,ct));
-        }
-        actions.Children.Add(Options(test,Btn("补全缺失资料",()=>Bulk(false),"","primary"),Btn("刷新已有资料",()=>Bulk(true))));
+        var test=Btn("测试 Bangumi 连接",()=>{if(ApplyAddress())TestConnection(false);},"\uE774");
+        actions.Children.Add(Options(test,Btn("补全缺失资料",()=>{if(ApplyAddress())Bulk(false);},"","primary"),
+            Btn("刷新已有资料",()=>{if(ApplyAddress())Bulk(true);})));
         var body=Stack(
-            Panel(Stack(Txt("连接方式",17,"Text",true),Hint("仅访问 Bangumi 公开资料和图片。不影响系统或其他软件。"),mode,proxy,
+            Panel(Stack(Txt("连接方式",17,"Text",true),Hint("适用于 Bangumi 和已同意的小米字体下载，不影响系统或其他软件。"),mode,proxy,
                 actions.Pad(0,10,0,0),Pair(message,cancel),count,pending),Design.Sheet,18),
             Panel(Stack(Txt("自动联网",17,"Text",true),
-                Hint("默认全部关闭。开启资料补全后，会使用整理过的番剧名称或条目编号。隐私播放时暂停自动更新。"),switches),Design.Sheet,18).Pad(0,14,0,0),
+                Hint("只发送整理后的片名或条目编号。完全离线或隐私观看时暂停自动请求。"),switches),Design.Sheet,18).Pad(0,14,0,0),
             Panel(Stack(Txt("桌面通知",17,"Text",true),Hint("只在应用运行期间生效。放送与完结提醒依赖放送日历，不代表本地已有视频。"),notices),Design.Sheet,18).Pad(0,14,0,0));
         int visible=20;
         void Status()

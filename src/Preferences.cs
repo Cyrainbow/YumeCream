@@ -132,7 +132,7 @@ internal sealed partial class Shell
                 break;
             case "媒体库":
                 Heading("视频文件夹");
-                Add(Row(Btn("添加文件夹",SelectFolder,"\uE710","primary"),Btn("重新扫描",()=>_=Import(state.Roots.ToArray())).Pad(8,0,0,0),Btn("待确认",()=>ManageFiles(null)).Pad(8,0,0,0)));
+                Add(Row(Btn("添加文件夹",SelectFolder,"\uE710","primary"),Btn("重新扫描",()=>_=RescanLibraryAsync()).Pad(8,0,0,0),Btn("待确认",()=>ManageFiles(null)).Pad(8,0,0,0)));
                 Toggle("启动时检查新增视频，并监控文件夹变化",pref.WatchFolders,v=>{pref.WatchFolders=v;ResetWatchers();});
                 Toggle("窗口隐藏后继续自动扫描",pref.BackgroundScan,v=>pref.BackgroundScan=v);
                 Help("移除目录会停止扫描，保留视频文件与个人档案。移动了整个文件夹时请使用“迁移”。");
@@ -141,7 +141,7 @@ internal sealed partial class Shell
                         if(scanning){Toast("请等本轮扫描结束。");return;}
                         if(Folder("选择移动后的文件夹") is not string next)return;
                         if(!Confirm(LibraryScanner.PreviewRoot(state,root,next)))return;
-                        BeforeChanges();LibraryScanner.MoveRoot(state,root,next);Save();Render();_=Import([next]);
+                        WithSnapshot(()=>{LibraryScanner.MoveRoot(state,root,next);Save();Render();_=Import([next]);});
                     }
                     Add(Pair(Txt(root,14,"Text",false,true),Row(Btn("迁移",Move,"","plain"),Btn("移除",()=>{if(scanning){Toast("请等本轮扫描结束。");return;}if(Confirm("停止监控这个文件夹？")){state.Roots.Remove(root);Save();ResetWatchers();Render();}},"","plain"))).Pad(0,6,0,6));
                 }
@@ -150,14 +150,6 @@ internal sealed partial class Shell
                 break;
             case "播放与字幕":
                 Heading("内置播放器");
-#if PUBLIC_EDITION
-                if(!LocalPlayerCore.IsReady){
-                    Help(pref.Offline?"当前为完全离线模式，可从本机导入已支持的播放组件。":"首次使用可从 GitHub 下载播放组件，或导入已校验的本地文件。");
-                    ActionButton("配置播放组件",()=>{if(PlaybackSetup.Ensure(this,pref))Render(true);});
-                } else {
-                    ActionButton("检查播放组件",()=>{if(PlaybackSetup.Ensure(this,pref))Toast("本机播放组件已就绪");});
-                }
-#endif
                 Help("底栏可以切换字幕、音轨、倍速和剧集。点齿轮调整硬件解码、连播、截图和操作偏好。");
                 Heading("默认快捷键");
                 foreach(var (key,action) in new[]{("空格","播放或暂停"),("左右方向键","快退或快进，按住右方向键临时加速"),("S","开关字幕"),("F","全屏"),("Esc","先收起菜单，再退出全屏"),("Ctrl + P","画中画"),("逗号 ,  /  句号 .","上一帧 / 下一帧"),("Ctrl + S","保存截图"),("Ctrl + K","搜索番剧"),("Ctrl + O","导入文件")})
@@ -174,7 +166,7 @@ internal sealed partial class Shell
                 Add(Btn("检查本地档案",()=>CheckRecords(health),"","plain").LeftAlign().Pad(0,8,0,0));
                 Add(health);
                 Heading("自动备份");
-                Help("保留最近 7 个备份日、4 周和 12 个月的快照。可选择第二块磁盘上的文件夹。");
+                Help("保留最近 7 个备份日、4 周和 12 个月的快照。另保留最多 5 份操作前、3 份自动更新前的备份。可选择第二块磁盘上的文件夹。");
                 var dir=pref.BackupFolder==""?Local("backups"):pref.BackupFolder;
                 Add(Txt(dir,14,"Muted",false,true));
                 Add(Row(Btn("打开目录",()=>OpenFolder(dir)),Btn("更换位置",()=>{if(Folder("选择自动备份位置") is string folder){pref.BackupFolder=folder;Save();Render();}}).Pad(8,0,0,0),Btn("使用默认",()=>{pref.BackupFolder="";Save();Render();},"","plain")).Pad(0,10,0,0));
@@ -192,20 +184,25 @@ internal sealed partial class Shell
                 Help($"Windows x64   ·   {(App.Portable?"便携版":"安装版")}\n\n{Design.FontNotice}\n使用 .NET 10、WPF 和 SQLite。内置播放界面使用 libmpv。可选番剧资料来自 Bangumi 番组计划。");
                 Help("© 2026 YumeCream contributors · GPL-3.0-only\n可按许可修改和再分发本程序，不提供担保。许可和第三方声明见程序目录中的 LICENSE 和 THIRD-PARTY.md。");
                 ActionButton("打开本地数据目录",()=>OpenFolder(App.Root));ActionButton("打开程序目录",()=>OpenFolder(AppContext.BaseDirectory));
-#if !EMBED_MISANS
                 Heading("本机字体");
                 var fonts=LocalMiSans.Current;
-                Help(fonts.PendingRemoval ? "重新启动后将移除导入的副本，恢复系统字体。" :
-                    fonts.Rejected ? "本机字体未通过校验，已使用系统字体。可先恢复系统字体，再重新导入。" :
+                bool waiting=fontRetry.Pending;
+                Help(fonts.PendingRemoval ? "已恢复思源黑体，重新启动后移除导入的副本。" :
+                    fonts.Rejected ? "本机字体未通过校验，已使用思源黑体。可先恢复默认字体，再重新导入。" :
                     fonts.Selected&&!Design.UsesLocalMiSans ? "已导入小米 MiSans 4.009，完全退出后重新打开即可使用。" :
                     fonts.Selected ? "已启用小米官方原版字体，仅当前 Windows 用户可用，不随备份或便携版迁移。" :
+                    waiting ? (pref.Offline?"完全离线，已暂停 MiSans 自动下载。":"暂用思源黑体，MiSans 下载成功后自动切换。") :
                     pref.Offline ? "完全离线时，把小米原版 ZIP 和许可协议 PDF 放在同一目录即可导入。" :
                     "可直接从小米官网下载原版字体，仅供本机使用，不随备份或便携版迁移。");
                 var fontActions=new WrapPanel();
                 if(!fonts.PendingRemoval){
-                    if(fonts.Selected)fontActions.Children.Add(Btn("恢复系统字体",RestoreSystemFont));
+                    if(fonts.Selected)fontActions.Children.Add(Btn("恢复默认字体",RestoreSystemFont));
                     else{
-                        if(!pref.Offline)fontActions.Children.Add(Btn("下载 MiSans",()=>SetupFont(null)).Pad(0,0,6,4));
+                        if(waiting)fontActions.Children.Add(Btn("取消自动下载",()=>{
+                            if(!fontRetry.Stop())Toast("无法取消自动下载，请检查本机文件夹权限。");
+                            Render(true);
+                        }).Pad(0,0,6,4));
+                        if(!pref.Offline)fontActions.Children.Add(Btn(waiting?"立即重试":"下载 MiSans",()=>SetupFont(null)).Pad(0,0,6,4));
                         fontActions.Children.Add(Btn("导入本机 MiSans",ImportLocalFont).Pad(0,0,6,4));
                     }
                 }
@@ -219,17 +216,26 @@ internal sealed partial class Shell
                     },"","plain"));
                 Add(fontActions);
                 Help("MiSans 4.009  ·  Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.");
-#endif
                 break;
         }
         return pageContent;
     }
-#if !EMBED_MISANS
     void SetupFont(string? archive)
     {
-        if(MiSansSetup.Show(this,pref,archive)!=true)return;
+        if(fontRetry.Busy){Toast("正在下载 MiSans，完成后会自动切换。");return;}
+        bool before=fontRetry.Pending;
+        bool? result;
+        fontRetry.Pause();
+        try{result=MiSansSetup.Show(this,pref,fontRetry,archive);}
+        finally{fontRetry.Refresh();}
+        if(result!=true){
+            if(before!=fontRetry.Pending)Render(true);
+            if(fontRetry.Pending&&!before)Toast("暂用思源黑体，联网后会自动重试。");
+            return;
+        }
+        bool applied=Design.ReloadFont();
         Render(true);
-        Toast("字体已导入，完全退出并重新打开后生效。");
+        Toast(applied?"已切换到 MiSans。":"暂用思源黑体，重启后将重新检查字体。");
     }
     void ImportLocalFont()
     {
@@ -238,14 +244,15 @@ internal sealed partial class Shell
     }
     void RestoreSystemFont()
     {
-        if(!Confirm("重新启动后移除 YumeCream 导入的字体和协议副本并恢复系统字体？原始文件和系统已安装的字体会保留。"))return;
+        if(!Confirm("切换回思源黑体？重新启动后会移除 YumeCream 导入的字体和协议副本。原始文件和系统字体会保留。"))return;
         try{
+            if(!fontRetry.Stop())throw new IOException();
             LocalMiSans.Current.RestoreSystem();
+            Design.ReloadFont();
             Render(true);
-            Toast("完全退出并重新打开后生效。");
+            Toast("已恢复思源黑体。");
         }catch(Exception ex) when(LocalMiSans.Recoverable(ex)){Toast("无法切换字体，请检查本机目录权限。");}
     }
-#endif
     static void OpenFolder(string dir){Directory.CreateDirectory(dir);Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});}
     async void CheckRecords(SharpText result){
         if(backupTask?.IsCompleted==false){Toast("请等待当前检查或备份完成。");return;}
@@ -270,6 +277,7 @@ internal sealed partial class Shell
         var d=new OpenFileDialog{Title="仅打开可信的个人备份",Filter="番剧库备份|*.zip"};
         if(d.ShowDialog(this)!=true)return;
         if(!Confirm(db.Preview(d.FileName)+"\n恢复完成后本次程序将退出，请重新打开。"))return;
+        if(backupTask?.IsCompleted==false||scanning||player!=null||preparingChange){Toast("正在处理资料，请稍后重试。");return;}
         hub.Cancel();Save();db.Restore(d.FileName);restore=true;forceQuit=true;Close();
     }
 }

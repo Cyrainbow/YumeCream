@@ -32,8 +32,34 @@ internal static class MetadataUi
         var extra=new Season{Name="隐藏的花絮",NeedsMatch=true,Episodes=[new(){Kind="附加"}]};
         var state = new LibraryState{ Seasons=[season,extra] };
         var w=new Window();
+        ImportMetadataChecks.Run(w,root);
         using var hub=new MetadataHub(w,state,root,()=>{},()=>{},_=>{},_=>{});
         hub.OnStartupAsync().GetAwaiter().GetResult();
+        // Number zero is classified locally as pending, so this exercises the real
+        // batch coordinator and its first write without ever contacting Bangumi.
+        var pending=new List<Season>{new(){Name="One",Number=0},new(){Name="Two",Number=0}};
+        state.Seasons.AddRange(pending);
+        state.Prefs.AutoMetadata=true;
+        int backups=0;
+        hub.BackupBeforeChanges=(_,_)=>{backups++;throw new IOException("simulated full disk");};
+        hub.OnImportedAsync(pending).GetAwaiter().GetResult();
+        if(backups!=1 || pending.Any(s=>s.NeedsMatch))throw new Exception("writes after snapshot failure");
+        var gate=new TaskCompletionSource();
+        hub.BackupBeforeChanges=(_,_)=>{backups++;return gate.Task;};
+        var running=hub.OnImportedAsync(pending);
+        if(running.IsCompleted || pending.Any(s=>s.NeedsMatch))throw new Exception("snapshot must precede first mutation");
+        hub.Cancel();
+        gate.SetResult();
+        running.GetAwaiter().GetResult();
+        if(backups!=2 || pending.Any(s=>s.NeedsMatch))throw new Exception("cancelled batch modified metadata");
+        hub.BackupBeforeChanges=(_,_)=>{backups++;return Task.CompletedTask;};
+        hub.OnImportedAsync(pending).GetAwaiter().GetResult();
+        hub.OnImportedAsync(pending).GetAwaiter().GetResult();
+        if(backups!=3 || pending.Any(s=>!s.NeedsMatch))throw new Exception("expected a single snapshot before batch writes");
+        hub.BackupBeforeChanges=null;
+        state.Prefs.AutoMetadata=false;
+        state.Seasons.RemoveAll(pending.Contains);
+        Console.WriteLine("PASS batch snapshot ordering, cancellation, failure and no-op retry");
         static void Draw(FrameworkElement x)
         {
             x.Measure(new Size(760,900));

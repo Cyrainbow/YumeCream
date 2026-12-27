@@ -251,7 +251,7 @@ def notices(cache, tree, out, files):
             recipe=f"https://repo.msys2.org/mingw/sources/{pkg['base']}-{pkg['version']}.src.tar.zst"))
     if wanted:
         raise RuntimeError(f'No matching package for {wanted}')
-    msg = ['YumeCream local Windows core - engineering build, not cleared for distribution.',
+    msg = ['YumeCream Windows playback libraries - see the matching CoreSources.zip for sources and build recipes.',
            'Original mpv and FFmpeg source archives are identified by their pinned SHA-256.',
            'MSYS2 entries below identify binary packages and source recipes, not a full source offer.',
            'The glslang and spirv-tools licenses supplement the shaderc notices. The toolchain',

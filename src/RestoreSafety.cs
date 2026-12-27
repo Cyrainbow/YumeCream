@@ -7,6 +7,8 @@ public sealed partial class Store
     static partial void ResetRestoredNetwork(Settings settings)
     {
         settings.AutoMetadata = settings.AutoCalendar = settings.AutoDiscovery = false;
+        settings.ImportMetadata = false;
+        settings.ImportPauseUntil = default;
         settings.NotifyAiring = settings.NotifyFinale = settings.NotifyLocal = false;
         settings.ProxyMode = "系统";
         settings.ProxyEndpoint = "";

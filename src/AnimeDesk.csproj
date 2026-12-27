@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.2.12</Version>
+    <Version>0.2.18</Version>
     <Copyright>Copyright (c) 2026 YumeCream contributors</Copyright>
     <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\local-core</NativeCoreDir>
     <AssemblyName>YumeCream</AssemblyName>
@@ -15,24 +15,12 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <!-- An ordinary build from the source tree does not need private assets. -->
-    <PublicEdition Condition="'$(PublicEdition)' == '' and '$(Verification)' != 'true'">true</PublicEdition>
-    <SelfContained Condition="'$(PublicEdition)' != 'true'">true</SelfContained>
+    <SelfContained>false</SelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Art\YumeCream.ico</ApplicationIcon>
     <Product>YumeCream</Product>
     <AssemblyTitle>YumeCream</AssemblyTitle>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(PublicEdition)' == 'true'">
-    <UseExternalCore>true</UseExternalCore>
-    <UseMiSans>false</UseMiSans>
-    <SelfContained>false</SelfContained>
-    <DefineConstants>$(DefineConstants);PUBLIC_EDITION</DefineConstants>
-  </PropertyGroup>
-  <Target Name="CheckPublicEdition" BeforeTargets="PrepareForBuild" Condition="'$(PublicEdition)' == 'true'">
-    <Error Condition="'$(SelfContained)' != 'false' or '$(UseMiSans)' != 'false' or '$(UseExternalCore)' != 'true'"
-           Text="公开版仅允许外部运行时、用户获取的字体与独立播放组件。" />
-  </Target>
   <!-- Do not publish the developer's absolute profile path in the PE debug
        directory. Keep symbols and original line paths for test/debug builds. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(Verification)' != 'true'">
@@ -44,15 +32,18 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Condition="'$(Verification)' == 'true'" Include="../tests/ShellVerify.cs" />
+    <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GlyphAudit.cs')" Include="../tests/GlyphAudit.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
     <Resource Include="$(ApplicationIcon)" />
-    <Content Condition="'$(UseExternalCore)' != 'true'" Include="$(NativeCoreDir)\bin\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(NativeCoreDir)/bin/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="$(NativeCoreDir)/manifest.json" LogicalName="YumeCream.PlaybackManifest"
+                      Condition="Exists('$(NativeCoreDir)/manifest.json')" />
   </ItemGroup>
-  <Target Name="CheckPlaybackCore" BeforeTargets="PrepareForBuild"
-          Condition="'$(UseExternalCore)' != 'true' and '$(Verification)' != 'true'">
+  <Target Name="CheckPlaybackCore" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(Verification)' != 'true'">
+    <Error Condition="'$(SelfContained)' != 'false'" Text="YumeCream requires the .NET Desktop runtime." />
     <Error Condition="!Exists('$(NativeCoreDir)/manifest.json') or !Exists('$(NativeCoreDir)/bin/libmpv-2.dll')"
-           Text="缺少自编播放内核。请先执行 python -B build/native/core.py --output artifacts/local-core，或指定 NativeCoreDir。" />
+           Text="Run python -B build/native/core.py --output artifacts/local-core before publishing." />
   </Target>
-  <Import Project="Fonts\UiFonts.props" />
+  <Import Project="Fonts/UiFonts.props" />
 </Project>

@@ -9,7 +9,7 @@
 .NOTES
     Requires Windows x64, an interactive desktop, local FFmpeg with libx264, .NET 10 SDK
     (.tools/dotnet or PATH), artifacts/local-core and the restored .work/packages cache.
-    For an initial checkout, prepare the native libraries with build/get-mpv.ps1 and populate the cache
+    Prepare the native libraries with python -B build/native/core.py --output artifacts/local-core and populate the cache
     with dotnet restore src/AnimeDesk.csproj --locked-mode --packages .work/packages.
     The runner itself builds offline. Pass -Keep to retain verify.log, PNGs and test data.
 #>
@@ -38,6 +38,7 @@ $Dotnet=(Resolve-Path -LiteralPath $Dotnet).Path
 if (!$DialogsOnly -and !$PerformanceOnly) { $FFmpeg=(Resolve-Path -LiteralPath $FFmpeg).Path }
 if (!(Test-Path -LiteralPath $packages -PathType Container)) { throw 'Restore packages into .work/packages first. See Get-Help tests/RunShellChecks.ps1 -Full.' }
 . (Join-Path $root 'build/native/Payload.ps1')
+$CoreDir=(Resolve-Path -LiteralPath $CoreDir).Path
 $native=Get-YumeCreamCorePayload -CoreDir $CoreDir
 
 $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -91,20 +92,23 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $run $dir) | Out-Null
     }
     Get-ChildItem -LiteralPath (Join-Path $root 'src') |
-        Where-Object Name -NotIn @('bin','obj','Data','native') |
+        Where-Object Name -NotIn @('bin','obj','Data','native','Fonts') |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $run 'src') -Recurse }
+    & "$PSScriptRoot/CopyTestFonts.ps1" -Root $root -Work $run
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     $entry=if($DialogsOnly){'DialogVerify.cs'}elseif($PerformanceOnly){'PerfVerify.cs'}else{'ShellVerify.cs'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination (Join-Path $run 'tests/ShellVerify.cs')
     Write-Host 'Building the verification app from the local package cache...'
     Invoke-ShellTestProcess $Dotnet @('build','src/AnimeDesk.csproj','--disable-build-servers','-c','Release','-o',$out,
-        '-p:Verification=true','-p:UseExternalCore=true','-p:RestoreLockedMode=true','-p:NuGetAudit=false','--source',$packages)
-    Copy-YumeCreamCorePayload -Payload $native -Destination $out
+        '-p:Verification=true',"-p:NativeCoreDir=$CoreDir",'-p:RestoreLockedMode=true','-p:NuGetAudit=false','--source',$packages)
+    foreach($name in $native.Keys -like '*.dll'){
+        if((Get-FileHash -LiteralPath (Join-Path $out $name)).Hash -ne $native[$name].Hash){throw "Native copy mismatch: $name"}
+    }
     # Even an accidentally non-verification build will write to disposable storage.
     New-Item -ItemType File -Path (Join-Path $out 'portable.flag') -Force | Out-Null
     if ($PerformanceOnly) {
         foreach($marker in 'PASS SEEDED','PASS PERF') {
-            Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify') $TimeoutSeconds
+            Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify','--quiet-left') $TimeoutSeconds
             $lines=[IO.File]::ReadAllLines($log)
             if($lines[-1] -ne $marker){throw 'Incomplete performance test.'}
         }
@@ -112,7 +116,7 @@ try {
         return
     }
     if ($DialogsOnly) {
-        Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify') $TimeoutSeconds
+        Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify','--quiet-left') $TimeoutSeconds
         $lines=[IO.File]::ReadAllLines($log)
         Write-Host ($lines -join [Environment]::NewLine)
         if ($lines[-1] -ne 'PASS' -or @($lines -match '^(浅灰|深灰) ').Count -ne 38 -or
@@ -136,7 +140,7 @@ try {
 
     foreach ($marker in @('PASS FIRST','PASS RESTART','PASS CHECKPOINT','PASS RECOVERY')) {
         $before=if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllText($log).Length } else { 0 }
-        $options=@('--verify')
+        $options=@('--verify','--quiet-left')
         if ($marker -eq 'PASS CHECKPOINT') { $options+='--checkpoint' }
         if ($marker -eq 'PASS RECOVERY') { $options+='--recover' }
         Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') $options $TimeoutSeconds

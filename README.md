@@ -48,16 +48,18 @@ YumeCream 会记住上次播放的季度、剧集、视频版本和时间。即�
 
 ## 获取与构建
 
-0.2.12 提供 Windows x64 安装版和便携版。请先安装微软 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。安装时可选以下两项，也可以稍后设置。
+当前源码对应 Windows x64 的 0.2.18 候选版本。安装包和便携包使用同一个程序，内含项目从源码编译的 mpv 和 FFmpeg。安装微软 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 后，首次打开视频就可以离线播放。
 
-- **内置播放**　首次播放可直接从 GitHub 获取 [mpv 官网列出的 Windows 第三方构建](https://mpv.io/installation/)，或导入[已支持的本地组件](USAGE.md#播放和字体)。完成一次校验后即可离线使用。
-- **界面字体**　在安装向导或「设置 → 关于」确认[小米许可](https://hyperos.mi.com/font/zh/download/)后下载 MiSans。也可以继续使用系统字体。
+程序内置开源的[思源黑体](licenses/SourceHanSans-OFL.txt)，无需联网。也可在安装向导或「设置 → 关于」同意[小米许可](https://hyperos.mi.com/font/download)后下载 MiSans。网络暂时不可用时先使用思源黑体，下载成功后自动切换。
 
-从源码构建时，请在全新工作目录中按[开发指南](DEVELOPMENT.md)准备工具，然后运行以下命令。无需预先准备字体或播放库。
+0.2.18 尚未发布，公开下载见 [GitHub Releases](https://github.com/Cyrainbow/YumeCream/releases)。参与开发请按[开发指南](DEVELOPMENT.md)准备工具，在完整克隆中用 PowerShell 7 执行 `./build/StartDev.ps1 -InstallGuard`。开发副本使用独立片库，首次编译播放库需要时间。
+
+以下命令用于本地制作安装包和便携包。额外工具和源码归档要求见[打包说明](packaging/README.md)。
 
 ~~~powershell
+./build/get-mpv.ps1
 ./build/PrepareNsis.ps1
-./build/Release.ps1 -Public -OutputDir artifacts/Public
+./build/Release.ps1 -OutputDir artifacts/Release
 ~~~
 
 [打包说明](packaging/README.md) · [发布说明](docs/RELEASE.md)
@@ -70,6 +72,6 @@ YumeCream 会记住上次播放的季度、剧集、视频版本和时间。即�
 
 ## 参与项目
 
-自有代码采用 [GPL-3.0-only](LICENSE)。第三方组件、字体和在线资料各自适用原有许可。仓库不含 MiSans 字体文件、播放 DLL 和个人片库。
+自有代码采用 [GPL-3.0-only](LICENSE)。第三方组件、字体和在线资料各自适用原有许可。源码仓库不含字体二进制文件、播放 DLL 和个人片库。
 
 [贡献指南](CONTRIBUTING.md) · [更新记录](CHANGELOG.md) · [第三方声明](THIRD-PARTY.md) · [分发核验](LICENSE-AUDIT.md)

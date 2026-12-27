@@ -103,7 +103,8 @@ public sealed partial class Store : IDisposable
                     season.Aliases??=[];
                     season.Aliases.RemoveAll(string.IsNullOrWhiteSpace);
                     if(season.Name==null||season.Series==null||season.Tags==null||season.Collections==null||
-                       season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null)))
+                       season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null)||
+                           e.DetachedVersions?.Any(v=>v?.File is not {Id.Length:>0,Path:not null,Fingerprint.Length:>0,Played:not null})==true))
                         throw new InvalidDataException("季度资料不完整。");
                     state.Seasons.Add(season);break;
                 case "session":

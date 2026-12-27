@@ -31,7 +31,7 @@ internal sealed class GlyphAudit
             if(visual is SharpText label && !string.IsNullOrWhiteSpace(label.Text) &&
                label.RenderSize.Width>0 && label.RenderSize.Height>0 &&
                VisualTreeHelper.GetDrawing(label.Child)?.Bounds is {IsEmpty:false} raw && raw.Width>0){
-                int expected=label.FontSize>=26?4:2;
+                int expected=label.FontSize>=Design.PageTitle?4:2;
                 var painted=VisualTreeHelper.GetDrawing(label);
                 if(label.RenderedSamples!=expected || Math.Abs(label.RenderedScale-audit.Scale*Design.GetZoom(label))>.001 ||
                     label.Child.Opacity!=0 || painted==null||painted.Bounds.IsEmpty)
@@ -62,19 +62,17 @@ internal sealed class GlyphAudit
                 return;
             }
             if(face.StyleSimulations!=StyleSimulations.None)throw Error("Simulated face");
-#if EMBED_MISANS
-            string file=weight switch {330=>"Regular",450=>"Demibold",520=>"Semibold",_=>throw Error("Unexpected weight")};
-            if(!face.FontUri.AbsoluteUri.Equals($"pack://application:,,,/Fonts/MiSans-{file}.ttf",StringComparison.OrdinalIgnoreCase)
-                || !face.FamilyNames.Values.Contains("MiSans"))throw Error("Unexpected embedded font");
-#else
             if(Design.UsesLocalMiSans){
                 string file=weight switch {330=>"Regular",450=>"Demibold",520=>"Semibold",_=>throw Error("Unexpected local weight")};
                 if(!Design.IsUiFace(face)||!face.FamilyNames.Values.Contains("MiSans")||
                    !System.IO.Path.GetFileName(face.FontUri.LocalPath).Equals($"MiSans-{file}.ttf",StringComparison.OrdinalIgnoreCase))
                     throw Error("Unexpected local font");
-            }else if(!face.FontUri.IsFile || !face.FamilyNames.Values.Contains(Design.Font.Source,StringComparer.OrdinalIgnoreCase))
-                throw Error("Unexpected installed font");
-#endif
+            }else if(Design.UsesSourceHanSans){
+                string file=weight switch {400=>"Regular",500=>"Medium",700=>"Bold",_=>throw Error("Unexpected Source Han weight")};
+                if(!Design.IsUiFace(face) ||
+                   !face.FontUri.AbsoluteUri.Equals($"pack://application:,,,/Fonts/SourceHanSansCN-{file}.otf",StringComparison.OrdinalIgnoreCase))
+                    throw Error("Expected the approved embedded Source Han face");
+            }else throw Error("Unexpected installed font");
             if(face.Weight==Design.Regular)audit.Regular++;
             else if(face.Weight==Design.Emphasis)audit.Emphasis++;
             else if(face.Weight==Design.Heading)audit.Heading++;

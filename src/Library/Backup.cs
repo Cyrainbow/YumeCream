@@ -19,7 +19,8 @@ public sealed partial class Store
     static readonly StringComparer FileComparer=StringComparer.OrdinalIgnoreCase;
     static readonly string[] AssetDirs=["images","shots","cache"];
     static readonly JsonSerializerOptions StrictJson=new(){AllowDuplicateProperties=false};
-    sealed record Manifest(int Version,DateTime CreatedUtc,Dictionary<string,string> Files,bool BeforeExtras=false);
+    sealed record Manifest(int Version,DateTime CreatedUtc,Dictionary<string,string> Files,bool BeforeExtras=false,
+        string? ManagedSnapshot=null);
     sealed record RestoreJournal(string Id,string[] Previous,string[] Incoming,string[] NewDirectories);
     sealed class WorkDirectory : IDisposable
     {
@@ -69,12 +70,13 @@ public sealed partial class Store
             }
         }
     }
-    static string Copy(Stream input,Stream output,long max)
+    static string Copy(Stream input,Stream output,long max,CancellationToken cancellation=default)
     {
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer=new byte[65536];long total=0;
         int read;
         while((read=input.Read(buffer,0,buffer.Length))>0){
+            cancellation.ThrowIfCancellationRequested();
             if((total+=read)>max)throw new InvalidDataException("备份文件超过预期大小。");
             hash.AppendData(buffer,0,read);output.Write(buffer,0,read);
         }
@@ -93,7 +95,7 @@ public sealed partial class Store
         }
     }
 
-    void BackupCore(string path,bool beforeExtras=false)
+    void BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,CancellationToken cancellation=default)
     {
         string dest=Path.GetFullPath(path);
         if(!Path.GetExtension(dest).Equals(".zip",StringComparison.OrdinalIgnoreCase))
@@ -102,9 +104,8 @@ public sealed partial class Store
         string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
         using var stage=new WorkDirectory(root);
         string snapshot=Path.Combine(stage.Name,DbName);
-        lock(sync){
-            using var target=Open(snapshot,SqliteOpenMode.ReadWriteCreate);
-            db.BackupDatabase(target);
+        using(var target=Open(snapshot,SqliteOpenMode.ReadWriteCreate)){
+            lock(sync)db.BackupDatabase(target);
             Execute(target,"PRAGMA journal_mode=DELETE;");
             CheckIntegrity(target);
         }
@@ -114,21 +115,67 @@ public sealed partial class Store
                     var files=new Dictionary<string,string>(FileComparer);
                     long remaining=ArchiveByteLimit;
                     foreach(var item in Assets(root).Prepend((name:DbName,full:snapshot))){
+                        cancellation.ThrowIfCancellationRequested();
                         using var source=File.OpenRead(item.full);
                         if(files.Count>=ArchiveEntryLimit-1||source.Length>EntryByteLimit(item.name)||(remaining-=source.Length)<0)
                             throw new InvalidDataException("资料超过当前备份格式的大小或数量限制。");
                         using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
-                        files.Add(item.name,Copy(source,copy,source.Length));
+                        files.Add(item.name,Copy(source,copy,source.Length,cancellation));
                     }
-                    var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras));
+                    var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,managedSnapshot));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
                     using var manifest=zip.CreateEntry(ManifestName).Open();
                     manifest.Write(bytes);
                 }
                 output.Flush(flushToDisk:true);
             }
-            File.Move(tmp,dest,true);
+            cancellation.ThrowIfCancellationRequested();
+            File.Move(tmp,dest,managedSnapshot==null);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+
+    string ProfileKey()=>Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(root.ToUpperInvariant())))[..16];
+
+    // Each profile owns two independent rollback queues. A background refresh
+    // must never evict the recovery point for a user's last destructive edit.
+    public Task BackupBeforeChangeAsync(string folder,bool automatic,CancellationToken cancellation=default)
+        => Task.Run(()=>{
+            lock(archiveSync){
+                cancellation.ThrowIfCancellationRequested();
+                lock(sync)RecoverRestore();
+                var prefix="修改前-"+(automatic?"自动":"操作")+"-"+ProfileKey()+"-";
+                var name=prefix+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",System.Globalization.CultureInfo.InvariantCulture)
+                    +"-"+Guid.NewGuid().ToString("N")+".zip";
+                var dest=Path.Combine(folder,name);
+                BackupCore(dest,managedSnapshot:name,cancellation:cancellation);
+                // Rotation is best effort and only ever follows a successful atomic commit.
+                try{RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30);}
+                catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+            }
+        },cancellation);
+
+    static void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes)
+    {
+        var dir=new DirectoryInfo(folder);
+        var current=new FileInfo(Path.Combine(folder,newest));
+        bytes-=current.Length;
+        int kept=1;
+        foreach(var file in dir.EnumerateFiles(prefix+"*.zip").OrderByDescending(f=>f.Name,StringComparer.Ordinal)){
+            if(FileComparer.Equals(file.Name,newest)||!file.Name.StartsWith(prefix,StringComparison.Ordinal))continue;
+            try{
+                if(!ManagedByApp(file))continue;
+                if(kept<limit && file.Length<=bytes){kept++;bytes-=file.Length;}
+                else file.Delete();
+            }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
+        }
+    }
+    static bool ManagedByApp(FileInfo file)
+    {
+        if((file.Attributes&FileAttributes.ReparsePoint)!=0)return false;
+        using var zip=ZipFile.OpenRead(file.FullName);
+        if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: <= ManifestByteLimit} entry)return false;
+        var m=ReadManifest(entry);
+        return m?.Version==Version && m.ManagedSnapshot==file.Name && m.Files?.ContainsKey(DbName)==true;
     }
     static void CheckIntegrity(SqliteConnection source)
     {
@@ -141,10 +188,18 @@ public sealed partial class Store
     {
         if(string.IsNullOrWhiteSpace(folder))folder=Path.Combine(root,"backups");
         var today=DateTime.Today;
-        var file=Path.Combine(folder,FormattableString.Invariant($"YumeCream-auto-{today:yyyy-MM-dd}.zip"));
-        if(!File.Exists(file))Backup(file);
-        var snapshots=Directory.EnumerateFiles(folder,"YumeCream-auto-????-??-??.zip")
-            .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)["YumeCream-auto-".Length..],
+        var prefix="YumeCream-auto-"+ProfileKey()+"-";
+        var name=prefix+FormattableString.Invariant($"{today:yyyy-MM-dd}.zip");
+        var file=Path.Combine(folder,name);
+        lock(archiveSync){
+            if(!File.Exists(file)){
+                lock(sync)RecoverRestore();
+                BackupCore(file,managedSnapshot:name);
+            }else if(!ManagedByApp(new FileInfo(file)))
+                throw new IOException("今日的备份文件名已被占用，请检查备份目录。");
+        }
+        var snapshots=Directory.EnumerateFiles(folder,prefix+"????-??-??.zip")
+            .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)[prefix.Length..],
                 "yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var d)?d:DateTime.MinValue))
             .Where(x=>x.Date!=DateTime.MinValue && x.Date<=today).OrderByDescending(x=>x.Date).ToList();
         var keep=snapshots.Take(7).Select(x=>x.Path)
@@ -153,12 +208,7 @@ public sealed partial class Store
         foreach(var old in snapshots.Where(x=>!keep.Contains(x.Path))){
             // Never delete an unrelated ZIP just because its filename matches.
             try{
-                using(var zip=ZipFile.OpenRead(old.Path)){
-                    if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: <= ManifestByteLimit} entry)continue;
-                    var manifest=ReadManifest(entry);
-                    if(manifest?.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true)continue;
-                }
-                File.Delete(old.Path);
+                if(ManagedByApp(new FileInfo(old.Path)))File.Delete(old.Path);
             }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
         }
     }

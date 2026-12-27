@@ -185,7 +185,7 @@ internal sealed class BangumiCatalog(BangumiClient client, string root)
         async Task Optional(Func<Task> operation)
         {
             try { await operation().ConfigureAwait(false); }
-            catch (Exception e) when (!ct.IsCancellationRequested && e is not OperationCanceledException
+            catch (Exception e) when (!ct.IsCancellationRequested && !client.NetworkFailed && e is not OperationCanceledException
                 && e is not HttpRequestException {StatusCode: HttpStatusCode.TooManyRequests})
             { s.Incomplete=true; }
         }

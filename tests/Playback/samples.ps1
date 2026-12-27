@@ -1,10 +1,11 @@
 # Generates a private, silent-test fixture set. Requires a full ffmpeg build with libx264, libx265 and libaom.
 # -Long returns a 90-minute video path for PlaybackChecks --long <video> <evidence-directory>.
+# -HdrLong returns a 90-minute HDR10/FLAC video for PlaybackChecks --av <video> <evidence-directory> <seconds>.
 # -Capture returns a numbered 1080p fixture folder for PlaybackChecks --capture <folder> <evidence-directory>.
 [CmdletBinding()]
-param([switch] $Long, [string] $OutputDir = $env:TEMP, [switch] $Capture)
+param([switch] $Long, [string] $OutputDir = $env:TEMP, [switch] $Capture, [switch] $HdrLong)
 $ErrorActionPreference = 'Stop'
-if ($Capture -and $Long) { throw 'Choose -Capture or -Long.' }
+if (($Capture -and $Long) -or ($HdrLong -and ($Capture -or $Long))) { throw 'Choose only one of -Capture, -Long and -HdrLong.' }
 $encoder=(Get-Command -CommandType Application ffmpeg.exe | Select-Object -First 1).Source
 $dest=Join-Path ([IO.Path]::GetFullPath($OutputDir)) ('AnimeDesk-fixtures-'+[Guid]::NewGuid().ToString('N'))
 $null=[IO.Directory]::CreateDirectory($dest)
@@ -43,6 +44,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:01.00,0:00:04.75,Default,,0,0,0,,{\pos(960,774)}YumeCream  外挂字幕  ASS
 '@ | Set-Content -LiteralPath (Join-Path $dest '字幕 样例.ass') -Encoding utf8
     Write-Output $dest
+    return
+}
+if($HdrLong) {
+    # Repeat a short, closed sequence to provide long seek targets without
+    # encoding a full movie. Set color tags on the bitstream as well as the
+    # container so hardware decoders see PQ, including after a seek.
+    $clip=Join-Path $dest 'hdr10.mkv'
+    $media=Join-Path $dest 'hdr90.mkv'
+    & $encoder -nostdin -v error -f lavfi -i 'testsrc2=size=640x360:rate=24:duration=10' `
+        -f lavfi -i 'anullsrc=r=48000:cl=stereo:d=10' `
+        -vf format=yuv420p10le -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc `
+        -c:v libx265 -preset ultrafast -crf 28 `
+        -x265-params 'pools=3:log-level=error:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr-opt=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:keyint=24' `
+        -c:a flac $clip
+    if($LASTEXITCODE){ throw 'Failed to generate HDR10/FLAC clip' }
+    & $encoder -nostdin -v error -stream_loop 539 -i $clip -c copy -t 5400 $media
+    if($LASTEXITCODE){ throw 'Failed to generate 90-minute HDR10/FLAC fixture' }
+    Write-Output $media
     return
 }
 if($Long) {

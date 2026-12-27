@@ -151,9 +151,11 @@ public sealed partial class PlayerWindow
     }
     void Text(string text,double size=14)
     {
-        _ui.Options.Children.Add(new SharpText{Text=text,FontSize=size,FontWeight=Design.Weight(size,size>16),
+        var label=new SharpText{Text=text,FontSize=size,
             LineHeight=Design.Leading(size,size<=16),TextWrapping=TextWrapping.Wrap,Foreground=Brushes.White,
-            Opacity=size>16?1:.8,Margin=new Thickness(13,8,10,8)});
+            Opacity=size>16?1:.8,Margin=new Thickness(13,8,10,8)};
+        Design.ApplyWeight(label,size,size>16);
+        _ui.Options.Children.Add(label);
     }
     Button Row(string text,Action click,bool active=false,bool close=true,string? hint=null,bool back=false,bool next=false)
     {
@@ -172,7 +174,9 @@ public sealed partial class PlayerWindow
             var check=new TextBlock{Text="\uE73E",FontFamily=Design.Icons,FontWeight=FontWeights.Normal,Margin=new Thickness(6,0,0,0),VerticalAlignment=VerticalAlignment.Center};
             DockPanel.SetDock(check,Dock.Right);row.Children.Add(check);
         }
-        row.Children.Add(new SharpText{Text=text,FontWeight=Design.Weight(14,active),TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
+        var label=new SharpText{Text=text,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center};
+        Design.ApplyWeight(label,14,active);
+        row.Children.Add(label);
         var button=new Button{Content=row,HorizontalContentAlignment=HorizontalAlignment.Stretch,MinHeight=36,
             Margin=new(0,1,0,1),Background=active?Selection:Brushes.Transparent};
         AutomationProperties.SetName(button,text);
@@ -272,7 +276,7 @@ public sealed partial class PlayerWindow
         if(on && Core.Get("sid")=="no") Core.Set("sid",(MpvTrack.Pick(tracks,_track.Subtitle,false)??tracks[0]).Id);
         Core.Set("sub-visibility",on);
         _track.SubtitleHidden=!on;
-        if(on) _track.Subtitle=tracks.FirstOrDefault(t=>t.Id.ToString()==Core.Get("sid"))?.Identity??_track.Subtitle;
+        // Toggling visibility does not pin an automatically chosen language for the season.
         if(on) FitSubtitles();
         Notify(on?"已显示字幕":"已关闭字幕");
         if(_menu is "字幕" or "截取画面")Menu(_menu,true);
@@ -301,7 +305,8 @@ public sealed partial class PlayerWindow
             var title=t.External?Path.GetFileName(t.File):t.Title;
             var label=t.Label;
             if(string.IsNullOrWhiteSpace(label)) label=string.IsNullOrWhiteSpace(title)?(audio?"音轨 ":"字幕 ")+t.Id:title;
-            else if(!string.IsNullOrWhiteSpace(title) && title!=label) label+="　"+title;
+            else if(!string.IsNullOrWhiteSpace(title) && title!=label &&
+                (!t.External || tracks.Count(x=>x.Label==t.Label)>1)) label+="　"+title;
             else if(tracks.Count(x=>x.Label==t.Label)>1) label+="　"+t.Id;
             var hint=audio?t.Codec.ToUpperInvariant():t.Origin+(t.Forced?" · 强制":"");
             var option=Row(label,()=>{

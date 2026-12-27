@@ -2,34 +2,24 @@
 
 在「设置 → 关于」可查看当前界面的主字体。所有构建均保留普通标签 2 倍、大标题 4 倍超采样。图标使用 Windows 符号字体，用户字幕由播放器单独处理。
 
-Public 和内部 Lean 默认使用本机字体。只有 Personal 自用包内嵌 MiSans。
+## 默认思源黑体
 
-## 在本机使用 MiSans
+使用 Adobe 官方发布的 [Source Han Sans CN 2.005R](https://github.com/adobe-fonts/source-han-sans/tree/2.005R/SubsetOTF/CN)。原版 Regular、Medium、Bold 的字重分别为 400、500、700。应用内嵌原始文件并随附 [OFL 1.1](../../licenses/SourceHanSans-OFL.txt)。源码仓库只保留许可、来源和校验值。
 
-无需系统安装。可在安装时或「设置 → 关于」阅读并接受小米许可，从小米官方下载。也可在本机使用原版压缩包和同目录的许可 PDF 离线导入。应用仅在本机保存 SHA-256 和长度匹配的三个字重。选择「恢复系统字体」并完全重启可以移除导入副本。如果 Windows 已另行安装 MiSans，系统字体选择仍可能命中该字体。导入副本仅用于 UI，不能随软件、备份或衍生作品复制给别人。详情见[使用手册](../../USAGE.md)。
+在项目根运行 `./build/PrepareFonts.ps1`。该脚本仅在缺少文件时从 Adobe 官方仓库取回并核验三个 OTF，已有文件不符时会停止。离线构建可从官方发布包取得上述文件放在本目录，再执行 `./build/PrepareFonts.ps1 -Offline`。MSBuild 通过 `UiFonts.props` 显式列出三个资源。构建后另行核验程序集内的资源名和原始字节。
 
-## 开发者选项，使用本机字体
+## 可选 MiSans
 
-打包使用 `./build/Release.ps1 -Public -OutputDir artifacts/Public`。该选项也将 .NET 桌面运行时留给用户自行安装。
+用户同意后从[小米官方](https://hyperos.mi.com/font/download)下载，或本地导入。程序在用户私有目录中核对协议、文件长度和哈希，不安装到系统。临时故障按 30 分钟、2 小时和 12 小时退避。完全离线、取消或校验失败时停止联网。授权只对当前 Windows 用户、字体版本和许可哈希生效，记录不进片库备份。
 
-在项目根目录执行 `dotnet build src/AnimeDesk.csproj -c Release -p:UseMiSans=false`。无需运行字体下载脚本。即使本目录已有 TTF，构建也不会嵌入这些文件。再次构建或执行 `dotnet publish` 时请保留同一参数。
-
-程序按名称查找本机安装的小米 MiSans，核对下表三个字重和常用中文字形。若缺少所需字重或字形，则依次尝试 Microsoft YaHei UI、Microsoft YaHei、Microsoft JhengHei UI 和 Yu Gothic UI，使用常规与粗体。最后使用 Segoe UI，由 Windows 为缺少的字形选择回退字体。程序不会自行下载字体或更改系统字体。可用 `pwsh -File tests/RunDpiChecks.ps1 -SystemFonts` 在无 TTF 的临时源码目录中检查离屏绘制。
-
-## Personal 自用构建使用内嵌 MiSans
-
-原始字体从[小米官方下载页](https://hyperos.mi.com/font/zh/download/)所提供的 [MiSans.zip](https://hyperos.mi.com/font-download/MiSans.zip) 获取。请先阅读[知识产权许可协议](https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf)和[嵌入使用说明](https://hyperos.mi.com/font/zh/faq)。仅以应用内资源使用原版 TTF，未改造字形、裁剪或转码。字体不单独分发，不纳入项目开源许可。
-
-1. 在项目根目录执行 `pwsh -File build/get-misans.ps1`。脚本只向项目私有目录写入文件，不安装系统字体。
-2. 离线时可用 `pwsh -File build/get-misans.ps1 -Archive <小米官方下载的压缩包路径>`。脚本核对每个原始文件的 SHA-256，遇到版本变化将停止。
-3. 准备好自编内核后执行 `dotnet build src/AnimeDesk.csproj -c Release -p:PublicEdition=false`。`UiFonts.props` 仅列入下表三个文件，嵌入路径为 `./Fonts/#MiSans`。项目 Git 忽略原始 TTF，打包源码也不会收录它们。
+静态文字按字形、像素比例和采样倍率缓存。切换字体会更新 WPF 字体与字重资源并清空字形缓存，保留已打开窗口和正在编辑的文字。
 
 ## 验证本机导入和恢复
 
 在项目根目录准备好依赖后，执行下列命令。测试仅写入隔离目录。
 
 ~~~powershell
-./tests/RunDpiChecks.ps1 -SystemFonts
+./tests/RunDpiChecks.ps1
 ./tests/RunDpiChecks.ps1 -LocalMiSansArchive <官方压缩包路径>
 ~~~
 

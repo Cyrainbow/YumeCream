@@ -5,10 +5,13 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Never let font discovery or pending cleanup touch the real profile. -->
+    <DefineConstants>$(DefineConstants);VERIFY</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Models.cs"/>
     <Compile Include="../../src/Library/Watch.cs"/>
+    <Compile Include="../../src/Library/SeasonSource.cs"/>
     <Compile Include="../../src/Library/MediaNames.cs"/>
     <Compile Include="../../src/Ui.cs"/>
     <Compile Include="../../src/SharpText.cs"/>

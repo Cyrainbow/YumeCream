@@ -22,6 +22,7 @@ internal sealed partial class Shell : Window
     readonly LibraryState state;
     Settings pref => state.Prefs;
     readonly MetadataHub hub;
+    readonly FontRetry fontRetry;
     readonly Grid stage=new(), surface=new(), foreground=new();
     readonly Grid railLayer=new(),captionLayer=new();
     Button? collapseButton;
@@ -74,10 +75,27 @@ internal sealed partial class Shell : Window
         StateChanged+=(_,_)=>{if(maximizeIcon!=null)maximizeIcon.Text=WindowState==WindowState.Maximized?"\uE923":"\uE922";};
         Content=stage;
         hub=new(this,state,App.Root,Save,()=>{if(initialized&&!ending)Render(true);},OpenDetail,Toast);
+        fontRetry=new(LocalMiSans.Current,pref,()=>{
+            if(ending||restore)return;
+            if(LocalMiSans.Current.Selected)Design.ReloadFont();
+            if(page=="设置"&&settingsTab=="关于")Render(true);
+        });
+        hub.ConnectionChanged=fontRetry.ConnectionChanged;
         hub.OpenNetworkSettings=()=>{settingsTab="网络与资料";Navigate("设置");};
         hub.DesktopNotify=Notify;
-        hub.BackupBeforeChanges=BeforeChanges;
+        hub.BackupBeforeChanges=PrepareBatchBackupAsync;
         hub.SaveSeason=FlushEdits;
+        hub.SavePreferences=()=>FlushEdits();
+        hub.RefreshLibrary=()=>{
+            if(initialized && !ending && (detail==null ? page is "首页" or Library or "收藏" : tab!="我的评价"))Render(true);
+        };
+        hub.CoverChanged=s=>incomingCovers.Add(s.Id);
+        hub.ImportRetry=(text,again)=>{
+            if(ending||preparingChange||!IsVisible)return;
+            Toast(text,5800);
+            message.Child=Pair(Txt(text,14,"#FFFFFF",false,true),
+                Btn("重试",()=>{toastTimer.Stop();message.Visibility=Visibility.Collapsed;again();},"","ghost").Pad(8,0,0,0));
+        };
         toastTimer.Tick+=(_,_)=>{message.Visibility=Visibility.Collapsed;toastTimer.Stop();};
         delayedSave.Tick+=(_,_)=>SaveDelayedEdits();
         resizer.Tick+=(_,_)=>{
@@ -120,7 +138,8 @@ internal sealed partial class Shell : Window
                 Activate();Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+ex.GetBaseException().Message);
                 return;
             }
-            cancelWarmup?.Cancel();cancelScan?.Cancel();DisposeWatchers();hub.Cancel();
+            fontRetry.Dispose();
+            pendingChange?.Cancel();cancelWarmup?.Cancel();cancelScan?.Cancel();DisposeWatchers();hub.Cancel();
             watchDelay.Stop();daily.Stop();resizer.Stop();delayedSave.Stop();toastTimer.Stop();
         };
         Closed+=(_,_)=>{RemoveTray();hub.Dispose();db.Dispose();};
@@ -146,6 +165,7 @@ internal sealed partial class Shell : Window
         if(pref.ToTray)EnsureTray();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if(ending)return;
+        fontRetry.Refresh();
         WarmSearch(state.Seasons);
         _=RunAutoBackup();
         _=RefreshPaths();
@@ -243,16 +263,80 @@ internal sealed partial class Shell : Window
         if(season!=null)pendingEdits.Add(season);
         delayedSave.Stop();delayedSave.Start();
     }
-    void BeforeChanges(){
-        Save();var dir=pref.BackupFolder.Length>0?pref.BackupFolder:Local("backups");
-        Directory.CreateDirectory(dir);
-        db.Backup(Path.Combine(dir,"修改前-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".zip"));
+    CancellationTokenSource? pendingChange;
+    bool preparingChange=>pendingChange!=null;
+    async Task SnapshotAsync(bool automatic,CancellationToken token)
+    {
+        var previous=backupTask;
+        if(previous?.IsCompleted==false){
+            try{await previous;}
+            catch(Exception){/* The previous caller reports its own failure. */}
+        }
+        token.ThrowIfCancellationRequested();
+        if(ending || restore)throw new OperationCanceledException();
+        // Persist pending edits on the dispatcher. The worker only sees the
+        // database snapshot, never the mutable objects backing the UI.
+        if(automatic)FlushEdits();else Save();
+        var folder=pref.BackupFolder.Length>0?pref.BackupFolder:Local("backups");
+        await db.BackupBeforeChangeAsync(folder,automatic,token);
+    }
+    Task PrepareBatchBackupAsync(bool automatic,CancellationToken token)
+    {
+        if(preparingChange)throw new IOException("正在保护当前资料。");
+        return backupTask=SnapshotAsync(automatic,token);
+    }
+    async void WithSnapshot(Action change,Panel? form=null)
+    {
+        if(ending||restore||preparingChange)return;
+        if(scanning){Toast("请等本轮扫描结束。");return;}
+        using var stop=new CancellationTokenSource();
+        pendingChange=stop;
+        playbackIntent++;
+        hub.Cancel();
+        var dialog=form==null?null:Window.GetWindow(form);
+        void CancelOnClose(object? sender,EventArgs e)=>stop.Cancel();
+        if(dialog!=null)dialog.Closed+=CancelOnClose;
+        var fields=form?.Children.OfType<UIElement>().Where(x=>x.IsEnabled).ToArray()??[];
+        foreach(var field in fields)field.IsEnabled=false;
+        pageHost.IsEnabled=railLayer.IsEnabled=false;
+        if(captionTools!=null)captionTools.IsEnabled=false;
+        StackPanel? progress=null;
+        bool failed=false;
+        try{
+            var work=backupTask=SnapshotAsync(false,stop.Token);
+            if(await Task.WhenAny(work,Task.Delay(300))!=work && !ending && !stop.IsCancellationRequested){
+                progress=Row(Txt("正在保存修改前的备份…",14,form==null?"#FFFFFF":"Text"),
+                    Btn("取消",stop.Cancel,"",form==null?"ghost":"plain").Pad(8,0,0,0));
+                if(form!=null){form.Children.Add(progress);progress.BringIntoView();}
+                else{toastTimer.Stop();message.Child=progress;message.Visibility=Visibility.Visible;}
+            }
+            // Keep backupTask pointing to the actual worker so a restore can
+            // never overtake an in-flight archive or the preceding backup.
+            await work.WaitAsync(stop.Token);
+        }catch(OperationCanceledException)when(stop.IsCancellationRequested||ending||restore){
+            return;
+        }catch(Exception){
+            failed=true;
+        }finally{
+            pendingChange=null;
+            if(dialog!=null)dialog.Closed-=CancelOnClose;
+            if(progress!=null){
+                form?.Children.Remove(progress);
+                if(message.Child==progress){message.Child=null;message.Visibility=Visibility.Collapsed;}
+            }
+            foreach(var field in fields)field.IsEnabled=true;
+            pageHost.IsEnabled=railLayer.IsEnabled=true;
+            if(captionTools!=null)captionTools.IsEnabled=true;
+        }
+        if(ending||restore||stop.IsCancellationRequested||dialog is {IsVisible:false})return;
+        if(failed){Warn("未能创建备份，本次修改没有执行。请检查备份目录和剩余空间。");return;}
+        change();
     }
     void Toast(string note)=>Toast(note,3600);
     void Toast(string note,int duration)
     {
         if(!Dispatcher.CheckAccess()){Dispatcher.InvokeAsync(()=>Toast(note));return;}
-        if(ending)return;toastTimer.Stop();
+        if(ending||preparingChange)return;toastTimer.Stop();
         message.Child=Txt(note,14,"#FFFFFF",false,true);message.Visibility=Visibility.Visible;
         toastTimer.Interval=TimeSpan.FromMilliseconds(duration);
         toastTimer.Start();
@@ -303,6 +387,7 @@ internal sealed partial class Shell : Window
 
     void OnKey(object sender,KeyEventArgs e)
     {
+        if(preparingChange){if(e.Key==Key.Escape)pendingChange?.Cancel();e.Handled=true;return;}
         if(ActiveFlyout is {} flyout){
             e.Handled=true;
             if(e.Key==Key.Escape)flyout.Close();
@@ -476,7 +561,7 @@ internal sealed partial class Shell : Window
                 if(selectedRail==null||!IsVisible)selection.Opacity=on?1:0;
                 else Fade(selection,on?1:0,on?125:105);
                 button.Resources["Hover"]=on?B("Press"):B("Hover");
-                label.FontWeight=Design.Weight(15,on);
+                Design.ApplyWeight(label,15,on);
             }
             if(selectedRail!=null)ChooseRail(selectedRail,false);
             ChooseRail(selected,true);selectedRail=selected;
@@ -524,7 +609,7 @@ internal sealed partial class Shell : Window
         if(detail!=null)row.Children.Add(Btn("",Back,"\uE72B",look,"返回"));
         else if(page!="番剧库"&&page!="收藏")row.Children.Add(Btn("",QuickFind,"\uE721",look,"搜索   Ctrl+K"));
         if(pref.Private)row.Children.Add(Btn("隐私模式",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}pref.Private=false;Save();Render(true);},"","","退出隐私模式").Pad(8,0,0,0));
-        captionTools=row;row.VerticalAlignment=VerticalAlignment.Top;row.HorizontalAlignment=HorizontalAlignment.Left;
+        captionTools=row;row.IsEnabled=!preparingChange;row.VerticalAlignment=VerticalAlignment.Top;row.HorizontalAlignment=HorizontalAlignment.Left;
         WindowChrome.SetIsHitTestVisibleInChrome(row,true);captionLayer.Children.Add(row);
         var buttons=Row();
         foreach(var (code,title,fn) in new (string,string,Action)[]{("\uE921","最小化",()=>WindowState=WindowState.Minimized),("\uE922","最大化或还原",()=>WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized),("\uE8BB","关闭",Close)}){

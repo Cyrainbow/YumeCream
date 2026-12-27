@@ -22,7 +22,8 @@ internal static class BgmMerge
 
     public static string Query(Season s)
     {
-        string title = string.IsNullOrWhiteSpace(s.Series) ? s.Name : s.Series;
+        string title = s.SeasonDecision is {Grouped:true,Series.Length:>0} grouped ? grouped.Series :
+            string.IsNullOrWhiteSpace(s.Series) ? s.Name : s.Series;
         if(title.Length>128 || title.IndexOfAny(['/',':'])>=0 || LocalReference(title) ||
            Regex.IsMatch(title,@"(?i)(?:\[.*\]|[0-9]{3,4}p\b|(?:^|\W)S\d{1,2}E\d+)")) return "";
         return title.Trim();
@@ -76,7 +77,8 @@ internal static class BgmMerge
     {
         string key=Fold(BatchQuery(season));
         if(key=="") return 0;
-        var names = season.Number<=1?new[]{key,key+"第一季",key+"第1季"}:
+        var names = season.SeasonDecision is {Grouped:true} ? new[]{key} :
+            season.Number<=1?new[]{key,key+"第一季",key+"第1季"}:
             [key+"第"+SeasonNo(season.Number)+"季",key+"第"+season.Number+"季",key+"SEASON"+season.Number,key+"S"+season.Number];
         bool Conflicts(string name)
         {
@@ -150,7 +152,7 @@ internal static class BgmMerge
         s.NeedsMatch=false;
         s.BangumiId=data.Id;
         bool Can(string field, bool empty)=>!s.Locked.Contains(field)&&(empty||refresh||switching);
-        if (Can(nameof(s.Name),s.Name==""||s.Name==s.Series)&&data.Name.Length>0) s.Name=data.Name;
+        if (Can(nameof(s.Name),s.Name==""||s.Name==s.Series||s.Name==s.SeasonDecision?.Series)&&data.Name.Length>0) s.Name=data.Name;
         if (s.Series.Length==0) s.Series=data.Name;
         if (Can(nameof(s.Summary),s.Summary=="")&&(data.Summary!=""||switching)) s.Summary=data.Summary;
         if (Can(nameof(s.Score),s.Score==0)&&(data.Score>0||switching)) s.Score=data.Score;

@@ -7,24 +7,22 @@
 .EXAMPLE
     pwsh -File tests/RunDpiChecks.ps1 -LocalMiSansArchive C:\Downloads\MiSans.zip
 .NOTES
-    Requires Windows x64, the three MiSans files in src/Fonts (or -SystemFonts), .NET 10 SDK and the
-    restored .work/packages cache. Runs offline and never opens a visible window.
-    -SystemFonts includes invalid archive checks and needs no Xiaomi files.
+    Requires Windows x64, .NET 10 SDK and the restored .work/packages cache.
+    Runs offline without a visible window. Embedded Source Han Sans and invalid archives are checked by default.
     -LocalMiSansArchive also tests opt-in import, rendering and reset inside a disposable build.
-    These checks use the matching Xiaomi PDF next to the archive or in licenses.
+    These checks use the matching Xiaomi PDF next to the archive.
     -Keep retains PNG files and logs under a private test directory.
 #>
 [CmdletBinding()]
-param([string]$Root=(Split-Path -Parent $PSScriptRoot),[string]$Dotnet,[ValidateRange(80,150)][int]$UiZoom=100,[switch]$Keep,[string]$OutputRoot=[IO.Path]::GetTempPath(),[switch]$SystemFonts,[string]$LocalMiSansArchive)
+param([string]$Root=(Split-Path -Parent $PSScriptRoot),[string]$Dotnet,[ValidateRange(80,150)][int]$UiZoom=100,[switch]$Keep,[string]$OutputRoot=[IO.Path]::GetTempPath(),[string]$LocalMiSansArchive)
 $ErrorActionPreference='Stop'
 if (!$IsWindows) { throw 'Windows WPF is required.' }
 $Root=(Resolve-Path -LiteralPath $Root).Path
 if($LocalMiSansArchive){
-    $SystemFonts=$true
     $LocalMiSansArchive=(Resolve-Path -LiteralPath $LocalMiSansArchive).Path
     $side=Split-Path -Parent $LocalMiSansArchive
-    $license=@((Join-Path $side 'MiSans字体知识产权许可协议.pdf'),(Join-Path $side 'MiSans-Agreement.pdf'),
-        (Join-Path $Root 'licenses/MiSans-Agreement.pdf')) | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+    $license=@((Join-Path $side 'MiSans字体知识产权许可协议.pdf'),(Join-Path $side 'MiSans-Agreement.pdf')) |
+        Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
     if(!$license){throw 'Please provide the original Xiaomi license PDF next to the archive.'}
 }
 if (!$Dotnet) {
@@ -66,26 +64,17 @@ function Invoke-DpiProcess([string]$File,[string[]]$Arguments) {
 try {
     Get-ChildItem -LiteralPath (Join-Path $Root 'src') | Where-Object Name -NotIn @('bin','obj','Data','native','Fonts') |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $run 'src') -Recurse }
-    $fontDir=New-Item -ItemType Directory -Path (Join-Path $run 'src/Fonts')
-    Copy-Item -LiteralPath (Join-Path $Root 'src/Fonts/UiFonts.props') -Destination $fontDir.FullName
-    Copy-Item -LiteralPath (Join-Path $Root 'src/Fonts/LocalMiSans.cs') -Destination $fontDir.FullName
-    if(!$SystemFonts){
-        foreach($name in 'Regular','Demibold','Semibold'){
-            Copy-Item -LiteralPath (Join-Path $Root "src/Fonts/MiSans-$name.ttf") -Destination $fontDir.FullName
-        }
-    }
+    & "$PSScriptRoot/CopyTestFonts.ps1" -Root $Root -Work $run
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DpiVerify.cs') -Destination (Join-Path $run 'tests/ShellVerify.cs')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     Invoke-DpiProcess $Dotnet @('build','src/AnimeDesk.csproj','--disable-build-servers','-c','Release','-o','bin',
-        "-p:UseMiSans=$(!$SystemFonts)",'-p:StartupObject=AnimeDesk.DpiEntry','-p:Verification=true','-p:RestoreLockedMode=true','-p:NuGetAudit=false','--source',$packages)
-    if($SystemFonts){
-        $profileDir=(New-Item -ItemType Directory -Path (Join-Path $run 'font-checks')).FullName
-        $log=Join-Path $profileDir 'dpi.log'
-        $options=@('--verify','--font-checks')
-        if($LocalMiSansArchive){$options+=@($LocalMiSansArchive,$license)}
-        Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
-        Write-Host (Get-Content -LiteralPath $log -Tail 1)
-    }
+        '-p:StartupObject=AnimeDesk.DpiEntry','-p:Verification=true','-p:RestoreLockedMode=true','-p:NuGetAudit=false','--source',$packages)
+    $profileDir=(New-Item -ItemType Directory -Path (Join-Path $run 'font-checks')).FullName
+    $log=Join-Path $profileDir 'dpi.log'
+    $options=@('--verify','--font-checks')
+    if($LocalMiSansArchive){$options+=@($LocalMiSansArchive,$license)}
+    Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
+    Write-Host (Get-Content -LiteralPath $log -Tail 1)
     # Dynamically created WPF templates can reuse the first DPI in the process.
     # Isolate each DPI, then verify the recorded counts against the first run.
     $baseline=$null

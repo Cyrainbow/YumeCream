@@ -1,46 +1,34 @@
-# Windows 打包与验证
+# Windows 打包和验收
 
-## 公开版 Public
+两种安装方式都从同一份发布目录生成。安装程序负责快捷方式及卸载，便携包内的空文件 `portable.flag` 让程序把资料存放在本地目录。内置思源黑体。可选 MiSans 由用户在本机获取。两者都需要微软 .NET 10 桌面运行时 x64。
 
-在干净的完整克隆中使用 PowerShell 7、.NET SDK 10.0.405、Python 3.12 和 7-Zip。从项目根目录执行。若已准备好本地 NSIS 3.13，跳过第一步。
+## 构建并验证
+
+按[开发指南](../DEVELOPMENT.md)准备 Windows x64、.NET SDK、PowerShell 7、Python 及所需依赖。确保 7z.exe 和生成测试片所需的 ffmpeg.exe 位于 PATH。候选输出目录必须为空或不存在。第一次先准备 [播放内核](../build/native/README.md) 和 NSIS。已经准备好时跳过前两行。
 
 ~~~powershell
+./build/get-mpv.ps1
 ./build/PrepareNsis.ps1
-$out = 'artifacts/Public-0.2.12'
-./build/Release.ps1 -Public -OutputDir $out
-./tests/NativeCore/VerifyPackages.ps1 -Public -PackageDir $out
-./packaging/source.ps1 -OutputDir $out
-python -B build/database/Sources.py --version 0.2.12 --output "$out/YumeCream-0.2.12-DatabaseSources.zip"
-./build/PublicAssets.ps1 -OutputDir $out
+$v = ([xml](Get-Content -Raw src/AnimeDesk.csproj)).Project.PropertyGroup[0].Version
+$out = "artifacts/Release-$v"
+./build/Release.ps1 -OutputDir $out
+./tests/NativeCore/VerifyPackages.ps1 -PackageDir $out
+./tests/ReleaseGuard.ps1 -PackageDir $out
 ~~~
 
-`Release.ps1` 无参数时同样选择 Public。生成的安装包和便携包都不含字体、播放库、独立编解码器或自带运行时。构建目录相互隔离。NSIS 只写当前用户目录，拒绝直接覆盖便携数据或原自包含版本。先做完整备份，再卸载旧版。静默安装不会启动配置向导或下载资源。
+打包前检查发布目录、程序集内的清单、所有播放库文件、运行时依赖和版权声明。在带显卡的机器可给验证脚本追加 `-Gpu`。安装、重装、卸载和保留资料测试由 GitHub 托管的临时 Windows 主机执行，勿在个人电脑上运行安装生命周期测试。
 
-`VerifyPackages.ps1` 解包并比较安装载荷和便携文件。便携包多一个空的 `portable.flag`。`PublicAssets.ps1` 核验项目源码与当前提交、数据库来源与应用 DLL、安装器与 ZIP 清单、字体资源和配置入口。成品目录只留以下五个文件。构建命令不发布到 GitHub。
+## 准备完整发行目录
 
-- `YumeCream-0.2.12-Public-Setup.exe`
-- `YumeCream-0.2.12-Public-Portable.zip`
-- `YumeCream-0.2.12-Source.zip`
-- `YumeCream-0.2.12-DatabaseSources.zip`
-- `SHA256SUMS.txt`
-
-请将两份对应源码与校验值和同版二进制保存在同一下载位置，详见[分发记录](../LICENSE-AUDIT.md)。不从运行过的目录打包，不附加本机字体、播放器组件或个人资料。
-
-## 播放组件和字体
-
-- 启动程序不会触发下载。仅在安装时选配、设置或首次播放时由用户确认。完全离线模式下只允许本机导入。配置不进导出和备份。
-- 组件的来源和版本见[用户手册](../USAGE.md#播放和字体)。只允许固定的下载地址、长度和 SHA-256。上游压缩包可由系统 tar 解压，也可导入已解压的目标 DLL。固定自编版本需完整的 35 个文件。更换来源或编译参数后，必须重新核验和更新源码内的固定值。不能根据用户的清单动态授权 DLL。
-- `dotnet run --project tests/LocalCore -c Release` 在隔离目录离线验证文件检查、网络规则和取消。追加 `-- --download` 可测试真实网络路径，追加 `-- 文件路径` 验证已取得的压缩包或本机 DLL。具体字体检查见[字体说明](../src/Fonts/README.md)。
-- 向主线推送时，在临时 Windows 主机上执行 Public 安装和卸载验证，不在日常电脑更改安装状态。
-
-## Personal 自用包和内部 Lean 构建
-
-自用包保留自编内核、内嵌 MiSans 与自带运行时。已阅读并接受小米许可的维护者可参考[开发指南](../DEVELOPMENT.md)和[自编内核说明](../build/native/README.md)准备依赖。使用专门的输出目录。
+在对应提交的干净完整克隆上工作。按[内核归档说明](../build/native/README.md)生成本轮编译所用的 `CoreSources.zip`，放在独立输入目录 `artifacts/Inputs-版本号`。随后生成[数据库源码](../build/database/README.md)和项目源码，执行最终核验。
 
 ~~~powershell
-./build/get-mpv.ps1 -CoreDir artifacts/local-core
-./build/Release.ps1 -Personal -CoreDir artifacts/local-core -OutputDir artifacts/Personal
-./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Personal -Gpu
+$inputs = "artifacts/Inputs-$v"
+$db = "$inputs/YumeCream-$v-DatabaseSources.zip"
+python -B build/database/Sources.py --version $v --output $db
+./build/PrepareAssets.ps1 -OutputDir $out -CoreSources "$inputs/YumeCream-$v-CoreSources.zip" -DatabaseSources $db
 ~~~
 
-内部 Lean 构建选用 `-Lean`，不捆绑字体和运行时，仍带自编内核。上述两种构建不用于 Public 发行。播放测试需在 PATH 中提供可生成 H.264、HEVC、AV1、AAC 样本的 ffmpeg。测试编码器不随程序提供。
+最终目录仅含同一版本的 Setup.exe、Portable.zip、Source.zip、CoreSources.zip、DatabaseSources.zip 和 SHA256SUMS.txt。`PrepareAssets.ps1` 仅在全部检查通过后首次写出校验清单。已生成的目录不得补写或混入新文件。发布前从同一个干净提交用 `./build/PublicAssets.ps1 -OutputDir $out` 只读复核。使用自定义内核目录时，须向打包、测试和归档脚本传入同一个 `-CoreDir`。
+
+为下游提供同一下载位置的完整源码、构建脚本、补丁及许可说明。不要上传运行后的程序目录、字体、本地片库或测试日志。上述命令只生成和检查本机文件。

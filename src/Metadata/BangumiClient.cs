@@ -28,12 +28,49 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
 {
     private const string ApiHost = "api.bgm.tv";
     private const string PictureHost = "lain.bgm.tv";
-    private readonly SemaphoreSlim _slots = new(2);
+    private static readonly TimeSpan RequestInterval = TimeSpan.FromMilliseconds(550);
+    private readonly SemaphoreSlim _slot = new(1, 1);
     private readonly object _gate = new();
     private HttpClient? _client;
     private CancellationTokenSource _active = new();
     private bool _disposed;
-    private DateTimeOffset _retryAfter;
+    private long _lastDispatch;
+    private DateTimeOffset _retryAfter = prefs.BangumiRetryUntil.ToUniversalTime();
+    private DateTimeOffset _networkFailedUntil;
+    private int _failureVersion;
+
+    internal DateTimeOffset RetryAfterUtc { get { lock (_gate) return _retryAfter; } }
+    internal bool NetworkFailed { get { lock (_gate) return _networkFailedUntil > DateTimeOffset.UtcNow; } }
+
+    // A user retry can recover from a lost connection, but never overrides a
+    // server deadline or revives work queued before the connection failed.
+    internal void ClearNetworkFailure()
+    {
+        lock (_gate) _networkFailedUntil = default;
+    }
+
+    private void CheckCooldown(int version)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_retryAfter > now)
+            throw new HttpRequestException("请求较多，请稍后再试。", null, HttpStatusCode.TooManyRequests);
+        if (_networkFailedUntil > now || version != _failureVersion)
+            throw new HttpRequestException("连接暂不可用，请稍后再试。");
+    }
+
+    private void RespectRetryAfter(HttpResponseMessage response)
+    {
+        // A missing item only affects this resource, never the entire queue.
+        if (response.StatusCode == HttpStatusCode.NotFound) return;
+        var retry = response.Headers.RetryAfter;
+        bool limited = response.StatusCode == HttpStatusCode.TooManyRequests;
+        if (!limited && retry == null) return;
+        var now = DateTimeOffset.UtcNow;
+        var until = retry?.Date?.ToUniversalTime() ?? now + (retry?.Delta ?? TimeSpan.FromMinutes(10));
+        if (limited && until < now.AddMinutes(1)) until = now.AddMinutes(1);
+        lock (_gate)
+            if (until > _retryAfter) _retryAfter = until;
+    }
 
     public void Reset(bool dispose = false)
     {
@@ -93,56 +130,82 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
         if (url.Scheme != "https" || url.Host is not (ApiHost or PictureHost)
             || !url.IsDefaultPort || url.UserInfo.Length != 0)
             throw new InvalidDataException("不是受支持的 Bangumi 地址。");
+        ct.ThrowIfCancellationRequested();
         HttpClient client;
+        int version;
         CancellationTokenSource life;
         lock (_gate)
         {
             if (_disposed || prefs.Offline) throw new OperationCanceledException("已切换到完全离线。");
-            if (_retryAfter > DateTimeOffset.UtcNow)
-                throw new HttpRequestException("请稍后再试。", null, HttpStatusCode.TooManyRequests);
+            version = _failureVersion;
+            CheckCooldown(version);
             client = _client ??= CreateClient();
             life = CancellationTokenSource.CreateLinkedTokenSource(ct, _active.Token);
         }
         using (life)
         {
             var token = life.Token;
-            await _slots.WaitAsync(token).ConfigureAwait(false);
+            await _slot.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 token.ThrowIfCancellationRequested();
-                lock (_gate)
-                    if (_retryAfter > DateTimeOffset.UtcNow)
-                        throw new HttpRequestException("请稍后再试。", null, HttpStatusCode.TooManyRequests);
-                life.CancelAfter(TimeSpan.FromSeconds(15));
+                lock (_gate) CheckCooldown(version);
+                // Use elapsed time, not wall-clock time. A timer may fire early
+                // on Windows, so recheck the remaining interval after waking.
+                while (_lastDispatch != 0)
+                {
+                    var remaining = RequestInterval - Stopwatch.GetElapsedTime(_lastDispatch);
+                    if (remaining <= TimeSpan.Zero) break;
+                    await Task.Delay((int)Math.Ceiling(remaining.TotalMilliseconds), token).ConfigureAwait(false);
+                }
+                token.ThrowIfCancellationRequested();
                 using var req = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, url);
                 if (body != null) req.Content = JsonContent.Create(body);
-                using var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token)
-                    .ConfigureAwait(false);
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                life.CancelAfter(TimeSpan.FromSeconds(15));
+                try
                 {
-                    var retry = response.Headers.RetryAfter;
-                    lock (_gate) _retryAfter = retry?.Date ?? DateTimeOffset.UtcNow + (retry?.Delta ?? TimeSpan.FromMinutes(1));
+                    return await SendAsync(client, req, token).ConfigureAwait(false);
                 }
-                response.EnsureSuccessStatusCode();
-                const int max = 12 * 1024 * 1024;
-                if (response.Content.Headers.ContentLength > max) throw new InvalidDataException("单次返回内容过大。");
-                using var ms = new MemoryStream();
-                await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-                var buffer = new byte[32768];
-                int n;
-                while ((n = await stream.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
+                catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException
+                    or System.Net.Sockets.SocketException or ObjectDisposedException
+                    or HttpRequestException { StatusCode: null or HttpStatusCode.Forbidden or HttpStatusCode.ProxyAuthenticationRequired
+                        or HttpStatusCode.RequestTimeout or >= HttpStatusCode.InternalServerError })
                 {
-                    if (ms.Length + n > max) throw new InvalidDataException("单次返回内容过大。");
-                    ms.Write(buffer, 0, n);
+                    lock (_gate)
+                    {
+                        if (ct.IsCancellationRequested || prefs.Offline || _client != client)
+                            throw new OperationCanceledException("已取消请求。", ex, token);
+                        _networkFailedUntil = DateTimeOffset.UtcNow.AddMinutes(1);
+                        _failureVersion++;
+                    }
+                    if (ex is OperationCanceledException)
+                        throw new TimeoutException("连接等待时间较长，可稍后重试。", ex);
+                    throw;
                 }
-                return ms.ToArray();
             }
-            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && !prefs.Offline)
-            {
-                throw new TimeoutException("连接等待时间较长，可稍后重试。", ex);
-            }
-            finally { _slots.Release(); }
+            finally { _slot.Release(); }
         }
+    }
+
+    private async Task<byte[]> SendAsync(HttpClient client, HttpRequestMessage req, CancellationToken token)
+    {
+        var pending = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token);
+        _lastDispatch = Stopwatch.GetTimestamp();
+        using var response = await pending.ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) RespectRetryAfter(response);
+        response.EnsureSuccessStatusCode();
+        const int max = 12 * 1024 * 1024;
+        if (response.Content.Headers.ContentLength > max) throw new InvalidDataException("单次返回内容过大。");
+        using var ms = new MemoryStream();
+        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        var buffer = new byte[32768];
+        int n;
+        while ((n = await stream.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
+        {
+            if (ms.Length + n > max) throw new InvalidDataException("单次返回内容过大。");
+            ms.Write(buffer, 0, n);
+        }
+        return ms.ToArray();
     }
 
     public async Task<JsonElement> ApiAsync(string route, CancellationToken ct, object? body = null)

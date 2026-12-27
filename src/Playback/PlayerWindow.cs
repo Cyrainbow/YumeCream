@@ -270,7 +270,7 @@ public sealed partial class PlayerWindow : Window
                 _ended=_paused=true;
                 _resume[_index]=0;
                 if(_prefs.AutoNext && Current.CanAutoNext && _index+1<_request.Items.Count)
-                { Play(_index+1,0);return; }
+                { Play(_index+1);return; }
                 if(_full && _prefs.ExitAtEnd) Fullscreen();
                 ShowControls();
                 Notify(_prefs.AutoNext && !Current.CanAutoNext && _index+1<_request.Items.Count?

@@ -22,9 +22,10 @@ partial class PlayerWindow
         var items=new[]
         {
             new PlayerItem("long-1",path,"长片定位","第 1 集",3602,true),
-            new PlayerItem("long-2",path,"长片定位","第 2 集")
+            new PlayerItem("long-2",path,"长片定位","第 2 集",715)
         };
         var player=new PlayerWindow(new(items,0,Path.GetFullPath("player"),Path.GetFullPath("captures"),Silent:true));
+        PlaceTestWindow(player);
         var reports=new List<PlayerProgress>();
         player.Progress+=p=>{
             reports.Add(p);
@@ -42,6 +43,7 @@ partial class PlayerWindow
                     StartSeconds:reports.Last().Position,Silent:true));
                 try
                 {
+                    PlaceTestWindow(reopen);
                     reopen.Show();
                     await WaitFor(()=>reopen._loaded && reopen._seekTarget is null && reopen.Position>=3602,"new window resumes beyond one hour");
                     Check(Math.Abs(reopen._track.Delay-2)<.01,"subtitle sync survives reopening the player");
@@ -79,7 +81,11 @@ partial class PlayerWindow
         Jump(5397);
         await WaitFor(()=>_seekTarget is null,"seek just before end");
         TogglePause();
-        await WaitFor(()=>_index==1 && _loaded,"natural end starts the consecutive item");
+        await WaitFor(()=>_index==1 && _loaded && _seekTarget is null,"natural end starts the consecutive item");
+        Check(Position>=714 && Position<720,"automatic next resumes the unfinished cut instead of resetting it");
+        await WaitFor(()=>reports.Any(p=>p.Item.Id=="long-2"),"consecutive episode reports progress");
+        Check(reports.Where(p=>p.Item.Id=="long-2").All(p=>p.Position>=714),
+            "automatic next never overwrites the checkpoint with the start");
         Check(reports.Count(p=>p.Ended && p.Item.Id=="long-1")==1 &&
             reports.Where(p=>p.Item.Id=="long-1").All(p=>p.To-p.From<5),"one end report and no false watched interval between distant seeks");
         Check(Math.Abs(Core.Number("speed")-1.5)<.01,"rate persists across episode loads");
@@ -94,5 +100,17 @@ partial class PlayerWindow
         TogglePause();
         Jump(3602);
         await WaitFor(()=>_seekTarget is null && Math.Abs(Position-3602)<.75,"settled seek before close");
+    }
+
+    static void PlaceTestWindow(PlayerWindow player)
+    {
+        player.ShowActivated=false;
+        player._ui.ShowActivated=false;
+        if(SystemParameters.VirtualScreenLeft>=0)return;
+        player.WindowStartupLocation=WindowStartupLocation.Manual;
+        player.Left=SystemParameters.VirtualScreenLeft+70;
+        player.Top=75;
+        player.Width=870;
+        player.Height=520;
     }
 }

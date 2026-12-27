@@ -5,16 +5,12 @@ param(
     [Parameter(Mandatory)][string] $PackageDir,
     [string] $CoreDir = (Join-Path $PSScriptRoot '../../artifacts/local-core'),
     [string] $InstalledDir,
-    [switch] $Gpu,
-    [switch] $Lean,
-    [switch] $Public
+    [switch] $Gpu
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $version = ([xml](Get-Content -Raw "$root/src/AnimeDesk.csproj")).Project.PropertyGroup[0].Version
 $prefix = "YumeCream-$version"
-if ($Public) { $prefix += '-Public'; $Lean=$true }
-elseif ($Lean) { $prefix += '-Lean' }
 $setup = (Get-Item -LiteralPath (Join-Path $PackageDir "$prefix-Setup.exe")).FullName
 $zip = (Get-Item -LiteralPath (Join-Path $PackageDir "$prefix-Portable.zip")).FullName
 $stage = Join-Path $root ('.work/verify-' + [guid]::NewGuid().ToString('N'))
@@ -64,7 +60,7 @@ function Read-Payload([string]$Directory) {
         if ($entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw "Unexpected link: $entry" }
         if ($entry.PSIsContainer) { continue }
         $name = [IO.Path]::GetRelativePath($Directory, $entry.FullName)
-        if ($entry.Extension -in '.pdb','.ttf','.otf','.ttc','.woff','.woff2','.db','.sqlite') { throw "Unexpected file: $name" }
+        if ($entry.Extension -in '.pdb','.ttf','.otf','.ttc','.woff','.woff2','.db','.sqlite','.sqlite3') { throw "Unexpected file: $name" }
         $checksums[$name] = (Get-FileHash -LiteralPath $entry.FullName).Hash
     }
     return $checksums
@@ -78,7 +74,8 @@ if ($b.Count -ne $a.Count+1) {
 foreach ($name in $a.Keys) {
     if ($b[$name] -ne $a[$name]) { throw "Packages differ: $name" }
 }
-# pack.ps1 checks all allowed names, the complete native payload and the embedded fonts.
+# pack.ps1 checks every allowed filename, the native payload, the embedded
+# playback manifest, the external .NET dependency and approved font resources.
 # NSIS may add a second copy of its license at the package root after publishing.
 $extra = Join-Path $installed 'NSIS-COPYING.txt'
 if ($a.ContainsKey('NSIS-COPYING.txt')) {
@@ -86,18 +83,12 @@ if ($a.ContainsKey('NSIS-COPYING.txt')) {
     [IO.File]::Move($extra,"$stage/NSIS-COPYING.txt")
 }
 try {
-    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly -Lean:$Lean -Public:$Public
+    & "$root/packaging/pack.ps1" -CoreDir $CoreDir -PublishDir $installed -Version $version -ValidateOnly
 } finally {
     if (Test-Path -LiteralPath "$stage/NSIS-COPYING.txt") { [IO.File]::Move("$stage/NSIS-COPYING.txt",$extra) }
 }
 . "$root/build/MiSans.Resources.ps1"
-Assert-YumeCreamFontResources -Directory $portable -Embedded (!$Lean)
-$mode = if ($Lean) { 'System fonts and external .NET 10 Desktop Runtime' } else { 'Embedded MiSans' }
-Write-Host "PASS $($a.Count) identical files plus empty portable.flag. $mode verified in both."
-if ($Public) {
-    if ($a.ContainsKey('libmpv-2.dll') -or $a.ContainsKey('coreclr.dll') -or $a.ContainsKey('licenses\MiSans-Agreement.pdf')) { throw 'Bundled component in public output.' }
-    Write-Host 'PASS public package inventory. No bundled native player, fonts or runtime.'
-    return
-}
+Assert-YumeCreamFontResources -Directory $portable -Embedded $false
+Write-Host "PASS $($a.Count) identical files plus empty portable.flag. Verified 35 native DLLs, notices, embedded Source Han Sans, no MiSans and external .NET 10 Desktop Runtime."
 Write-Host "libmpv SHA256 $($a['libmpv-2.dll'])"
 & "$PSScriptRoot/Run.ps1" -Gpu:$Gpu -Dll @("$installed/libmpv-2.dll","$portable/libmpv-2.dll")
