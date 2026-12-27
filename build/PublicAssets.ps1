@@ -157,8 +157,15 @@ foreach ($relative in $payload) { [void]$expected.Add('$R1\' + $relative.Replace
 foreach ($plugin in 'modern-wizard.bmp','nsDialogs.dll','System.dll') { [void]$expected.Add('$PLUGINSDIR\' + $plugin) }
 $listing = & 7z.exe l -slt -ba $installer
 if ($LASTEXITCODE) { throw 'Failed to list NSIS files.' }
+$seenUninstaller = $false
 foreach ($line in $listing) {
-    if ($line.StartsWith('Path = ') -and !$expected.Remove($line.Substring(7))) { throw "Unexpected NSIS entry: $line" }
+    if (!$line.StartsWith('Path = ')) { continue }
+    # WriteUninstaller can appear as one additional entry in newer 7-Zip listings.
+    if ($line -ceq 'Path = $R1\Uninstall.exe' -and !$seenUninstaller) {
+        $seenUninstaller = $true
+        continue
+    }
+    if (!$expected.Remove($line.Substring(7))) { throw "Unexpected NSIS entry: $line" }
 }
 if ($expected.Count) { throw "Missing NSIS entries: $($expected -join ', ')" }
 foreach ($name in $packages) {

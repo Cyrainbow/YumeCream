@@ -42,6 +42,16 @@ if ($InstalledDir) {
 } else {
     & 7z.exe x -bd -y "-o$stage/setup" $setup '-ir!$R1\*' | Out-Null
     if ($LASTEXITCODE) { throw 'Cannot extract NSIS payload' }
+    # Some 7-Zip versions reconstruct WriteUninstaller's output. It belongs to
+    # Setup only, just like the uninstaller excluded from InstalledDir above.
+    $uninstaller = Join-Path $installed 'Uninstall.exe'
+    if (Test-Path -LiteralPath $uninstaller) {
+        $item = Get-Item -LiteralPath $uninstaller -Force
+        if ($item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+            $item.Name -cne 'Uninstall.exe' -or !$item.Length) { throw 'Invalid NSIS uninstaller entry' }
+        [IO.File]::Move($item.FullName, (Join-Path $stage 'Uninstall.exe'))
+        Write-Host 'Separated the setup-only NSIS uninstaller from the shared application files.'
+    }
 }
 [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$stage/portable")
 $portable = Join-Path "$stage/portable" 'YumeCream'
