@@ -187,12 +187,14 @@ internal static class DialogFrame
                 zoom=CaptionButton("最大化或还原","\uE922",()=>win.WindowState=win.WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized);
             CaptionButton("关闭","\uE8BB",win.Close);
             header.Children.Add(system);
-            header.Children.Add(new SharpText{
-                Text=win.Title, ToolTip=win.Title, FontSize=19, FontWeight=Design.Weight(19,true),
+            var titleText=new SharpText{
+                Text=win.Title, ToolTip=win.Title, FontSize=19,
                 LineHeight=Design.Leading(19,false),
                 VerticalAlignment=VerticalAlignment.Center, TextTrimming=TextTrimming.CharacterEllipsis,
                 Margin=new(0,0,12,0)
-            });
+            };
+            Design.ApplyWeight(titleText,19,true);
+            header.Children.Add(titleText);
             layout.Children.Add(header);
             layout.Children.Add(content);
             var rim=new SoftBorder{BorderBrush=ColorFor("Stroke",Brushes.LightGray),BorderThickness=new(1),IsHitTestVisible=false};

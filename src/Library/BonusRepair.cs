@@ -42,7 +42,7 @@ public static partial class LibraryScanner
         s.Summary==""&&s.Cover==""&&s.Background==""&&s.Year==0&&s.Total==0&&!s.Finished&&s.Score==0&&
         s.Review==""&&s.Draft==""&&!s.DraftActive&&s.ReviewUtc==default&&
         s.Aliases.Count+s.Genres.Count+s.Tags.Count+s.Collections.Count+s.Locked.Count==0&&s.Episodes.Count>0&&
-        s.Episodes.All(e=>!e.Watched&&e.Name==""&&e.PreferredFileId==""&&e.Files.Count==1&&
+        s.Episodes.All(e=>!e.Watched&&e.Name==""&&e.PreferredFileId==""&&e.DetachedVersions is not {Count:>0}&&e.Files.Count==1&&
             e.Files[0] is {Pending:false,Reason:"",Problem:"",Duration:0,Position:0,Played.Count:0,EndedNaturally:false} f&&
             f.UpdatedUtc==default&&f.Path!=""&&f.Fingerprint!="");
 

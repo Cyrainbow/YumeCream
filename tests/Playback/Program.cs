@@ -292,7 +292,13 @@ partial class PlayerWindow
  }
  [STAThread] public static void Main(string[] argv)
  {
+    if(argv is ["--subtitles"]){ Environment.ExitCode=SubtitleChecks.Run();return; }
     var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+    if(argv.Length==4 && argv[0] is "--av" or "--av-device")
+    {
+        Environment.ExitCode=RunAv(app,argv[1],argv[2],int.Parse(argv[3]),argv[0]=="--av-device");
+        return;
+    }
     if(argv.Length==3 && argv[0]=="--capture")
     {
         Environment.ExitCode=RunCapture(app,argv[1],argv[2]);

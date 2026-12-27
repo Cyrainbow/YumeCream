@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import os
 import re
+import runpy
 import subprocess
 import sys
 import zipfile
+from xml.etree import ElementTree
 
 BASE = '63c42095092f089e36394f3e4b60aaeb74701346'
 TREE = '52813c67be6ed6b859df193087ed033bd34f95fb'
@@ -26,6 +28,8 @@ SPECIAL = {'LICENSE', '.gitattributes', '.gitignore', 'build/hooks/pre-push',
            'build/native/payload.json'}
 SUFFIXES = {'.cs', '.csproj', '.manifest', '.md', '.ps1', '.py', '.props', '.xaml',
             '.nsi', '.sh', '.txt'}
+NOREPLY = re.compile(rb'(?:[a-z0-9+._\[\]-]+@users\.noreply\.github\.com|noreply@github\.com)', re.I)
+MAIL = re.compile(rb'[a-z0-9+._\[\]-]+@[a-z0-9.-]+\.[a-z]{2,}', re.I)
 SECRET = re.compile(rb'gh[pousr]_[A-Za-z0-9_]{32,}|github_pat_[A-Za-z0-9_]{44,}|'
                     rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|'
                     rb'(?i:[a-z]:[\\/]+(?:users|documents and settings)[\\/]+|/(?:home|Users)/[^/\s]+/)')
@@ -39,6 +43,20 @@ def git(*args):
 def require(test, message):
     if not test:
         raise SystemExit('Source check failed: ' + message)
+
+
+def check_commits(tip):
+    # Raw author/committer fields (no mailmap). Never echo a rejected address
+    # or commit message into a terminal or a public workflow log.
+    fields = git('log', '-z', '--format=%H%x00%ae%x00%ce%x00%B', tip).split(b'\0')
+    require(fields.pop() == b'' and len(fields) % 4 == 0, 'unexpected commit metadata')
+    for i in range(0, len(fields), 4):
+        oid, author, committer, message = fields[i:i+4]
+        short = oid[:10].decode('ascii')
+        require(NOREPLY.fullmatch(author) and NOREPLY.fullmatch(committer),
+                'use your GitHub noreply address for author and committer at ' + short)
+        require(not SECRET.search(message) and all(NOREPLY.fullmatch(m) for m in MAIL.findall(message)),
+                'review private information in the commit message at ' + short)
 
 
 def files(revision):
@@ -63,6 +81,7 @@ def check(revision, archive=None):
     roots = git('rev-list', '--max-parents=0', tip).decode().splitlines()
     require(roots == [BASE], 'unrelated history or pre-migration tag')
     require(git('rev-parse', BASE + '^{tree}').strip().decode() == TREE, 'wrong base tree')
+    check_commits(tip)
     baseline = files(BASE)
     seen = set(baseline.values())
     changed = {}
@@ -101,12 +120,26 @@ def check(revision, archive=None):
     print(f'PASS verified source root and {len(inventory)} files at {tip}')
 
 
+def check_database(directory):
+    # Source-only checkouts must also be able to build without Git history.
+    sources = runpy.run_path(str(Path(__file__).resolve().parent / 'database' / 'Sources.py'))
+    for _, asset, expected in sources['PACKAGES'].values():
+        if asset:
+            path = directory / Path(asset).name
+            require(path.is_file() and not path.is_symlink() and sources['sha'](path) == expected,
+                    'unexpected database binary: ' + path.name)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--pre-push', action='store_true')
-    parser.add_argument('--archive', type=Path)
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--pre-push', action='store_true')
+    actions.add_argument('--archive', type=Path)
+    actions.add_argument('--database-dir', type=Path)
     args = parser.parse_args()
-    if args.pre_push:
+    if args.database_dir:
+        check_database(args.database_dir)
+    elif args.pre_push:
         for line in sys.stdin:
             _, local, ref, _ = line.split()
             require(ref.startswith(('refs/heads/', 'refs/tags/')), 'unknown ref type')
@@ -115,5 +148,10 @@ if __name__ == '__main__':
                 require(local == BASE, 'protected initial tag')
             if local != '0' * 40:
                 check(local)
+                tag = re.fullmatch(r'refs/tags/v(\d+\.\d+\.\d+)', ref)
+                if tag:
+                    project = ElementTree.fromstring(git('show', local + '^{commit}:src/AnimeDesk.csproj'))
+                    require(project.findtext('PropertyGroup/Version') == tag[1],
+                            'release tag does not match the project version at this commit')
     else:
         check(git('rev-parse', 'HEAD').strip().decode(), args.archive)

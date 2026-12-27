@@ -2,10 +2,12 @@
 # Notice hashes are taken from the reviewed distribution. Changing the dependency
 # list or the included text requires another review, even if a DLL name is unchanged.
 [CmdletBinding()]
-param([string]$PublishDir, [switch]$Lean)
+param([string]$PublishDir)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $notices = @{
+    'licenses/SourceHanSans-OFL.txt' = 'fcac737e761ec63dbfbdce11030a1780161920d80315edba9c8beff1c2bac5a2'
+    'licenses/native-extra-NOTICES.txt' = '095f7e03d3756eddd940d8f626a84898843f7a42c78575d66d2b4e0b7652dcfa'
     'LICENSE' = '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986'
     'licenses/Apache-2.0.txt' = 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
     'licenses/dotnet-MIT.txt' = 'd7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b'
@@ -25,12 +27,35 @@ $notices = @{
     'licenses/SQLitePCLRaw-NOTICE.txt' = '485b276b3d2bfaa26df348e1e5c84df3648981e09b88531a6a53006f0705c24b'
     'licenses/windowsdesktop-MIT.txt' = 'a89886665765362eb77e0f8e26602c924520041d1711b2eedc136434fe4d01ab'
 }
+# Never generate the approval list from the contents of the directory being
+# checked. A new .txt would otherwise silently become both source and payload.
+foreach ($entry in Get-ChildItem -LiteralPath "$root/licenses" -Force) {
+    if ($entry.PSIsContainer -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        ('licenses/' + $entry.Name) -cnotin $notices.Keys) {
+        throw "Unreviewed license file: $($entry.Name)"
+    }
+}
+$art = @{
+    'YumeCream-A4.png' = 'a57e0cde60db8be8c7517f8a54bef3b3f79d1aa5b609fb36866ae65eccdd9247'
+    'YumeCream.ico' = '778db258e5394175810c99621a0dc5daa8e4c26d98f8c3544d7d39f2e0e841a4'
+}
+foreach ($entry in Get-ChildItem -LiteralPath "$root/src/Art" -Force) {
+    if ($entry.PSIsContainer -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        ($entry.Name -cne 'README.md' -and $entry.Name -cnotin $art.Keys)) {
+        throw "Unreviewed art file: $($entry.Name)"
+    }
+}
+foreach ($name in $art.Keys) {
+    if ((Get-FileHash -LiteralPath "$root/src/Art/$name").Hash -ne $art[$name]) {
+        throw "Changed art file requires review: $name"
+    }
+}
 foreach ($name in $notices.Keys) {
     $expected = $notices[$name]
     if ((Get-FileHash -LiteralPath (Join-Path $root $name)).Hash -ne $expected) {
         throw "Source notice changed: $name"
     }
-    if ($PublishDir -and !($Lean -and $name -eq 'licenses/MiSans-Agreement.pdf')) {
+    if ($PublishDir -and $name -ne 'licenses/MiSans-Agreement.pdf') {
         if ((Get-FileHash -LiteralPath (Join-Path $PublishDir $name)).Hash -ne $expected) {
             throw "Distribution notice changed: $name"
         }
@@ -43,13 +68,13 @@ if ($PublishDir) {
         'SQLitePCLRaw.bundle_e_sqlite3/2.1.14','SQLitePCLRaw.core/2.1.14',
         'SQLitePCLRaw.lib.e_sqlite3/2.1.14','SQLitePCLRaw.provider.e_sqlite3/2.1.14'
     )
-    if (!$Lean) {
-        $components += 'runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.16',
-                       'runtimepack.Microsoft.WindowsDesktop.App.Runtime.win-x64/10.0.16'
-    }
     $versions = @($deps.libraries.Keys | Where-Object { $_ -notlike 'YumeCream/*' })
     if (Compare-Object -ReferenceObject $components -DifferenceObject $versions) {
         throw 'Dependency inventory changed. Review the exact package versions and third-party notices.'
     }
+    # Verify the selected DLLs against the same hashes as DatabaseSources.zip,
+    # even if the replacement has a valid PE header and keeps the original name.
+    & python -X utf8 -B "$PSScriptRoot/SourceGuard.py" --database-dir $PublishDir
+    if ($LASTEXITCODE) { throw 'Database files differ from the reviewed package assets.' }
 }
 Write-Host "Verified $($notices.Count) project and third-party notice files."

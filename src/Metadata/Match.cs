@@ -37,6 +37,7 @@ public sealed partial class MetadataHub
                     var full=await catalog.LoadAsync(candidate.Id,ct,true);
                     ct.ThrowIfCancellationRequested();
                     if(!state.Seasons.Contains(season))return "此季度已移除。";
+                    if(state.Seasons.Any(x=>x!=season && x.BangumiId==full.Id))return "这个条目已关联其他季度，请重新核对。";
                     BgmMerge.Apply(season,full,root,true);
                     save();finished=true;
                     win.Close();refresh();
@@ -94,6 +95,12 @@ public sealed partial class MetadataHub
         input.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;_=Search();}};
         var heading=Stack(
             Pair(input,Btn("联网搜索",()=>_=Search(),"\uE721","primary").Pad(10,0,0,0)),message.Pad(0,12,0,14));
+        if(SeasonLinks.LookupHint(state,season) is {} hint)
+            heading.Children.Add(Btn("查看前作关联的续集 · "+hint.Name,()=>{
+                if(active!=null||job!=null)return;
+                input.Text="#"+hint.Id;
+                _=Search();
+            },"\uE71B","plain").LeftAlign().Pad(0,0,0,10));
         var layout=new DockPanel{Margin=new(24,3,24,18)};
         DockPanel.SetDock(heading,Dock.Top);layout.Children.Add(heading);
         var foot=Options(Btn("取消并关闭",()=>win.Close()),Btn("网络设置",()=>{win.Close();OpenNetworkSettings?.Invoke();},"","plain"));

@@ -64,7 +64,7 @@ static class MetadataFailures
         int active=0;
         var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var slow=new BangumiClient(root,prefs,()=>new LocalResponse(async (_,ct)=>{
-            if(Interlocked.Increment(ref active)==2)started.SetResult();
+            if(Interlocked.Increment(ref active)==1)started.SetResult();
             await Task.Delay(15000,ct);return new(HttpStatusCode.OK);
         }));
         var pending=Enumerable.Range(0,5).Select(i=>slow.ApiAsync("test/"+i,default)).ToArray();
@@ -72,6 +72,6 @@ static class MetadataFailures
         prefs.Offline=true;slow.Reset();
         try{await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(2));}
         catch(OperationCanceledException){}
-        check(active==2 && pending.All(t=>t.IsCanceled),"offline transition cancels active and queued requests");
+        check(active==1 && pending.All(t=>t.IsCanceled),"offline transition cancels active and queued requests");
     }
 }

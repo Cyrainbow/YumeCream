@@ -67,7 +67,7 @@ function Copy-YumeCreamCorePayload {
     foreach ($key in $Payload.Keys) {
         $target = Join-Path $Destination $key
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-        [IO.File]::Copy($Payload[$key].Path, $target, $false)
+        if (![IO.File]::Exists($target)) { [IO.File]::Copy($Payload[$key].Path, $target, $false) }
         if ((Get-FileHash -LiteralPath $target).Hash -ne $Payload[$key].Hash) { throw "Native copy mismatch: $key" }
     }
 }

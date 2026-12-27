@@ -216,12 +216,17 @@ internal sealed partial class Shell
         }else RenderOptions.SetBitmapScalingMode(tile,BitmapScalingMode.HighQuality);
         return tile;
     }
+    readonly HashSet<string> incomingCovers=[];
     FrameworkElement Card(Season s,double w,bool wide)
     {
         double h=Math.Round(w*(wide?.56:1.47));
         var pic=(wide?Picture(s.Background,640):null)??Picture(s.Cover,420);
         var tile=new Grid{Height=h,Width=w};
         var face=Poster(s,pic);
+        if(pic!=null && incomingCovers.Remove(s.Id)){
+            face.Opacity=0;
+            face.Loaded+=(_,_)=>Fade(face,1,210);
+        }
         tile.Children.Add(face);
         var ep=Next(s);var f=ResumeCut(ep);
         var card=Btn("",()=>OpenDetail(s),"","plain",s.Name+"  ·  第 "+s.Number+" 季");
@@ -364,7 +369,7 @@ internal sealed partial class Shell
             var box=Stack(Pair(Txt(e.Number.ToString("00.##"),17,"Text",true),Glyph(icon,15)),Txt(f==null?"未关联":f.Problem!=""?f.Problem:f.Pending?"待确认":e.Files.Count>1?$"{e.Files.Count} 个版本":e.Name!=""?e.Name:f.Resolution!=""?f.Resolution:Label(e),12,"Muted").Pad(0,5,0,0));
             box.Children.Add(new SoftBorder{CornerRadius=new(2),Background=B("Text"),Width=pct>0&&pct<1?(btn.Width-36)*pct:0,Height=3}.LeftAlign().Pad(0,4,0,0));
             btn.Content=box;
-            btn.MouseRightButtonUp+=(_,a)=>{a.Handled=true;Choose(Label(e),[(e.Watched?"标为未看":"标为已看",()=>{e.Watched=!e.Watched;if(!e.Watched)foreach(var v in e.Files)v.Played.Clear();FlushEdits(s);Render(true);}),("从头播放",()=>Play(s,e,null,0)),("文件与版本",()=>ManageFiles(s,e))]);};
+            btn.MouseRightButtonUp+=(_,a)=>{a.Handled=true;Choose(Label(e),[(e.Watched?"标为未看":"标为已看",()=>{if(e.Watched)Watch.MarkUnwatched(e);else e.Watched=true;FlushEdits(s);Render(true);}),("从头播放",()=>Play(s,e,null,0)),("文件与版本",()=>ManageFiles(s,e))]);};
             grid.Children.Add(btn);
         }
         list.Children.Add(grid);return list;

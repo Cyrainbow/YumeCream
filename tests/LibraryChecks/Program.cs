@@ -40,6 +40,8 @@ var tmp=Path.Combine(Path.GetTempPath(),"AnimeDesk-LibraryChecks-"+Guid.NewGuid(
 Directory.CreateDirectory(tmp);
 try{
     WatchChecks.Run(tmp,Assert);
+    await RelinkChecks.Run(tmp,Assert);
+    await SeasonSourceChecks.Run(tmp,Assert);
     BonusChecks.Run(tmp,Assert);
     await RecognitionChecks.Scan(tmp,Assert);
     var root=Directory.CreateDirectory(Path.Combine(tmp,"视频 目录")).FullName;

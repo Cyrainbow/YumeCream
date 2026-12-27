@@ -1,17 +1,17 @@
 <Project>
-  <PropertyGroup>
-    <UseMiSans Condition="'$(UseMiSans)' == ''">true</UseMiSans>
-    <DefineConstants Condition="'$(UseMiSans)' == 'true'">$(DefineConstants);EMBED_MISANS</DefineConstants>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(UseMiSans)' == 'true'">
-    <MiSansFile Include="$(MSBuildThisFileDirectory)MiSans-Regular.ttf" />
-    <MiSansFile Include="$(MSBuildThisFileDirectory)MiSans-Demibold.ttf" />
-    <MiSansFile Include="$(MSBuildThisFileDirectory)MiSans-Semibold.ttf" />
-    <Resource Include="@(MiSansFile)" Link="Fonts\%(Filename)%(Extension)" />
+  <!-- Unmodified Adobe 2.005R CN subset. Do not glob this directory, which
+       may also contain the developer's private font files from older builds. -->
+  <ItemGroup>
+    <UiFace Include="$(MSBuildThisFileDirectory)SourceHanSansCN-Regular.otf" Sha256="E2BC8A2E7F37474B774FFF8DB758681ECE40BB6947A90D571BCE9DD60671A8E4" />
+    <UiFace Include="$(MSBuildThisFileDirectory)SourceHanSansCN-Medium.otf" Sha256="A94E558A2FE972BEE4F46BCE0843ABFF37063FD68C33F1E7D9058F6F09432B01" />
+    <UiFace Include="$(MSBuildThisFileDirectory)SourceHanSansCN-Bold.otf" Sha256="62383707C086A32F3AFD5E293F34C7EFF64C7FEA31F579FDC6CBE34D920519A6" />
+    <Resource Include="@(UiFace)" Link="Fonts/%(Filename)%(Extension)" />
   </ItemGroup>
-  <Target Name="CheckMiSans" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(UseMiSans)' != 'true' and '$(UseMiSans)' != 'false'" Text="UseMiSans 必须为 true 或 false。" />
-    <Error Condition="'$(UseMiSans)' == 'true' and !Exists('%(MiSansFile.Identity)')"
-           Text="缺少 %(MiSansFile.Filename)%(MiSansFile.Extension)。请执行 pwsh -File build/get-misans.ps1，或使用 -p:UseMiSans=false 通过系统字体构建。" />
+  <Target Name="VerifyBundledUiFonts" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('%(UiFace.Identity)')" Text="Missing %(UiFace.Filename).otf. Run pwsh -File build/PrepareFonts.ps1 first." />
+    <GetFileHash Files="@(UiFace)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="VerifiedUiFace" />
+    </GetFileHash>
+    <Error Condition="'%(VerifiedUiFace.FileHash)' != '%(VerifiedUiFace.Sha256)'" Text="Unapproved font data in %(VerifiedUiFace.Filename).otf." />
   </Target>
 </Project>

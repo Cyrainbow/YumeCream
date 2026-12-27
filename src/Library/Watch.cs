@@ -11,6 +11,14 @@ public partial class Season
 }
 public partial class WatchSession { public int Round {get;set;} = 1; }
 public partial class Settings { public int WatchedPercent {get;set;} = 90; }
+public sealed record DetachedVersion(MediaFile File,bool Preferred);
+public partial class Episode
+{
+    // Keep the version with its episode so history and screenshots still refer to the
+    // same IDs. Detached versions are never offered for playback or folder discovery.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public List<DetachedVersion>? DetachedVersions {get;set;}
+}
 public partial class MediaFile
 {
     public List<Coverage> Played {get;set;} = [];
@@ -97,6 +105,15 @@ public static class Watch
         intervals.RemoveRange(i,j-i);
         intervals.Insert(i,new(from,to));
     }
+    static IEnumerable<MediaFile> AllVersions(Episode episode) =>
+        episode.DetachedVersions is { } list ? episode.Files.Concat(list.Select(v=>v.File)) : episode.Files;
+
+    public static void MarkUnwatched(Episode episode)
+    {
+        episode.Watched=false;
+        foreach(var file in AllVersions(episode))file.Played.Clear();
+    }
+
     public static void Rewatch(Season season)
     {
         season.Round++;
@@ -105,7 +122,7 @@ public static class Watch
         season.Manual=false;
         foreach(var ep in season.Episodes){
             ep.Watched=false;
-            foreach(var f in ep.Files){
+            foreach(var f in AllVersions(ep)){
                 f.Position=0;
                 f.EndedNaturally=false;
                 f.UpdatedUtc=default;

@@ -1,0 +1,132 @@
+using System.IO;
+
+namespace AnimeDesk;
+
+// Only filenames and track metadata are needed. No player, user profile or media.
+internal static class SubtitleChecks
+{
+    internal static int Run()
+    {
+        int count=0;
+        var failures=new List<string>();
+        void Check(bool pass,string name)
+        {
+            count++;
+            if(!pass)failures.Add(name);
+        }
+        var root=Directory.CreateTempSubdirectory("YumeCream-subs-");
+        try
+        {
+            string Put(string dir,string name)
+            {
+                var path=Path.Combine(root.FullName,dir,name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path,"fixture");
+                return path;
+            }
+            void Match(string name,string video,string[] expected,params string[] others)
+            {
+                var path=Put(name,video);
+                foreach(var file in others.Concat(expected))Put(name,file);
+                var found=SubtitleFiles.For(path,CancellationToken.None)
+                    .Select(f=>Path.GetRelativePath(Path.GetDirectoryName(path)!,f).Replace('\\','/')).ToList();
+                Check(found.Count==expected.Length && found.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(expected),
+                    $"{name}: expected [{string.Join(", ",expected)}], found [{string.Join(", ",found)}]");
+            }
+
+            // Exercise all episodes in one directory, with the same codec suffixes
+            // as real multi-audio releases. Build the expected names independently.
+            string Stem(int ep)=>$"[组][海岸来信][{ep:00}][1080P][BDRip][HEVC-10bit][{(ep==1?"FLACx2":"FLAC")}]";
+            var videos=new List<string>();
+            for(int ep=1;ep<=24;ep++)
+            {
+                videos.Add(Put("season",Stem(ep)+".mkv"));
+                Put("season",Stem(ep)+".tcjp.ass");
+                Put("season",Stem(ep)+".scjp.ass");
+            }
+            for(int ep=1;ep<=24;ep++)
+            {
+                var files=SubtitleFiles.For(videos[ep-1],CancellationToken.None).Select(Path.GetFileName).ToArray();
+                Check(files.Length==2 && files.Contains(Stem(ep)+".scjp.ass") && files.Contains(Stem(ep)+".tcjp.ass"),
+                    $"episode {ep:D2} must match its own pair only");
+            }
+            Check(!SubtitleFiles.For(videos[0],new CancellationToken(true)).Any(),"cancelled scan");
+
+            Match("case","Series - 03.mkv",["series - 03.ScJp.ASS","Series - 03.TCJP.SSA"],
+                "series - 04.scjp.ass","series - 03.ass.bak","series - 03.scjp.txt");
+            Match("mixed","[A] Series [03][720p][10bit].mkv",["Subs/[B] Series [03].chs_jp.ass"],
+                "Subs/[B] Series [13].chs_jp.ass","Subs/[B] Another Series [03].chs_jp.ass");
+            Match("simple","[A] Series [03][720p][10bit].mkv",["Subtitles/03.chs.srt"],
+                "Subtitles/04.chs.srt","Subtitles/10.chs.srt","Subtitles/720.chs.srt");
+            Match("languageDir","Series - 01.mkv",["Subs/简体/Series - 01.ass"],"Subs/简体/Series - 02.ass");
+            Match("samePrefix","Series S02E01.mkv",["字幕/Series S02E01.zh-Hans.srt"],
+                "Series S01E01.chs.ass","Series S02E010.chs.ass","Series S02E01.5.chs.ass",
+                "Series S02E01 - 02.chs.ass","Series S02E01.E02.chs.ass","Series S02E01.S01.chs.ass",
+                "Series S02E01.OVA.chs.ass","Series S02E01.SP01.chs.ass","Series S02E01.NCOP.chs.ass",
+                "Other S02E01.chs.ass","01.chs.ass");
+            Match("special","Series SP01.mkv",["Series SP01.SCJP.ass"],
+                "Series 01.SCJP.ass","Series SP02.SCJP.ass","01.SCJP.ass","Series OVA01.SCJP.ass");
+            Match("ambiguous","Series - 01.mkv",[],"Subs/01.CHS.ass","字幕/01.CHS.srt");
+            Match("exact","Series - 01.mkv",["Series - 01.chs.srt"],"Subs/01.CHS.ass","字幕/01.CHS.srt");
+            Match("crossGroup","[A][海岸来信][01][1080P][BDRip][HEVC-10bit][FLACx2].mkv",
+                ["[B][海岸来信][01].简日.ass","[B][海岸来信][01].繁日.ass"],
+                "[B][别的作品][01].简体.ass","[B][海岸来信][11].简体.ass","[B][海岸来信][01.5].简体.ass");
+            Match("chineseSeason","海岸来信 第2季 第03集.mkv",["海岸来信 S02E03.简体中文.ass","海岸来信 第2季 第03话.繁體中文.ass"],
+                "海岸来信 第1季 第03集.简日.ass","海岸来信 第2季 第13集.简日.ass",
+                "海岸来信 第2季 第03集-04集.简日.ass","海岸来信 第03集.简日.ass","海岸来信 第2季 第03集 特典.ass");
+            Match("folders","Series - 01.mkv",["字幕/繁日/Series - 01.ass","字幕/简日/Series - 01.ass"],
+                "字幕/简日/Series - 02.ass","字幕/繁日/Other - 01.ass","Other/Series - 01.chs.ass");
+            Match("dates","Series - 01.mkv",["01.scjp.ass"],"20250301.chs.ass","2025-03-01.zh.ass",
+                "2025.03.01.tcjp.ass","01-02.ass","01.5.chs.srt","Series - 01.5.cht.ass","Series - 01-03.chs.ass");
+            Match("extras","Series - 01.mkv",[],"Series - 01.NCED01.scjp.ass","Series - 01.PV.ass",
+                "Series - 01.OVA01.ass","Series - 01.特典.ass","Series - 01.特别篇.ass","Series - 01.第02集.ass");
+            Match("twoSeriesA","A 01.mkv",[],"B 01.mkv","01.ass");
+            Match("twoSeriesB","B 01.mkv",[],"A 01.mkv","01.ass");
+            Match("conflictingSeason","Series 01.mkv",[],"Series S02E01.mkv","01.ass","Series S02E01.scjp.ass");
+            Match("mergedVideo","Series [01-02].mkv",["Series [01-02].CHS.ass"],"02.scjp.ass","01.scjp.ass");
+            Match("onlyExactSuffix","Series - 02.mkv",["Series - 02.mygroup.ass"],
+                "Series - 02.第十集.ass","Series - 02.OVA前篇.ass","Series - 02.其他.作品.ass");
+            Match("brackets","Series - 05.mkv",["Sub/Series - 05【简日双语特效】.ass"],
+                "Sub/Series - 05【SP2】.ass","Sub/Series - 06【简日】.ass");
+
+            static MpvTrack Side(int id,string tag)=>new(id,"","","ass",$"Series - 03.{tag}.ass");
+            static int? Pick(params MpvTrack[] items)=>MpvTrack.Pick(items.ToList(),"",false)?.Id;
+            var traditional=Side(1,"tcjp");
+            var simplified=Side(2,"chs");
+            var dual=Side(3,"scjp");
+            foreach(var tag in new[]{"ScJp","chs_jp","CHS-JPN","GB_JP","zh-Hans.ja","简日双语","JPSC","JPN&CHS","zh_CN+ja","CHSJPN","简日双语特效","簡中+日本語"})
+            {
+                var track=Side(3,tag);
+                Check(Pick(traditional,simplified,track)==3 && Pick(track,simplified,traditional)==3,
+                    $"prefer simplified Chinese + Japanese ({tag}) regardless of enumeration order");
+            }
+            foreach(var tag in new[]{"SC","chs","zh-CN","zh_Hans","简体中文","GB"})
+                Check(Pick(traditional,Side(2,tag))==2,$"prefer simplified Chinese ({tag}) over traditional + Japanese");
+            Check(Pick(new(4,"chi","简体中文","ass",""),dual)==3,"bilingual sidecar outranks embedded simplified");
+            Check(Pick(simplified,new(4,"chi","简日双语","ass",""))==4,"bilingual embedded track outranks plain simplified");
+            Check(Pick(new(1,"zh","中文字幕","ass","Series - 01.tcjp.ass"),
+                new(2,"zh","中文字幕","ass","Series - 01.chs.ass"),
+                new(3,"zh","中文字幕","ass","Series - 01.SCJP.ass"))==3,"filename refines mpv's generic language");
+            Check(Pick(new(1,"zh","繁體中文","ass",""),new(2,"zh","简体中文","ass",""))==2,
+                "embedded Chinese title disambiguates generic language");
+            Check(Pick(new(1,"zh","","ass",Path.Combine("字幕","繁日","Series - 01.ass")),simplified,
+                new(3,"zh","","ass",Path.Combine("字幕","简日","Series - 01.ass")))==3,
+                "infer bilingual language from the parent directory of an untagged file");
+            Check(Pick(dual with {Forced=true},simplified)==2,"full subtitles beat forced signs");
+            Check(Pick(Side(3,"scjp.signs"),simplified)==2,"full subtitles beat signs-only filenames");
+            Check(MpvTrack.Pick([dual,simplified,traditional],traditional.Identity,false)==traditional,
+                "manual subtitle wins over default");
+            var changed=traditional with {Id=7,File="Series - 04.tcjp.ass",Title="Series - 04.tcjp.ass"};
+            Check(MpvTrack.Pick([dual,simplified,changed],traditional.Identity,false)==changed,
+                "manual language survives changed track ids and episode filenames");
+            Check(MpvTrack.Pick([new(1,"eng","","aac",""),new(2,"jpn","","aac","")],"",true)?.Id==2,
+                "subtitle priority does not change audio choice");
+            Check(MpvTrack.Pick([new(1,"","英语配音","aac",""),new(2,"","日语原声","aac","")],"",true)?.Id==2,
+                "preserve title-only Japanese audio");
+        }
+        finally{root.Delete(recursive:true);}
+        foreach(var failure in failures)Console.Error.WriteLine("FAIL "+failure);
+        Console.WriteLine($"Subtitle matching and selection: {count-failures.Count}/{count} passed");
+        return failures.Count==0?0:1;
+    }
+}

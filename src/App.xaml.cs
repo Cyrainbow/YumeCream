@@ -30,23 +30,14 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-#if !EMBED_MISANS
-        if(e.Args is ["--setup-misans"]){
+        if(e.Args is ["--setup-misans" or "--setup-font"]){
             ShutdownMode=ShutdownMode.OnExplicitShutdown;
             Shutdown(MiSansSetup.Run());
             return;
         }
-#endif
         // Keep the multi-resolution ICO decoder so WPF can select both HICON sizes.
         Design.ApplicationMark=Mark;
         Ui.Palette("跟随系统");
-#if PUBLIC_EDITION
-        if(e.Args is ["--setup-playback"]){
-            ShutdownMode=ShutdownMode.OnExplicitShutdown;
-            Shutdown(PlaybackSetup.Ensure(null) ? 0 : 1);
-            return;
-        }
-#endif
         Portable=File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.flag"));
 #if VERIFY
         Test=e.Args.Contains("--verify") && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ANIME_TEST_ROOT"));

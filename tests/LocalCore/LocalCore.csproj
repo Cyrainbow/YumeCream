@@ -5,10 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
-    <DefineConstants>$(DefineConstants);PUBLIC_EDITION;VERIFY;LOCAL_CORE_TEST</DefineConstants>
+    <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\local-core</NativeCoreDir>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/LocalPlayerCore.cs" />
     <Compile Include="../../src/Playback/MpvClient.cs" />
+    <EmbeddedResource Include="$(NativeCoreDir)/manifest.json" LogicalName="YumeCream.PlaybackManifest" Condition="Exists('$(NativeCoreDir)/manifest.json')" />
+    <Content Include="$(NativeCoreDir)/bin/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

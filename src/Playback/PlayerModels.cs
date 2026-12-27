@@ -1,7 +1,5 @@
 using System.IO;
-using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Windows.Input;
 
 namespace AnimeDesk;
@@ -101,21 +99,11 @@ internal sealed class PlayerPrefs
 internal sealed record MpvTrack(int Id, string Language, string Title, string Codec, string File, bool Forced = false)
 {
     public bool External => File.Length>0;
-    public string Label => GuessLabel(Language+" "+Title) is {Length:>0} label ? label : GuessLabel(Path.GetFileName(File));
-    public string Identity => $"{Label}|{External}|{Codec}|{Title}|{Id}";
+    public string Label => SubtitleLanguage.ForTrack(Language,Title,File);
+    // mpv can use the full subtitle filename as the track title. It changes by
+    // episode and should not become part of the saved season preference.
+    public string Identity => $"{Label}|{External}|{Codec}|{(External?"":Title)}|{Id}";
     public string Origin => External ? "外挂" : "内嵌";
-    public static string GuessLabel(string raw)
-    {
-        string id=raw.ToLowerInvariant().Replace('_',' ').Replace('.',' ');
-        if (Regex.IsMatch(id,@"简体|簡體|简中|簡中|\b(chs|hans|sc|gb|gbk|zh-cn|zh cn)\b")) return "简体中文";
-        if (Regex.IsMatch(id,@"繁体|繁體|繁中|\b(cht|hant|tc|big5|zh-tw|zh tw)\b")) return "繁体中文";
-        if (Regex.IsMatch(id,@"中文|国语|汉语|\b(zh|zho|chi|cmn)\b")) return "中文";
-        if (Regex.IsMatch(id,@"日[文语本]|\b(jpn|ja|jp|japanese)\b")) return "日语";
-        if (Regex.IsMatch(id,@"英[文语]|\b(eng|en|english)\b")) return "英语";
-        if (Regex.IsMatch(id,@"粤语|\byue\b")) return "粤语";
-        if (Regex.IsMatch(id,@"韩语|\b(ko|kor)\b")) return "韩语";
-        return "";
-    }
     internal static MpvTrack? Pick(List<MpvTrack> tracks, string pref, bool audio)
     {
         var key=pref.Split('|');
@@ -135,83 +123,8 @@ internal sealed record MpvTrack(int Id, string Language, string Title, string Co
             }
         }
         if (audio) return tracks.FirstOrDefault(t=>t.Label=="日语");
-        foreach(var lang in new[] { "简体中文","中文","繁体中文" })
-        {
-            var found=tracks.Where(t=>t.Label==lang).OrderBy(t=>t.Forced).FirstOrDefault();
-            if(found!=null) return found;
-        }
-        return tracks.FirstOrDefault(t=>t.External);
-    }
-}
-
-internal static class SubtitleFiles
-{
-    const string Boundary=@"(?:^|[\s._\[\(\-])";
-    const string EpisodeNumber=@"(?<number>[0-9]{1,3}(?:\.[0-9]{1,3})?)(?:v[0-9]+)?(?=$|[\s._\[\]\(\)\-]|[集话話])";
-    static readonly Regex ExplicitEpisode = new(Boundary+
-        @"(?:s(?<season>[0-9]{1,3})[\s._-]*e[\s._-]*|第\s*(?<season>[0-9]{1,3})\s*季\s*第\s*|第\s*|e(?:p(?:isode)?)?[\s._-]*)"+EpisodeNumber);
-    static readonly Regex BareEpisode = new(Boundary+EpisodeNumber);
-    static readonly Regex Separators = new(@"[\s._\[\]\(\)\-+]+");
-    static readonly Regex Descriptor = new(@"^(?:中文字幕|简体中文|繁体中文|双语|中英|中日|简体|簡體|繁体|繁體|简中|簡中|繁中|中文|日语|英语|字幕|集|话|話|"
-        +@"chs|cht|hans|hant|zh|cn|tw|hk|sc|tc|gb|gbk|big5|chi|zho|cmn|ja|jpn|jp|en|eng|english|ko|kor|"
-        +@"ass|ssa|srt|forced|signs|songs|sdh|cc|default|commentary|"
-        +@"[0-9]{3,4}[pi]|[0-9]{3,4}x[0-9]{3,4}|[0-9]{1,2}bit|[hx]26[45]|hevc|avc|av1|aac|flac|"
-        +@"web|dl|webrip|bdrip|bluray|hdr|sdr|remux|v[0-9]+|[a-f0-9]{8})$");
-    readonly record struct Episode(decimal Number, int? Season, string Title);
-
-    internal static bool IsSub(string path) => Path.GetExtension(path).ToLowerInvariant() is ".ass" or ".ssa" or ".srt";
-    static string Stem(string path) => Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
-    static bool DescriptorsOnly(string text) => Separators.Split(text).All(t=>t.Length==0 || Descriptor.IsMatch(t));
-
-    static Episode? Identify(string stem)
-    {
-        var hit=ExplicitEpisode.Matches(stem).LastOrDefault() ?? BareEpisode.Matches(stem).LastOrDefault();
-        if(hit is null || !DescriptorsOnly(stem[(hit.Index+hit.Length)..])) return null;
-        var title=stem[..hit.Index].Trim(' ','.','_','-');
-        // A bracketed release group can differ between the video and subtitle.
-        title=Regex.Replace(title,@"^\[[^\]]+\][\s._\-]*(?=[^\s._\-\[])","");
-        var key=string.Concat(title.Where(char.IsLetterOrDigit));
-        return new(decimal.Parse(hit.Groups["number"].Value,CultureInfo.InvariantCulture),
-            hit.Groups["season"].Success?int.Parse(hit.Groups["season"].Value,CultureInfo.InvariantCulture):null,key);
-    }
-
-    internal static IEnumerable<string> For(string path, CancellationToken cancel)
-    {
-        string? dir = Path.GetDirectoryName(path);
-        if (dir==null) yield break;
-        string video=Stem(path);
-        var episode=Identify(video);
-        var ranked=new List<(string path,int score)>();
-        foreach(string subDir in new[] { "", "Subs", "Subtitles", "字幕" })
-        {
-            if(cancel.IsCancellationRequested) yield break;
-            var folder=Path.Combine(dir,subDir);
-            string[] files;
-            try
-            {
-                if (!Directory.Exists(folder)) continue;
-                files=Directory.EnumerateFiles(folder).Where(IsSub).Take(3000).ToArray();
-            }
-            catch(Exception e) when(e is IOException or UnauthorizedAccessException) { continue; }
-            foreach(var file in files)
-            {
-                if (cancel.IsCancellationRequested) yield break;
-                var name=Stem(file);
-                if(name==video || (name.StartsWith(video,StringComparison.Ordinal) && "._-[ (".Contains(name[video.Length]) &&
-                    DescriptorsOnly(name[video.Length..])))
-                    ranked.Add((file,3));
-                else if(episode is Episode target && Identify(name) is Episode sub &&
-                    sub.Number==target.Number && sub.Season==target.Season &&
-                    (sub.Title=="" || sub.Title==target.Title))
-                    ranked.Add((file,sub.Title==""?1:2));
-            }
-        }
-        foreach(var group in ranked.GroupBy(v=>MpvTrack.GuessLabel(Stem(v.path))))
-        {
-            var best=group.Max(x=>x.score);
-            var winners=group.Where(x=>x.score==best).OrderBy(x=>x.path,StringComparer.OrdinalIgnoreCase).ToList();
-            if(best==3 || winners.Count==1)
-                foreach(var entry in winners) yield return entry.path;
-        }
+        return tracks.Where(t=>t.External || SubtitleLanguage.Rank(t.Label)<SubtitleLanguage.Other)
+            .OrderBy(t=>t.Forced || SubtitleLanguage.IsPartial(t.External?Path.GetFileName(t.File):t.Title))
+            .ThenBy(t=>SubtitleLanguage.Rank(t.Label)).FirstOrDefault();
     }
 }

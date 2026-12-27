@@ -35,7 +35,7 @@ internal sealed partial class Shell
         watchDelay.Tick+=(_,_)=>{
             watchDelay.Stop();
             if(!pref.WatchFolders||ending||state.Roots.Count==0)return;
-            if(scanning){QueueScan();return;}
+            if(scanning||preparingChange){QueueScan();return;}
             if(!IsVisible&&!pref.BackgroundScan)return;
             watchDirty=false;_=Import(state.Roots.ToArray(),true);
         };
@@ -68,17 +68,19 @@ internal sealed partial class Shell
             }catch(Exception){/* 本地档案保留。掉线根目录由下次重扫重新连接。 */}
         }
     }
-    async Task Import(string[] paths,bool auto=false,Season? link=null)
+    Task RescanLibraryAsync()=>Import([],rescan:true);
+    async Task Import(string[] paths,bool auto=false,Season? link=null,bool rescan=false)
     {
-        if(scanning){if(!auto)Toast("扫描还在进行，请稍后再添加。");return;}
-        if(paths.Length==0){if(!auto)SelectFolder();return;}
+        if(preparingChange||scanning){if(!auto)Toast("正在处理资料，请稍后再添加。");return;}
+        if(!rescan&&paths.Length==0){if(!auto)SelectFolder();return;}
         scanning=true;using var cts=cancelScan=new();
         if(!auto){
             toastTimer.Stop();message.Visibility=Visibility.Visible;
             message.Child=Row(Txt("正在识别本地文件…",14,"#FFFFFF"),Btn("停止",cts.Cancel,"","ghost").Pad(8,0,0,0));
         }
         try{
-            var scan=await LibraryScanner.ScanAsync(state,paths,cts.Token);
+            var scan=rescan ? await LibraryScanner.RescanAsync(state,cts.Token)
+                            : await LibraryScanner.ScanAsync(state,paths,cts.Token);
             if(ending||cts.IsCancellationRequested)return;
             if(auto && link==null && LibraryScanner.Unchanged(state,scan)){
                 ResetWatchers();
@@ -103,10 +105,10 @@ internal sealed partial class Shell
                 else Render(true);
                 Toast(report);
             }else if(IsVisible && page!="设置"&&page!="发现"&&tab!="我的评价"&&Keyboard.FocusedElement is not TextBox)Render(true);
-            if(added.Count>0&&!App.Test){
+            if(added.Count>0&&(!App.Test||hub.EnableImportTests)){
                 WarmSearch(added);
                 if(known.Count==0)_=RunAutoBackup();
-                _=hub.OnImportedAsync(added);
+                _=hub.OnImportedAsync(added,invite:!auto&&!rescan&&link==null);
             }
         }catch(OperationCanceledException){Toast("已停止扫描");}catch(Exception e){Toast("扫描未完成。"+e.Message);}
         finally{cancelScan=null;scanning=false;}
@@ -121,25 +123,46 @@ internal sealed partial class Shell
         if(player!=null){Toast("请先关闭播放窗口，再调整视频归属。");return;}
         var d=new OpenFileDialog{Filter=MovieFilter,Title="选择要关联到本季度的视频",Multiselect=true};
         if(d.ShowDialog(this)==true&&Confirm($"将 {d.FileNames.Length} 个文件关联到 {SeasonLabel(s)}？已有文件会随归属一起移动，视频本身不会更改。")){
-            BeforeChanges();_=Import(d.FileNames,false,s);
+            WithSnapshot(()=>_=Import(d.FileNames,false,s));
         }
     }
     void Play(Season s,Episode? selected=null,MediaFile? choice=null,double? at=null,bool silent=false)
     {
-        playbackIntent++;
+        if(preparingChange)return;
+        var intent=++playbackIntent;
         if(player!=null){player.Activate();return;}
         var ep=selected??Next(s);
         if(ep==null){Toast("没有可播放的视频，请先关联或检查磁盘。");return;}
         if(selected==null)choice??=ResumeCut(ep);
         var entries=s.Episodes.Where(x=>x.Kind==ep.Kind)
-            .OrderBy(x=>x.Number).Select(e=>(e,f:e==ep&&choice!=null?choice:Best(e)))
+            .OrderBy(x=>x.Number).Select(e=>(e,f:e==ep?choice??Best(e):QueueCut(e)))
             .Where(x=>x.f is {Problem:""} && (!x.f.Pending||x.e==ep)).Select(x=>(x.e,f:x.f!)).ToList();
         var index=entries.FindIndex(x=>x.e==ep);
         if(index<0){Toast(choice?.Problem??"本地视频文件不存在");return;}
-#if PUBLIC_EDITION
-        // No session, progress, history or player until the user has a verified local component.
-        if(!PlaybackSetup.Ensure(this,pref)||ending||restore||player!=null)return;
-#endif
+        // Validate once on first use, before creating a session or changing progress.
+        if(!LocalPlayerCore.IsLoaded){
+            var target=entries[index].f;
+            var path=target.Path;
+            var fingerprint=target.Fingerprint;
+            var pending=target.Pending;
+            bool Current()=>intent==playbackIntent&&!ending&&!restore&&player==null&&IsVisible&&
+                WindowState!=WindowState.Minimized&&!Dispatcher.HasShutdownStarted&&
+                state.Seasons.Contains(s)&&s.Episodes.Contains(ep)&&ep.Files.Contains(target)&&
+                target.Problem==""&&target.Path==path&&target.Fingerprint==fingerprint&&target.Pending==pending;
+            async Task PrepareAndPlay(){
+                try{
+                    var loading=LocalPlayerCore.LoadAsync();
+                    if(!loading.IsCompleted&&await Task.WhenAny(loading,Task.Delay(650))!=loading&&Current())
+                        Toast("正在准备播放器…",1200);
+                    var result=await loading;
+                    if(!Current())return;
+                    if(!result.Loaded){Toast(result.Error,5500);return;}
+                    Play(s,ep,target,at,silent);
+                }catch(Exception){if(!ending&&!restore&&player==null)Toast("暂时无法启动播放器，请重新打开 YumeCream 后再试。");}
+            }
+            _=PrepareAndPlay();
+            return;
+        }
         var items=entries.Select((x,i)=>new PlayerItem(x.f.Id,x.f.Path,s.Name,Label(x.e),
             AtEnd(x.f)?0:Math.Max(0,x.f.Position-5),
             ep.Kind=="正片" && !x.f.Pending && i+1<entries.Count && !entries[i+1].f.Pending && entries[i+1].e.Number==x.e.Number+1)).ToArray();
@@ -181,9 +204,14 @@ internal sealed partial class Shell
             finally{Show();Activate();Render(true);if(watchDirty)QueueScan();}
         };
         player=p;
-        try{p.Show();Hide();p.Activate();}
+        // A native initialization error can close the player inside Show().
+        // In that case keep the library visible so the user can recover.
+        try{p.Show();if(player==p){Hide();p.Activate();}}
         catch{player=null;Show();p.Close();throw;}
     }
+    // A continuing episode keeps its own cut. For a fresh start, honour the default.
+    static MediaFile? QueueCut(Episode episode) =>
+        ResumeCut(episode) is {Position:>0} cut && !AtEnd(cut) ? cut : Best(episode);
     void External(Season s)
     {
         var f=Best(Next(s));if(f==null){Toast("没有可播放的视频");return;}
@@ -214,7 +242,7 @@ internal sealed partial class Shell
             if(e.Files.Count>1)Add("设为默认",()=>{e.PreferredFileId=f.Id;Save();Render(true);});
             Add("调整归属",()=>{if(player==null)Correct(season,e,f);else Toast("请先关闭播放窗口。");});
             Add("定位文件",()=>{if(File.Exists(f.Path))Process.Start("explorer.exe","/select,\""+f.Path+"\"");else Toast("文件暂不可用");});
-            Add("解除关联",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}if(Confirm("只解除档案与此视频的关联，硬盘文件不会删除。再次手动导入可恢复关联。")){BeforeChanges();LibraryScanner.Detach(state,f);Save();Render(true);}});
+            Add("解除关联",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}if(Confirm("只解除档案与此视频的关联，硬盘文件不会删除。再次手动导入可恢复关联。"))WithSnapshot(()=>{LibraryScanner.Detach(state,f);Save();Render(true);});});
             line.Children.Add(row);p.Children.Add(Panel(line).Pad(0,0,0,9));
         }
         if(s==null&&p.Children.Count==0)p.Children.Add(Txt("没有需要确认的文件。",15,"Muted"));
@@ -235,9 +263,13 @@ internal sealed partial class Shell
             var plan=group.Select(x=>(file:x,number:v+(MediaNames.Parse(x.Path).Number-from.Number))).ToList();
             if(plan.Any(x=>x.number<0)){Warn("新集数包含负值，请调整起始集数。");return;}
             if(!Confirm($"把 {plan.Count} 个文件归到 {series.Text} 第 {n} 季？\\n".Replace("\\n","\n")+string.Join("\n",plan.Take(8).Select(x=>Path.GetFileName(x.file.Path)+" → "+cat.SelectedItem+" "+x.number))+"\n同一集的不同文件将作为多版本保留。"))return;
-            BeforeChanges();
-            foreach(var x in plan)LibraryScanner.Reassign(state,x.file,series.Text,n,x.number,(string)cat.SelectedItem,x.file==f&&bind.IsChecked==true);
-            var dest=state.Seasons.First(x=>Files(x).Contains(f));RemoveEmpty(s,dest);Save();win.Close();OpenDetail(dest);
+            WithSnapshot(()=>{
+                if(LibraryScanner.AmbiguousTarget(state,series.Text,n)){
+                    Warn("有多个匹配的季度，请先区分系列名，或在目标季度中选择「添加本季视频」。");return;
+                }
+                foreach(var x in plan)LibraryScanner.Reassign(state,x.file,series.Text,n,x.number,(string)cat.SelectedItem,x.file==f&&bind.IsChecked==true);
+                var dest=state.Seasons.First(x=>Files(x).Contains(f));RemoveEmpty(s,dest);Save();win.Close();OpenDetail(dest);
+            },form);
         },"","primary").Pad(0,12,0,0));win.ShowDialog();
     }
 }

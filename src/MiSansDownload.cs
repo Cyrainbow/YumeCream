@@ -1,4 +1,3 @@
-#if !EMBED_MISANS
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -117,4 +116,3 @@ internal sealed partial class LocalMiSans
         },agreement,ct);
     }
 }
-#endif

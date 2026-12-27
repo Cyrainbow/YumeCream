@@ -1,16 +1,16 @@
-#if !EMBED_MISANS
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
+using Microsoft.Data.Sqlite;
 using static AnimeDesk.Ui;
 
 namespace AnimeDesk;
 
 internal static class MiSansSetup
 {
-    // Optional installer entry. No profile lock, database, tray or system change.
+    // Optional installer entry. Never create a profile or change its settings.
     internal static int Run()
     {
         try{
@@ -18,11 +18,14 @@ internal static class MiSansSetup
             Palette("跟随系统");
             if(Design.UsesMiSans)return 0;
             if(LocalMiSans.Current.Rejected){
-                DialogFrame.Alert(null,"本机字体校验未通过。安装后可在「设置 → 关于」恢复系统字体，再重新下载。","小米 MiSans");
+                DialogFrame.Alert(null,"本机字体校验未通过。安装后可在「设置 → 关于」恢复默认字体，再重新下载。","小米 MiSans");
                 return 1;
             }
-            return Show(null,new Settings(),null)==false?1:0;
-        }catch(Exception ex) when(LocalMiSans.Recoverable(ex)){return 1;}
+            string root=App.InstalledRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            var settings=Store.SetupNetwork(root);
+            using var transfer=new FontRetry(LocalMiSans.Current,settings);
+            return Show(null,settings,transfer,null)==false?1:0;
+        }catch(Exception ex) when(LocalMiSans.Recoverable(ex)||ex is SqliteException){return 1;}
     }
 
     internal static void Open(string link,Window owner)
@@ -34,7 +37,7 @@ internal static class MiSansSetup
     }
 
     // True on success, false after a failed attempt, null when skipped.
-    internal static bool? Show(Window? owner,Settings settings,string? archive)
+    internal static bool? Show(Window? owner,Settings settings,FontRetry transfer,string? archive)
     {
         string? license=null;
         try{if(archive!=null)license=LocalMiSans.FindAgreement(archive);}
@@ -55,7 +58,7 @@ internal static class MiSansSetup
         };
         DialogFrame.Apply(dialog);
         string description=archive==null?
-            "从小米官网下载三个原版字重和许可协议，通常约 16 MB。网络不支持分段下载时，最多约 98 MB。":
+            "从小米官网下载三个原版字重和许可协议，通常约 16 MB，最多约 98 MB。网络不通时先用思源黑体，稍后自动重试并切换。可在「设置 → 关于」取消。":
             license==null?"从本机 ZIP 导入三个原版字重，并从小米官网下载许可协议（约 80 KB）。":
                 "从本机 ZIP 导入三个原版字重和同目录的许可协议，全程离线。";
         var status=Txt("仅供 YumeCream 在本机使用，不安装到 Windows。",14,"Muted",false,true).Pad(0,10,0,4);
@@ -90,9 +93,10 @@ internal static class MiSansSetup
                     status.Text=value==100?"正在校验字体…":$"正在下载  {value}%";
             });
             try{
-                using var client=online?LocalMiSans.Connect(settings):null;
-                await Task.Run(()=>LocalMiSans.Current.AcquireAsync(client,archive,license,progress,request.Token));
-                result=true;
+                var outcome=await transfer.AcquireAsync(archive,license,progress,request.Token);
+                if(outcome==FontAttempt.Saved)result=true;
+                else if(outcome==FontAttempt.Deferred)result=null;
+                else throw new IOException();
             }catch(Exception ex) when(ex is OperationCanceledException or HttpRequestException||LocalMiSans.Recoverable(ex)){
                 result=false;
                 status.Text=ex switch{
@@ -112,4 +116,26 @@ internal static class MiSansSetup
         return result;
     }
 }
-#endif
+
+public sealed partial class Store
+{
+    // The optional setup action runs before Shell exists. Read just the three
+    // connection options on upgrades so setup cannot bypass offline or proxy mode.
+    internal static Settings SetupNetwork(string root)
+    {
+        if(File.Exists(Path.Combine(root,".restore-pending.json")))return new(){Offline=true};
+        string file=Path.Combine(root,DbName);
+        if(!File.Exists(file))return new();
+        using var connection=Open(file,SqliteOpenMode.ReadOnly);
+        using var query=connection.CreateCommand();
+        query.CommandText="""
+            SELECT json_extract(payload,'$.Prefs.Offline'),
+                   json_extract(payload,'$.Prefs.ProxyMode'),
+                   json_extract(payload,'$.Prefs.ProxyEndpoint')
+            FROM records WHERE kind='library' AND id='main'
+            """;
+        using var row=query.ExecuteReader();
+        if(!row.Read()||row.GetValue(0) is not 0L||row.GetValue(1) is not string mode)return new(){Offline=true};
+        return new(){ProxyMode=mode,ProxyEndpoint=row.GetValue(2) as string??""};
+    }
+}

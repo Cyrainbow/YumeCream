@@ -1,6 +1,6 @@
 # YumeCream · Windows x64 数据库源码核验
 
-适用于 Public、默认版及 Lean。六份 NuGet 包提供五个 DLL。Microsoft.Data.Sqlite 10.0.16 本身是依赖入口，实际程序集来自 Microsoft.Data.Sqlite.Core。以下为原始文件 SHA-256。归档中的 `sources.json` 另列 NuGet 下载地址、整包 SHA-256、包内路径、源码地址及散列。
+YumeCream 的 Windows x64 安装包和便携包使用同一组数据库组件。六份 NuGet 包提供五个 DLL。Microsoft.Data.Sqlite 10.0.16 本身是依赖入口，实际程序集来自 Microsoft.Data.Sqlite.Core。以下为原始文件 SHA-256。归档中的 `sources.json` 另列 NuGet 下载地址、整包 SHA-256、包内路径、源码地址及散列。
 
 | DLL | 包版本 | SHA-256 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@
 
 ## 随包材料
 
-保留 Microsoft.Data.Sqlite 的 MIT 许可、SQLitePCLRaw 的 Apache-2.0 许可和完整 NOTICE。[Apache 软件基金会](https://www.apache.org/licenses/GPL-compatibility.html)说明 Apache-2.0 组件可以纳入 GPLv3 项目。下载成品的位置同时提供同版应用源码、数据库源码和校验值，见 [GPLv3 第 1 条和第 6 条](https://opensource.org/license/gpl-3.0)。
+保留 Microsoft.Data.Sqlite 的 MIT 许可、SQLitePCLRaw 的 Apache-2.0 许可和完整 NOTICE。[Apache 软件基金会](https://www.apache.org/licenses/GPL-compatibility.html)说明 Apache-2.0 组件可以纳入 GPLv3 项目。下载成品的位置同时提供同版应用源码、播放内核源码、数据库源码和校验值，见 [GPLv3 第 1 条和第 6 条](https://opensource.org/license/gpl-3-0)。
 
 数据库源码包另含的两个 GNU 构建脚本 `sqlite-src-3540000/autosetup/autosetup-config.guess` 和 `autosetup-config.sub` 保留上游 GPL-3.0-or-later 声明和附加许可。归档根目录的 `COPYING-GPL-3.0.txt` 提供完整许可正文。两个脚本均不进入 Windows 应用程序。
 
@@ -27,9 +27,12 @@
 从项目源码根目录执行。使用 Python 3.11+ 和 curl.exe。默认首次从 GitHub、SQLite 及 NuGet 下载到 `.work/release-db-new/cache`，只读取并验证上游数据。若已有本地 NuGet 缓存，可以在首次和后续生成命令均指定 `--packages .work/packages`，此时只从指定目录取六份包。用同样的缓存路径加 `--offline` 即可离线复建。使用 `--cache` 可另选缓存。
 
 ```powershell
-$db = '.work/release-db-new/YumeCream-0.2.12-DatabaseSources.zip'
-python -B build/database/Sources.py --version 0.2.12 --output $db
-python -B build/database/Sources.py --version 0.2.12 --verify-index $db
+$version = ([xml](Get-Content -Raw src/AnimeDesk.csproj)).Project.PropertyGroup[0].Version
+$db = "artifacts/Inputs-$version/YumeCream-$version-DatabaseSources.zip"
+python -B build/database/Sources.py --version $version --output $db
+if ($LASTEXITCODE) { throw '数据库源码打包失败' }
+python -B build/database/Sources.py --version $version --verify-index $db
+if ($LASTEXITCODE) { throw '数据库源码核验失败' }
 ```
 
 生成或复核时可追加 `--portable <便携包路径>`，逐一核查五个 DLL，可重复指定。仅复核不联网，不需要依赖缓存。它比对本项目锁文件、版本、说明、清单及固定源码目录树的散列。包名中的版本参数用于标记应用发行版本，不能单独证明便携包版本。若更新依赖或上游重新生成 ZIP，先人工核对变化和许可，再更新固定值。

@@ -33,7 +33,7 @@ using(var store=new Store(source)){
     Write(source,"images/legacy.png/more.png","nested");
     Write(source,"shots/new.png","new capture");
     store.Save(new(){Seasons=[new(){Id="new",Name="New",Draft=new string('x',4<<20)}],
-        Prefs=new(){AutoMetadata=true,AutoDiscovery=true,AutoCalendar=true,NotifyAiring=true,NotifyFinale=true,NotifyLocal=true,
+        Prefs=new(){AutoMetadata=true,ImportMetadata=true,AutoDiscovery=true,AutoCalendar=true,NotifyAiring=true,NotifyFinale=true,NotifyLocal=true,
             ProxyMode="手动",ProxyEndpoint="http://localhost:8080",External="fixture.exe",BackupFolder="example",WatchFolders=true,Resume=true}});
     store.Backup(backup);
     var folder=Directory.CreateDirectory(Path.Combine(run,"automatic")).FullName;
@@ -42,7 +42,65 @@ using(var store=new Store(source)){
     store.AutoBackup(folder);
     var current=Directory.GetFiles(folder,"YumeCream-auto-*.zip").Single();
     if(!File.Exists(old)||store.Preview(old)!=store.Preview(current))throw new Exception("Automatic backup rename failed");
+    using(var portable=new Store(Path.Combine(run,"portable"))){
+        portable.Save(new(){Seasons=[new(){Name="Portable"}]});
+        portable.AutoBackup(folder);
+        portable.AutoBackup(folder);
+        store.AutoBackup(folder);
+        var daily=Directory.GetFiles(folder,"YumeCream-auto-*.zip");
+        Assert(daily.Length==2 && File.Exists(current),"daily backups from two profiles must coexist");
+        var other=daily.Single(p=>p!=current);
+        File.WriteAllText(other,"user file");
+        try{portable.AutoBackup(folder);throw new Exception("overlapping user file was silently accepted");}
+        catch(InvalidDataException){}
+        Assert(File.ReadAllText(other)=="user file","overlapping user file overwritten");
+    }
     Console.WriteLine("PASS YumeCream automatic backup and retained legacy ZIP");
+}
+
+{
+    string data=Path.Combine(run,"rotation-data"),folder=Path.Combine(run,"rotation");
+    using var store=new Store(data);
+    var state=new LibraryState{Seasons=[new(){Name="Before"}]};
+    store.Save(state);
+    var payload=Path.Combine(data,"shots","sample.png");
+    Directory.CreateDirectory(Path.GetDirectoryName(payload)!);
+    File.WriteAllBytes(payload,new byte[2<<20]);
+    string[] Queue(bool automatic)=>Directory.GetFiles(folder,automatic?"修改前-自动-*.zip":"修改前-操作-*.zip");
+    void Snapshot(bool automatic)=>store.BackupBeforeChangeAsync(folder,automatic).GetAwaiter().GetResult();
+    Snapshot(false);
+    var original=Queue(false).Single();
+    var namedCopy=original[..^36]+Guid.NewGuid().ToString("N")+".zip";
+    File.Copy(original,namedCopy);
+    var manual=Path.Combine(folder,"修改前-20261201-030405-000.zip");
+    File.Copy(backup,manual);
+    var unrelated=original[..^36]+Guid.NewGuid().ToString("N")+".zip";
+    File.WriteAllText(unrelated,"Do not delete");
+    for(int i=1;i<=6;i++){
+        state.Seasons[0].Name="Version "+i;
+        store.Save(state);
+        Snapshot(false);
+    }
+    var before=Queue(false);
+    Assert(!File.Exists(original)&&before.Length==7&&File.Exists(namedCopy)&&
+        File.ReadAllText(unrelated)=="Do not delete"&&File.Exists(manual),"managed/manual/legacy file separation");
+    for(int i=0;i<5;i++)Snapshot(true);
+    var automatic=Queue(true);
+    Assert(automatic.Length==3&&before.All(File.Exists),"independent background and user snapshot limits");
+    using(var locked=File.Open(payload,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+        try{Snapshot(true);throw new Exception("backup succeeded with an unreadable asset");}
+        catch(IOException){}
+    }
+    try{
+        store.BackupBeforeChangeAsync(folder,true,new CancellationToken(true)).GetAwaiter().GetResult();
+        throw new Exception("cancelled snapshot ran");
+    }catch(OperationCanceledException){}
+    Assert(automatic.All(File.Exists)&&Queue(true).Length==3&&!Directory.EnumerateFiles(folder,"*.tmp").Any(),
+        "failed or cancelled snapshot rotated a good rollback point");
+    using(var restored=new Store(Path.Combine(run,"rotation-recovery"))){
+        Assert(restored.Restore(automatic[0]).Seasons.Single().Name=="Version 6","restore from managed snapshot");
+    }
+    Console.WriteLine("PASS rollback rotation, unrelated and legacy files, failed/cancelled writes, restore");
 }
 
 if (OperatingSystem.IsWindows()) {
@@ -132,7 +190,7 @@ using(var store=new Store(interrupted)){
     var state=store.Restore(backup);
     Assert(state.Seasons.Single().Id=="new","retry did not restore incoming DB");
     var settings=state.Prefs;
-    Assert(!settings.AutoMetadata&&!settings.AutoCalendar&&!settings.AutoDiscovery&&!settings.NotifyAiring&&
+    Assert(!settings.AutoMetadata&&settings.ImportMetadata==false&&!settings.AutoCalendar&&!settings.AutoDiscovery&&!settings.NotifyAiring&&
         !settings.NotifyFinale&&!settings.NotifyLocal&&!settings.Resume&&!settings.WatchFolders&&
         settings.ProxyMode=="系统"&&settings.ProxyEndpoint==""&&settings.External==""&&settings.BackupFolder=="",
         "restored JSON reenabled a sensitive option");

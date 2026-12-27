@@ -1,12 +1,32 @@
 # 项目维护与构建
 
-项目当前版本为 0.2.12。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
+项目当前版本为 0.2.18。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
 
 ## 首次协作与自动验证
 
 从当前仓库进行完整克隆。初始标签为 `v0.2.10`，唯一根提交是 `63c42095092f089e36394f3e4b60aaeb74701346`。不要将旧仓库设为新远端、批量推送引用或重写初始标签。移植修复时请审阅差异，避免引入旧的父提交。
 
-在 Windows x64 上安装 Git、Python 3.12、PowerShell 7 和 .NET SDK 10.0.405。用 PowerShell 在仓库根目录执行以下命令。离线构建需要事先还原依赖。
+### 第一次运行
+
+在 Windows x64 上准备 Git、Python 3.12 x64（含 pip）、PowerShell 7 x64、.NET SDK 10 x64（自动测试使用 10.0.405）及 .NET 10 桌面运行时。确保能从命令行运行 `python.exe`、`git.exe` 和 `curl.exe`。无需预装 Visual Studio、MiSans 或系统播放器。
+
+在 PowerShell 7 中完整克隆项目，第一次联网构建并启动开发副本。
+
+~~~powershell
+git clone https://github.com/Cyrainbow/YumeCream.git
+Set-Location YumeCream
+./build/StartDev.ps1 -InstallGuard
+~~~
+
+脚本会核对历史和许可、下载并校验思源黑体，在项目目录准备锁定的 Python 构建依赖和播放库，按锁文件还原 NuGet 包，编译并校验应用。首次编译耗时较长。已核验的播放库会复用，校验失败时先排查文件来源。不要复制旧发行目录中的 DLL。
+
+日常修改后先退出开发副本，再执行 `./build/StartDev.ps1`。只构建加 `-NoLaunch`。缓存齐备后可用 `-Offline` 离线构建，此参数不改变应用内的网络设置。开发副本包含验证入口，仅用于调试，片库在 `.work/dev/app/Data`，可选字体在 `.work/dev/app/verification-local`，请保留同目录的 `portable.flag`。这些目录不会进入版本库。
+
+### 推送与自动验证
+
+请先在 [GitHub 邮箱设置](https://github.com/settings/emails) 复制自己账号的 `noreply` 地址，再用 `git config --local user.email "替换成该地址"` 配置当前克隆。避免使用真实邮箱。在[协作指南](CONTRIBUTING.md)查看分支和审核流程。
+
+以下命令可分别用于更新检查脚本、运行测试和比对当前已提交源码。请先运行上述开发脚本准备依赖。
 
 ~~~powershell
 ./build/EnableSourceGuard.ps1
@@ -15,10 +35,9 @@
 ./build/SourceDraft.ps1 -Directory artifacts/source-check
 ~~~
 
-- 第一条命令只为本地仓库安装推送前检查。它检查待推送提交的历史起点、文件类型、二进制资源和部分敏感信息。仓库移动或检查脚本升级后请重新安装。已有自定义钩子时须手动整合。其他克隆和跳过钩子的推送不受保护，请在推送前自行查看暂存差异和目标引用。云端检查发生在推送后。
-- 指向 `main` 的合并请求和合并后的主线提交都会触发 [Windows 工作流](.github/workflows/windows.yml)。它检查第三方声明、片库、离线资料、播放组件校验、备份恢复及导出，构建 Public 两种包，并逐文件核对源码包和提交。必需检查名称是 `Windows build, offline tests and source integrity`，如需改名请同步更新仓库的主分支规则。
+- 第一条命令只为本地仓库安装推送前检查。它检查历史起点、提交邮箱、提交说明、文件类型、二进制资源和部分敏感信息。仓库移动或检查脚本升级后请重新安装。已有自定义钩子时须手动整合。其他克隆和跳过钩子的推送不受保护，请在推送前自行查看暂存差异和目标引用。云端检查发生在推送后。
+- 指向 `main` 的合并请求和合并后的主线提交都会触发 [Windows 工作流](.github/workflows/windows.yml)。它检查第三方声明、片库、离线资料、播放组件校验、备份恢复及导出，从锁定源码编译 mpv 和 FFmpeg，生成安装包和便携包，并逐文件核对源码包和提交。必需检查名称是 `Windows build, offline tests and source integrity`，如需改名请同步更新仓库的主分支规则。
 - 合并前解包比较安装版和便携版，不运行安装程序。合并后在临时 Windows 主机上实际安装、重装、比对便携包、验证旧组件保护并卸载，检查测试资料是否保留。公开仓库的工作流不会上传成品或发布版本。
-- 在私有库的 Actions 中打开 YumeCream Windows，使用 Run workflow 选择 main 并勾选打包。通过前述检查后，临时 Windows 主机将编译 FFmpeg 和 libmpv，分别生成 Personal 与 Lean 的安装包和便携包，在临时主机上静默安装，对照便携包逐文件比对实际安装结果，用合成视频做软件解码测试。还会覆盖安装、检查不兼容的升级、卸载并核对模拟资料。摘要记录包的 SHA-256。测试后不保留二进制包。显卡、标准账户和交互式安装测试需另行执行。工作流只有读取仓库权限，不创建标签、Release 或改变仓库可见性。
 
 ## 代码地图
 
@@ -28,7 +47,7 @@
 | src/Shell.cs、Ui.cs、Pages.cs、Collection.cs | 导航、背景、首页、详情、剧集、收藏、筛选、观看历史与统计 |
 | src/Design.cs、SoftBorder.cs、WindowFrame.cs、DialogFrame.cs | 字体、控件与外窗连续曲线、窗口缩放、任务栏边界、弹窗框架 |
 | src/SharpText.cs、TextRaster.cs | 非编辑文字的原生排版、分级轮廓采样、按 DPI 更新和字形覆盖率缓存 |
-| src/Fonts | 本地构建用的小米 MiSans 原版字体，源码压缩包不含字体二进制文件，来源与校验见[字体说明](src/Fonts/README.md) |
+| src/Fonts | 内置思源黑体、可选的 MiSans 导入与校验，源码压缩包不含字体二进制文件，来源与校验见[字体说明](src/Fonts/README.md) |
 | src/Actions.cs、Media.cs、Preferences.cs | 档案与图片编辑、导入监控、播放事件接入、备份与设置 |
 | src/Library | 文件识别、分组、路径迁移、搜索、有效观看时段、SQLite 与 ZIP 校验、导出 |
 | src/Playback | libmpv 原生调用、视频子窗口和独立悬浮控件、字幕音轨、输入与预览 |
@@ -40,11 +59,11 @@
 
 ## 本地构建
 
-默认安装版和便携版共用自编 FFmpeg、libmpv 和锁定的 MSYS2 UCRT64 运行库，内嵌三个 MiSans 字重，随包提供 .NET 10 桌面运行时。用户无需单独安装字体、播放内核或 .NET。开发时也可以使用[依赖本机运行时的测试版](build/native/README.md)。
+安装包和便携包共用一个应用和同一套自编播放库。两者都依赖 .NET 10 桌面运行时 x64，构建不需要 MiSans。`CheckWindows.ps1` 和 `Release.ps1` 会从 Adobe 仓库获取并核验思源黑体，离线构建请事先按[字体说明](src/Fonts/README.md)准备。
 
 在 Windows x64 下准备 .NET 10 SDK、PowerShell 7、Python 3.12、zstandard、pefile 和 curl.exe。打包和验证还需要 NSIS 3.13、7-Zip，以及可用 libx264、libx265、libaom 和 AAC 生成测试视频的 ffmpeg.exe。项目可使用本地的 `.tools/dotnet` 和 `.tools/nsis`。项目源码 ZIP 不含这些工具、编译后的依赖和 NuGet 缓存。
 
-在项目根目录使用 PowerShell 7。首次构建需要联网取得上游源码、MSYS2 软件包、字体和 NuGet 依赖。以下环境变量仅在本次进程有效。
+在项目根目录使用 PowerShell 7。首次构建需要联网取得上游源码、MSYS2 软件包和 NuGet 依赖。以下环境变量仅在本次进程有效。
 
 ~~~powershell
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
@@ -54,13 +73,13 @@ $env:DOTNET_CLI_HOME=Join-Path $PWD '.work'
 $env:NUGET_PACKAGES=Join-Path $PWD '.work/packages'
 $dotnet=if(Test-Path .tools/dotnet/dotnet.exe){(Resolve-Path .tools/dotnet/dotnet.exe).Path}else{(Get-Command dotnet.exe).Source}
 $env:DOTNET_ROOT=Split-Path -Parent $dotnet
+./build/get-mpv.ps1  # 已有完整的 artifacts/local-core 时跳过
+./build/PrepareFonts.ps1
 & $dotnet restore src/AnimeDesk.csproj --locked-mode --packages .work/packages
 & $dotnet build src/AnimeDesk.csproj -c Release --no-restore
 ~~~
 
-上面是 Public 构建。只有在本机打包 Personal 时才需要准备内嵌资源。此时先阅读[小米官方许可](https://hyperos.mi.com/font/zh/download/)。`get-misans.ps1` 从小米官网下载并核验字体，已有官方压缩包时可传入 `-Archive`。详见[字体说明](src/Fonts/README.md)。
-
-`get-mpv.ps1` 调用 `build/native/core.py`，默认在 `artifacts/local-core` 生成内核、清单和许可材料。已有核验过的内核时可跳过此步。重编时应选新目录，缓存齐备可加 `-Offline`。如自定义目录，在直接调用 `dotnet build` 时以 `-p:PublicEdition=false -p:NativeCoreDir=绝对路径` 指明同一目录，正式打包则用 `-CoreDir`。详见[内核构建说明](build/native/README.md)和[第三方声明](THIRD-PARTY.md)。
+`get-mpv.ps1` 调用 `build/native/core.py`，默认在 `artifacts/local-core` 生成内核、清单和许可材料。已有核验过的内核时可跳过此步。重编时应选新目录，缓存齐备可加 `-Offline`。如自定义目录，在直接调用 `dotnet build` 时以 `-p:NativeCoreDir=绝对路径` 指明同一目录，正式打包则用 `-CoreDir`。详见[内核构建说明](build/native/README.md)和[第三方声明](THIRD-PARTY.md)。
 
 应用图标可以用 pwsh -STA -File build/icon.ps1 重建。见 [A4 原稿与图标生成](src/Art/README.md)。
 
@@ -73,18 +92,27 @@ $env:DOTNET_ROOT=Split-Path -Parent $dotnet
 
 
 ~~~powershell
+& $dotnet run --project tests/FontRetry -c Release
 & $dotnet run --project tests/LibraryChecks -c Release
 & $dotnet run --project tests/MetadataChecks -c Release
+& $dotnet run --project tests/Playback -c Release -- --subtitles
 $media = & ./tests/Playback/samples.ps1
 & $dotnet run --project tests/Playback -c Release -- $media
 $long = & ./tests/Playback/samples.ps1 -Long
 & $dotnet run --project tests/Playback -c Release -- --long $long (Join-Path $PWD '.work/long-video')
+$hdr = & ./tests/Playback/samples.ps1 -HdrLong
+& $dotnet run --project tests/Playback -c Release -- --av $hdr (Join-Path $PWD '.work/av') 360
+& ./tests/NativeCore/BundledPlayback.ps1 -Keep
 & ./tests/RunShellChecks.ps1 -Keep
 & ./tests/RunShellChecks.ps1 -DialogsOnly -Keep
 & ./tests/RunShellChecks.ps1 -PerformanceOnly -Keep
 & ./tests/RunDpiChecks.ps1 -Keep
 & ./tests/RunScaleChecks.ps1
 ~~~
+
+`--subtitles` 在临时目录创建字幕命名样例，测试季集匹配、语言排序和多部作品混放，不加载播放组件。`BundledPlayback.ps1` 在独立目录中用同一套内核构建带测试入口的程序，启动两个进程。同一套字幕用例通过后，用合成视频验证导入、四条字幕的优先级与手选记忆、原分辨率带字和无字 PNG 的像素差异、SQLite 续播和自动连播。可传 `-CoreDir` 指向刚编译的播放库。正式程序不编入测试入口。
+
+`--av` 在真实桌面上检查 90 分钟 HEVC Main10 样片的 BT.2020/PQ 信息、跨屏控件边界、长距离跳转和指定秒数内的音画时钟。播放窗口会短暂移到各显示器。默认使用空音频输出。换成 `--av-device` 可通过 Windows WASAPI 播放无声轨，测试播放器本身也会静音。两种测试都无法据此判断扬声器实际延迟、显示器峰值亮度或整片连续播放的表现。
 
 对已解压的便携版，可将程序目录传给独立启动检查，例如 `python -X utf8 tests/StartupChecks.py artifacts/portable-check/YumeCream --expect-animation`。此项测试另需 Windows Python、Pillow 和 NumPy，正式程序不依赖 Python。可追加 `--theme 深灰`、`--startup-page 番剧库` 或 `--maximized`。关闭了系统动画时省略 `--expect-animation`。仅复制程序组件到临时私有桌面，逐帧记录 PrintWindow 结果，窗口坐标和采样 JSON 留在 `.work/startup-tests`。不能据此推断采样间隔内的全部显示帧。
 
@@ -94,7 +122,7 @@ $long = & ./tests/Playback/samples.ps1 -Long
 
 RunScaleChecks.ps1 分别为 100、1,000、5,000、10,000 个模拟季度启动建库与重读进程，按每季 12 集生成记录。测试归并、保存、搜索及离屏布局，1,000 季另用隐藏窗口测试滚动、返回、收藏、展开历史和加载 100 张本地测试 JPEG。在已配置原始字体的旧版源码根目录上可传入 -SourceRoot 对比基础项目。每次使用独立临时目录，按需指定 -OutputRoot。
 
-[备份恢复专项](tests/BackupChecks/README.md) 单独测试强制结束、锁定和空间不足，以及旧版档案恢复。只在测试副本中运行。代码地图和验证说明随源码交付。规划中的可选功能见[后续功能备忘](设计评审/12-后续功能备忘.md)。
+[备份恢复专项](tests/BackupChecks/README.md) 单独测试强制结束、锁定和空间不足，以及旧版档案恢复。只在测试副本中运行。协作分工和任务状态见[协作指南](CONTRIBUTING.md)。
 
 需要重新核对真实公开数据时，运行下列可选联网测试。它使用测试片名与公开编号，先验证无效代理不会回退，另外可测试已有回环代理与直连。不会自动启动代理或改写系统配置。API 内容随时间变化，应重新判断失败断言是接口变化还是程序回归。
 
@@ -104,18 +132,7 @@ RunScaleChecks.ps1 分别为 100、1,000、5,000、10,000 个模拟季度启动�
 
 ## 构建和验证正式包
 
-默认是 Public，无需准备播放内核、字体或自带运行时。选择全新的成品目录。只有全新工作区需要先运行 `./build/PrepareNsis.ps1`。
-
-~~~powershell
-$out = 'artifacts/Public-0.2.12'
-& ./build/Release.ps1 -Public -Dotnet $dotnet -OutputDir $out
-& ./tests/NativeCore/VerifyPackages.ps1 -Public -PackageDir $out
-& ./packaging/source.ps1 -OutputDir $out
-python -B build/database/Sources.py --version 0.2.12 --output "$out/YumeCream-0.2.12-DatabaseSources.zip"
-& ./build/PublicAssets.ps1 -OutputDir $out
-~~~
-
-完整的源码校验需要包含独立起始历史的干净克隆。单独使用源码包时可直接构建和验证成品。内置播放器的本机获取、离线测试及自用构建见[打包文档](packaging/README.md)。`Release.ps1` 从项目读取版本号，支持用 `-MakeNsis` 指向 makensis.exe。
+选择新的输出目录，按[打包说明](packaging/README.md)生成、核对安装包和便携包以及对应的三份源码。完整的源码校验需要保留项目历史的干净克隆。只有源码包时仍可构建和验证程序。`Release.ps1` 从项目读取版本号，支持用 `-MakeNsis` 指向 makensis.exe。
 
 需要测试交互窗口时，在隔离桌面上执行 `./tests/WindowChecks.ps1 -AppDir ./src/bin/Release/net10.0-windows/win-x64`。请先完成上面的普通 Release 编译。
 
@@ -134,7 +151,3 @@ python -B build/database/Sources.py --version 0.2.12 --output "$out/YumeCream-0.
 ## 源码包与说明
 
 项目源码包会收录已经人工核对的界面截图。新图片必须在独立离线片库中实拍，逐张检查内容，核查图片来源和隐私后，在 `build/SourceGuard.py` 中登记路径和 Git 对象 ID，并加入 `packaging/source.ps1` 的明确清单。任何其他 PNG 文件或替换截图都会被拒绝。更新 `docs/RELEASE.md` 时应保持标题版本与应用一致。提交前确认本机已运行新版 `./build/EnableSourceGuard.ps1`。
-
-## 私有构建
-
-`build/New-PrivateDraft.ps1` 是带有自编内核的内部打包工具，与 Public 流程隔离。公开版仅使用上文核验过的五项文件。版本号变化时同步更新 `docs/RELEASE.md`。

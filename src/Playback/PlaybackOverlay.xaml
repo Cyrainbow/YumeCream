@@ -4,7 +4,7 @@
         xmlns:ui="clr-namespace:AnimeDesk"
         AllowsTransparency="True" WindowStyle="None" Background="Transparent"
         ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False"
-        Foreground="#FAFAFB" FontFamily="{x:Static ui:Design.Font}" FontSize="14"
+        Foreground="#FAFAFB" FontFamily="{DynamicResource UiFont}" FontSize="14"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         AllowDrop="True">
   <Window.Resources>
@@ -30,8 +30,8 @@
       </Setter>
     </Style>
     <Style TargetType="Button">
-      <Setter Property="FontFamily" Value="{x:Static ui:Design.Font}"/>
-      <Setter Property="FontWeight" Value="{x:Static ui:Design.Regular}"/>
+      <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
+      <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -88,8 +88,8 @@
     <Style TargetType="ToolTip">
       <Setter Property="ui:Design.ScalePopup" Value="True"/>
       <Setter Property="Foreground" Value="White"/>
-      <Setter Property="FontFamily" Value="{x:Static ui:Design.Font}"/>
-      <Setter Property="FontWeight" Value="{x:Static ui:Design.Regular}"/>
+      <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
+      <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="HasDropShadow" Value="False"/>
       <Setter Property="MaxWidth" Value="420"/>
@@ -173,7 +173,7 @@
           <Button x:Name="MaxButton" Style="{StaticResource Icon}" Content="&#xE922;" ToolTip="最大化或还原" FontSize="13"/>
           <Button x:Name="CloseButton" Style="{StaticResource Icon}" Content="&#xE8BB;" ToolTip="关闭" FontSize="13"/>
         </StackPanel>
-        <ui:SharpText x:Name="Caption" Foreground="White" FontSize="18" FontWeight="{x:Static ui:Design.Emphasis}" Margin="15,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
+        <ui:SharpText x:Name="Caption" Foreground="White" FontSize="18" FontWeight="{DynamicResource UiEmphasis}" Margin="15,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False"/>
       </DockPanel>
     </Grid>
     <ui:SoftBorder x:Name="Bar" Style="{StaticResource Glass}" CornerRadius="20" Margin="25,0,25,18" VerticalAlignment="Bottom" Padding="16,8,16,12">

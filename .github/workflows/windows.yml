@@ -5,11 +5,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      packages:
-        description: Build and test both Windows packages in a temporary private runner
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -29,7 +24,7 @@ jobs:
   checks:
     name: Windows build, offline tests and source integrity
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,27 +34,49 @@ jobs:
         with:
           python-version: '3.12'
       - name: Reject old history or unintended files
-        run: python -B build/SourceGuard.py
+        run: |
+          python -B build/SourceGuard.py
+          if ($LASTEXITCODE) { throw 'Review source guard results.' }
+          python -B tests/SourceGuardChecks.py
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.405'
+      - name: Install pinned build and test tools in the disposable runner
+        run: |
+          # Pin the SDK for the offline native test harness even on hosts with newer SDKs.
+          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+          if ($LASTEXITCODE -or (dotnet --version) -ne '10.0.405') { throw 'Unexpected SDK' }
+          python -m pip install --only-binary=:all: --no-deps --require-hashes -r build/native/ci-requirements.txt
+          if ($LASTEXITCODE) { throw 'Build dependencies missing' }
+          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if ($LASTEXITCODE) { throw 'Test encoder missing' }
+          Copy-Item -LiteralPath $ff -Destination "$env:RUNNER_TEMP/ffmpeg.exe"
+          $env:RUNNER_TEMP | Out-File -FilePath $env:GITHUB_PATH -Append
+          ./build/PrepareNsis.ps1
+          Get-Command 7z.exe -ErrorAction Stop | Out-Null
+      - name: Rebuild the locked native libraries
+        run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
       - name: Compile WPF, test library, metadata and backup recovery
         run: ./build/CheckWindows.ps1
-      - name: Check the public player with no installed component or network
+      - name: Verify a collaborator can build the isolated development copy
+        run: ./build/StartDev.ps1 -NoLaunch -InstallGuard
+      - name: Check font consent, retries and offline behavior
+        run: dotnet run --project tests/FontRetry/FontRetry.csproj -c Release
+      - name: Check missing and modified files, DLL loading and real decoding
         run: dotnet run --project tests/LocalCore/LocalCore.csproj -c Release
-      - name: Build the Public installer and portable archive
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
-        run: |
-          ./build/PrepareNsis.ps1
-          ./build/Release.ps1 -Public -OutputDir artifacts/public
-      - name: Compare the unpacked installer and portable files before merging
-        if: github.event_name == 'pull_request'
-        run: ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/public -Public
-      - name: Test Public setup, portable files and profile retention on a disposable Windows host
-        if: github.event_name == 'push' && github.repository == 'Cyrainbow/YumeCream' && github.ref == 'refs/heads/main'
+      - name: Play offline, switch subtitles, save both PNGs and resume after restart
+        run: ./tests/NativeCore/BundledPlayback.ps1
+      - name: Build one Windows payload for Setup and Portable
+        run: ./build/Release.ps1 -OutputDir artifacts/candidate
+      - name: Compare installer and portable files and exercise the bundled player
+        run: ./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/candidate
+      - name: Reject altered or incomplete packages and obsolete release layouts
+        run: ./tests/ReleaseGuard.ps1 -PackageDir artifacts/candidate
+      - name: Check setup, reinstall, uninstall and profile retention on the hosted runner
+        if: github.event_name != 'pull_request' && github.repository == 'Cyrainbow/YumeCream' && github.ref == 'refs/heads/main'
         env:
           HOSTED_ENVIRONMENT: ${{ runner.environment }}
-        run: ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/public -Public
+        run: ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/candidate
       - name: Assemble source and match every file to the commit
         run: |
           ./packaging/source.ps1 -OutputDir artifacts/source
@@ -74,50 +91,3 @@ jobs:
             artifacts/source/DRAFT.md
           if-no-files-found: error
           retention-days: 1
-
-  packages:
-    name: Rebuild mpv and FFmpeg, verify Setup and Portable
-    if: github.event_name == 'workflow_dispatch' && inputs.packages && github.event.repository.private && github.ref == 'refs/heads/main'
-    needs: checks
-    runs-on: windows-2025
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.405'
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install pinned build and test tools in the disposable runner
-        run: |
-          # Pin the SDK for the offline native test harness even on hosts with newer SDKs.
-          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
-          if ($LASTEXITCODE -or (dotnet --version) -ne '10.0.405') { throw 'Unexpected SDK' }
-          python -m pip install --only-binary=:all: --no-deps --require-hashes -r build/native/ci-requirements.txt
-          if ($LASTEXITCODE) { throw 'Build dependencies missing' }
-          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
-          if ($LASTEXITCODE) { throw 'Test encoder missing' }
-          Copy-Item -LiteralPath $ff -Destination "$env:RUNNER_TEMP/ffmpeg.exe"
-          $env:RUNNER_TEMP | Out-File -FilePath $env:GITHUB_PATH -Append
-          ./build/PrepareNsis.ps1
-          ./build/get-misans.ps1
-          Get-Command 7z.exe -ErrorAction Stop | Out-Null
-      - name: Rebuild the locked native libraries
-        run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
-      - name: Create Setup and Portable for both runtime options
-        run: |
-          ./build/Release.ps1 -Personal -OutputDir artifacts/candidate
-          ./build/Release.ps1 -OutputDir artifacts/lean -Lean
-      - name: Install both editions, compare installed files, test playback, reinstall and remove
-        timeout-minutes: 10
-        env:
-          HOSTED_ENVIRONMENT: ${{ runner.environment }}
-        run: ./tests/NativeCore/InstallerCI.ps1 -PackageDir artifacts/candidate -LeanDir artifacts/lean
-      - name: Write checksums without publishing the packages
-        run: |
-          Get-ChildItem artifacts/candidate,artifacts/lean -File | Get-FileHash |
-            ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } |
-            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

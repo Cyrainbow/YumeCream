@@ -263,12 +263,44 @@ internal sealed partial class Shell
                 }
                 Print("PASS RESTART");Close();return;
             }
+            // Simulate a slow destination, then cancel the pending operation.
+            var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            backupTask=gate.Task;
+            int changes=0;
+            WithSnapshot(()=>changes++);
+            await Task.Delay(450);
+            Require(preparingChange && !pageHost.IsEnabled && captionLayer.IsEnabled &&
+                message.IsVisible && message.Child is StackPanel && changes==0,"backup pending keeps window controls and cancellation available");
+            var cancel=Descendants(message).OfType<Button>().Single();
+            cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(100);
+            Require(!preparingChange && changes==0 && pageHost.IsEnabled && !message.IsVisible &&
+                backupTask is {IsCompleted:false},"cancel leaves data unchanged and restore still gated");
+            gate.SetResult();
+            try{await backupTask!;}catch(OperationCanceledException){}
+            // Exercise the actual ZIP writer, not just the simulated pending task.
+            var cache=Directory.CreateDirectory(Local("cache"));
+            var sampleAsset=Path.Combine(cache.FullName,Guid.NewGuid().ToString("N")+".img");
+            using(var asset=new FileStream(sampleAsset,FileMode.CreateNew,FileAccess.Write))asset.SetLength(64L<<20);
+            try{
+                var timer=Stopwatch.StartNew();
+                WithSnapshot(()=>changes++);
+                await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.Input);
+                var inputMs=timer.Elapsed.TotalMilliseconds;
+                Require(preparingChange && changes==0,"dispatcher accepts input while archiving 64 MiB");
+                for(int i=0;i<600&&preparingChange;i++)await Task.Delay(16);
+                Print($"Backup 64 MiB: input={inputMs:F1}ms total={timer.Elapsed.TotalMilliseconds:F1}ms");
+                Require(!preparingChange && changes==1 && Directory.EnumerateFiles(Local("backups"),"*.zip").Any(),
+                    "backup success applies a change exactly once");
+            }finally{File.Delete(sampleAsset);}
             var resumeFile=new MediaFile{UpdatedUtc=DateTime.UtcNow,Duration=5400,Position=4100};
             var firstEp=new Episode{Number=1,Files=[resumeFile,new(){UpdatedUtc=DateTime.UtcNow.AddHours(-2),Position=90}]};
             firstEp.PreferredFileId=firstEp.Files[1].Id;
             var secondEp=new Episode{Number=2,Files=[new(){Pending=true}]};
             var sampleSeason=new Season{Episodes=[firstEp,secondEp]};
             var mini=new LibraryState{Seasons=[sampleSeason]};
+            Require(QueueCut(firstEp)==resumeFile && Best(firstEp)==firstEp.Files[1],
+                "automatic continuation uses the unfinished cut without changing explicit episode preference");
             Require(StartupTarget(mini)?.File==resumeFile,"startup uses exact watched cut even after one hour");
             resumeFile.Problem="文件已变化";
             Require(StartupTarget(mini)==null,"no automatic fallback to another cut after loss");

@@ -1,0 +1,37 @@
+"""Check commit privacy without creating commits or changing the local Git config."""
+from pathlib import Path
+import importlib.util
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location('guard', Path(__file__).resolve().parents[1] / 'build/SourceGuard.py')
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+PRIVATE = b'contributor' + b'@example.org'
+PUBLIC = b'42+contributor@users.noreply.github.com'
+
+
+class PrivacyChecks(unittest.TestCase):
+    def verify(self, author=PUBLIC, committer=b'noreply@github.com', message=b'Build test'):
+        entry = b'\0'.join([b'0' * 40, author, committer, message, b''])
+        with patch.object(guard, 'git', return_value=entry):
+            guard.check_commits('HEAD')
+
+    def test_github_merge_and_bot(self):
+        self.verify()
+        self.verify(committer=b'1+github-actions[bot]@users.noreply.github.com',
+                    message=b'Co-authored-by: Example <' + PUBLIC + b'>')
+
+    def test_reject_without_logging_personal_info(self):
+        for item in [dict(author=PRIVATE), dict(committer=PRIVATE),
+                     dict(message=b'Co-authored-by: Example <' + PRIVATE + b'>'),
+                     dict(message=b'ghp' + b'_' + b'A' * 36),
+                     dict(message=b'/'.join([b'C:', b'Users', b'Example', b'project']))]:
+            with self.assertRaises(SystemExit) as error:
+                self.verify(**item)
+            self.assertNotIn(PRIVATE.decode(), str(error.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

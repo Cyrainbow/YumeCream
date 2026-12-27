@@ -32,6 +32,7 @@ internal static class TextRaster
         }
     }
     [ThreadStatic] static Store? local;
+    internal static void Clear()=>local=null;
     static Store Cache=>local??=new Store();
     internal static (long Hits,long Misses,int Count,int Bytes) Stats=>(Cache.Hits,Cache.Misses,Cache.Entries.Count,Cache.Bytes);
 

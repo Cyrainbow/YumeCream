@@ -45,8 +45,16 @@ function Invoke-ScaleProcess([string]$File,[string[]]$Arguments) {
 try {
     $includeInteractions=!$SourceRoot
     if(!$SourceRoot){$SourceRoot=$Root}
-    Get-ChildItem -LiteralPath (Join-Path $SourceRoot 'src') | Where-Object Name -NotIn @('bin','obj','Data','native') |
+    Get-ChildItem -LiteralPath (Join-Path $SourceRoot 'src') | Where-Object Name -NotIn @('bin','obj','Data','native','Fonts') |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $run 'src') -Recurse }
+    if(Test-Path -LiteralPath (Join-Path $SourceRoot 'src/Fonts/UiFonts.props')){
+        & "$PSScriptRoot/CopyTestFonts.ps1" -Root $SourceRoot -Work $run
+    } elseif(!$includeInteractions) {
+        # A pre-0.2.18 reference checkout may not have any embedded resources.
+        $fontDir=[IO.Directory]::CreateDirectory((Join-Path $run 'src/Fonts'))
+        Get-ChildItem -LiteralPath (Join-Path $SourceRoot 'src/Fonts') -File -Filter '*.cs' |
+            Copy-Item -Destination $fontDir.FullName
+    } else {throw 'Missing src/Fonts/UiFonts.props'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ScaleVerify.cs') -Destination (Join-Path $run 'tests/ShellVerify.cs')
     if($includeInteractions){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ScaleInteractions.cs') -Destination (Join-Path $run 'src/ScaleInteractions.cs')

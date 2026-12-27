@@ -32,7 +32,9 @@ s.Episodes.Add(new(){Number=999,Files=[new(){Pending=true}]});
 Check(BgmMerge.Exact(s,[new(){Id=7,Name=s.Series,Total=12}])==7,"unassigned files not used for episode bound");
 s.Episodes.RemoveAt(1);
 await MetadataFailures.Run(root,Check);
+await BangumiThrottleChecks.Run(root,Check);
 MetadataExtras.Run(root,Check);
+SeasonLinkChecks.Run(root,Check);
 BgmMerge.Apply(s,a,root,true);
 Check(s.Name=="手写" && s.Summary=="自定义简介" && s.Cover=="images/custom.jpg" && s.Rating==10 && s.Status=="看完","manual metadata intact");
 void UiChecks()
@@ -56,7 +58,7 @@ api.Reset();
 var bad=await api.ProbeAsync(false,default);
 Check(bad.Contains("暂不可用"),"unavailable proxy not bypassed");
 p.ProxyMode="系统";
-api.Reset();
+api.Reset();api.ClearNetworkFailure();
 if(args.Contains("--custom"))
 {
     var endpoint=HttpClient.DefaultProxy.GetProxy(new Uri("https://api.bgm.tv/"));
@@ -92,7 +94,7 @@ Check(board.Items.Count>0 && rank.Items[0].Rank>0 && season.Items.All(i=>i.Year=
 p.ProxyMode="自定义";p.ProxyEndpoint="http://127.0.0.1:1";api.Reset();
 try {await catalog.BoardAsync("calendar",default);throw new InvalidDataException("unexpected connection");}
 catch(HttpRequestException){Check(catalog.Cached("calendar")?.UpdatedUtc==board.UpdatedUtc,"failed refresh retained last calendar");}
-p.ProxyMode="系统";api.Reset();
+p.ProxyMode="系统";api.Reset();api.ClearNetworkFailure();
 using(var cancel=new CancellationTokenSource())
 {
     var task=catalog.LoadAsync(400602,cancel.Token);

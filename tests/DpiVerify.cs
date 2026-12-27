@@ -21,38 +21,39 @@ internal static class DpiEntry
         App.Root=Path.GetFullPath(path);
         using var log=new StreamWriter(Local("dpi.log")){AutoFlush=true};
         try {
-#if !EMBED_MISANS
+            var app=new App();
+            app.InitializeComponent();
+            Palette("浅灰");
             if(args[1]=="--font-checks"){
                 VerifyFontImport(args.ElementAtOrDefault(2),args.ElementAtOrDefault(3));
                 log.WriteLine("PASS invalid font archives, staging cleanup and existing file protection");
-                if(args.Length>3)log.WriteLine("PASS offline replay of Xiaomi ranges, full response, cancellation, bad data and legacy migration");
+                if(args.Length>3)log.WriteLine("PASS Xiaomi replay, cancellation, malformed data, migration and live switch to MiSans");
                 return 0;
             }
             if(args[1]=="--check-reset"){
                 if(Design.UsesLocalMiSans||Directory.Exists(Path.Combine(AppContext.BaseDirectory,"verification-local","YumeCream","LocalFonts","4.009")))
                     throw new InvalidOperationException("Imported font still present after reset.");
-                log.WriteLine("PASS restored system font after restart");
+                if(!Design.UsesSourceHanSans)throw new InvalidOperationException("Source Han Sans missing after reset.");
+                log.WriteLine("PASS restored embedded Source Han Sans after restart");
                 return 0;
             }
-            if(Design.UsesLocalMiSans!=args.Contains("--expect-local"))throw new InvalidOperationException("Unexpected font source.");
-#endif
-            var app=new App();
-            app.InitializeComponent();
-            Palette("浅灰");
+            bool expectLocal=args.Contains("--expect-local");
+            if(Design.UsesLocalMiSans!=expectLocal||Design.UsesSourceHanSans==expectLocal)
+                throw new InvalidOperationException("Unexpected font source.");
             double scale=args[1] switch {"100"=>1,"125"=>1.25,"150"=>1.50,_=>throw new ArgumentException("Invalid scale")};
             var shell=new Shell();
             int zoom=int.Parse(args.Skip(2).FirstOrDefault(x=>int.TryParse(x,out _))??"100");
             shell.ApplyTestZoom(zoom);
             int count=shell.TestDpi(log,args.Contains("--images"),scale);
             if(count!=100)throw new InvalidOperationException($"Only {count}/100 frames passed.");
-#if !EMBED_MISANS
-            if(args.Contains("--restore-fonts"))LocalMiSans.Current.RestoreSystem();
-#endif
+            if(args.Contains("--restore-fonts")){
+                VerifyLiveChange(false,LocalMiSans.Current.RestoreSystem,scale);
+                log.WriteLine("PASS live reset to embedded Source Han Sans");
+            }
             log.WriteLine($"PASS {count} DPI views");
             return 0;
         } catch(Exception ex){ log.WriteLine("FAIL "+ex);return 1; }
     }
-#if !EMBED_MISANS
     static void VerifyFontImport(string? archive,string? license)
     {
         static void Reject(Action attempt)
@@ -80,8 +81,46 @@ internal static class DpiEntry
         if(archive==null||license==null)return;
         if(Design.UsesLocalMiSans)throw new InvalidOperationException("Expected a fresh font cache.");
         VerifyAcquisition(archive,license);
-        LocalMiSans.Current.AcquireAsync(null,archive,license,null,default).GetAwaiter().GetResult();
-        if(Design.UsesLocalMiSans)throw new InvalidOperationException("Font cache changed before restart.");
+        VerifyLiveChange(true,()=>LocalMiSans.Current.AcquireAsync(null,archive,license,null,default).GetAwaiter().GetResult());
+    }
+
+    // Keep the same live visual tree through the change. Rendering a new page
+    // would miss stale WPF resource references, weights and rasterized labels.
+    static void VerifyLiveChange(bool enableMiSans,Action updateFiles,double scale=1)
+    {
+        if(Design.UsesLocalMiSans==enableMiSans)throw new Exception("Wrong initial font.");
+        var input=Field("尚未保存的长评");
+        input.Select(1,3);
+        var change=Btn("切换字体",()=>{
+            updateFiles();
+            if(Design.ReloadFont()!=enableMiSans)throw new Exception("Font switch failed.");
+        },look:"primary");
+        var scene=Stack(Txt("从第一部番剧开始",29,"Text",true),Txt("字幕、音轨与倍速",14),change,input);
+        var host=new Window{Content=scene};
+        Design.Apply(scene);
+        VisualTreeHelper.SetRootDpi(scene,new DpiScale(scale,scale));
+        byte[] Paint(){
+            var size=new Size(400,200);
+            scene.Measure(size);
+            scene.Arrange(new Rect(size));
+            scene.UpdateLayout();
+            var frame=new RenderTargetBitmap((int)(size.Width*scale),(int)(size.Height*scale),96*scale,96*scale,PixelFormats.Pbgra32);
+            frame.Render(scene);
+            var runs=GlyphAudit.Check(scene,"live font change",scale);
+            if(runs.Regular==0||runs.Emphasis==0||runs.Heading==0||runs.DoubleLabels<2||runs.QuadLabels==0)
+                throw new Exception("Font switch lost a weight or a sampling tier.");
+            if(input.Text!="尚未保存的长评"||input.SelectionStart!=1||input.SelectionLength!=3||
+               input.FontFamily!=Design.Font||input.FontWeight!=Design.Regular)
+                throw new Exception("Text box lost its font or selection during a font switch.");
+            var pixels=new byte[frame.PixelWidth*frame.PixelHeight*4];
+            frame.CopyPixels(pixels,frame.PixelWidth*4,0);
+            return pixels;
+        }
+        try {
+            var before=Paint();
+            change.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(before.SequenceEqual(Paint()))throw new Exception("Font switch retained stale pixels.");
+        } finally {host.Close();}
     }
 
     // Replay the user's original files without opening any network connection.
@@ -143,7 +182,6 @@ internal static class DpiEntry
                 throw new Exception("Unexpected retained file: "+mode);
         }
     }
-#endif
 }
 
 internal sealed partial class Shell

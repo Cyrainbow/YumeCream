@@ -13,7 +13,7 @@
   <Style x:Key="ActionButton" TargetType="Button">
    <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/>
    <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
    <Setter Property="Background" Value="{DynamicResource Panel}"/>
@@ -45,7 +45,7 @@
   </Style>
   <Style x:Key="Field" TargetType="TextBox">
     <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
     <Setter Property="TextBlock.LineHeight" Value="23"/>
     <Setter Property="TextBlock.LineStackingStrategy" Value="BlockLineHeight"/>
     <Setter Property="FontSize" Value="15"/>
@@ -69,7 +69,7 @@
   <Style x:Key="Switch" TargetType="CheckBox">
     <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/>
     <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
     <Setter Property="Template"><Setter.Value>
       <ControlTemplate TargetType="CheckBox">
         <DockPanel Background="Transparent">
@@ -95,7 +95,7 @@
   </Style>
   <Style x:Key="Picker" TargetType="ComboBox">
     <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}"/>
     <Setter Property="MaxDropDownHeight" Value="320"/>
     <Setter Property="Cursor" Value="Hand"/>
@@ -148,7 +148,7 @@
   <Style TargetType="ToolTip">
     <Setter Property="local:Design.ScalePopup" Value="True"/>
     <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
     <Setter Property="FontSize" Value="13"/>
     <Setter Property="Foreground" Value="{DynamicResource Text}"/>
     <Setter Property="HasDropShadow" Value="False"/>
@@ -167,7 +167,7 @@
    <Setter Property="HasDropShadow" Value="False"/>
    <Setter Property="UseLayoutRounding" Value="True"/>
    <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
    <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale"/>
    <Setter Property="FontSize" Value="14"/>
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
@@ -181,7 +181,7 @@
   </Style>
   <Style TargetType="MenuItem">
    <Setter Property="FontFamily" Value="{DynamicResource UiFont}"/>
-    <Setter Property="FontWeight" Value="{x:Static local:Design.Regular}"/>
+    <Setter Property="FontWeight" Value="{DynamicResource UiRegular}"/>
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
    <Setter Property="FontSize" Value="14"/>
    <Setter Property="Template"><Setter.Value>
