@@ -119,6 +119,14 @@ internal sealed partial class Shell
                 }.Save(profile.Root);
             }
             PlaybackProbe.Require(File.Exists(Path.Combine(AppContext.BaseDirectory,"libmpv-2.dll")) && !LocalPlayerCore.IsLoaded, "bundled core present and lazy");
+            if (state.Seasons.Count != 1)
+            {
+                // Keep identifiers, titles and paths out of Actions logs.
+                var files = state.Seasons.SelectMany(s => s.Episodes).SelectMany(e => e.Files).ToArray();
+                int timeouts = files.Count(f => f.Reason == "名称复杂，请确认");
+                throw new InvalidOperationException($"Expected one fixture season, found {state.Seasons.Count}. " +
+                    $"Files {files.Length}, pending {files.Count(f => f.Pending)}, parse timeouts {timeouts}.");
+            }
             var season = state.Seasons.Single();
             var intro = season.Episodes.Single(e => e.Number == 1);
             var episode = season.Episodes.Single(e => e.Number == 2);
