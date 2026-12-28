@@ -27,10 +27,17 @@ if ((Test-Path foreground) -and $args[2] -like '*FontRetry*') { exit 9 }
 exit 0
 '@ | Set-Content "$root/dotnet.ps1"
     function dotnet { & ./dotnet.ps1 @args }
-    'Add-Content order Playback' | Set-Content "$root/tests/NativeCore/BundledPlayback.ps1"
-    $order = 'StartDev,tests/FontRetry/FontRetry.csproj,tests/LocalCore/LocalCore.csproj,Playback'
+    @'
+param([scriptblock]$BeforePlayback)
+Add-Content order Prepare
+if (!$BeforePlayback) { throw 'Missing barrier' }
+& $BeforePlayback
+Add-Content order Playback
+if (Test-Path runtime) { throw 'Injected runtime failure' }
+'@ | Set-Content "$root/tests/NativeCore/BundledPlayback.ps1"
+    $order = 'StartDev,tests/FontRetry/FontRetry.csproj,tests/LocalCore/LocalCore.csproj,Prepare,Playback'
     # End with a successful native exit code for the Actions shell.
-    foreach ($case in 'background', 'exception', 'foreground', 'offline', 'success') {
+    foreach ($case in 'background', 'exception', 'foreground', 'runtime', 'offline', 'success') {
         Set-Content -LiteralPath "$root/$case" -Value 1
         $failure = ''
         try { & "$root/build/WindowsParallel.ps1" -Offline:($case -eq 'offline') *> $null }
@@ -39,10 +46,15 @@ exit 0
             background { 'CheckWindows failed.*8' }
             exception { 'CheckWindows failed.*Injected failure' }
             foreground { 'FontRetry failed.*9' }
+            runtime { 'BundledPlayback failed.*Injected runtime failure' }
             default { '^$' }
         }
         $actual = (Get-Content "$root/order") -join ','
-        $wanted = if ($case -eq 'foreground') { $order.Split(',')[0..1] -join ',' } else { $order }
+        $wanted = switch ($case) {
+            foreground { $order.Split(',')[0..1] -join ',' }
+            { $_ -in 'background','exception' } { $order.Split(',')[0..3] -join ',' }
+            default { $order }
+        }
         if ($failure -notmatch $expected -or $actual -ne $wanted -or (Get-Content "$root/started") -eq "$PID") {
             throw "Unexpected $case result. $failure ($actual)"
         }

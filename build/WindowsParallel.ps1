@@ -34,11 +34,17 @@ try {
         foreach ($name in 'FontRetry', 'LocalCore') {
             Invoke-WindowsCheck $name { dotnet run --project "tests/$name/$name.csproj" -c Release }
         }
-        Invoke-WindowsCheck BundledPlayback { & ./tests/NativeCore/BundledPlayback.ps1 }
-        try {
-            Receive-Job -Job $checks -Wait -ErrorAction Stop
-            if ($checks.State -ne 'Completed') { throw "Job state $($checks.State)" }
-        } catch { throw "CheckWindows failed. $_" }
+        # Build both copies in parallel, but do not run time-sensitive WPF
+        # import, playback and handoff checks alongside the compiler.
+        Invoke-WindowsCheck BundledPlayback {
+            & ./tests/NativeCore/BundledPlayback.ps1 -BeforePlayback {
+                try {
+                    Receive-Job -Job $checks -Wait -ErrorAction Stop
+                    if ($checks.State -ne 'Completed') { throw "Job state $($checks.State)" }
+                } catch { throw "CheckWindows failed. $_" }
+            }
+        }
+        if ($checks.State -ne 'Completed' -or $checks.HasMoreData) { throw 'CheckWindows result was not collected.' }
     } finally {
         Remove-Job -Job $checks -Force
     }

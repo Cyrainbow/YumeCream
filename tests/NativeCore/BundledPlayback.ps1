@@ -1,7 +1,8 @@
 #requires -Version 7.0
 # Run the WPF app and companion in an isolated profile, using the same core as the release.
 [CmdletBinding()]
-param([string]$CoreDir = "$PSScriptRoot/../../artifacts/local-core", [string]$FFmpeg, [switch]$Keep)
+param([string]$CoreDir = "$PSScriptRoot/../../artifacts/local-core", [string]$FFmpeg, [switch]$Keep,
+      [scriptblock]$BeforePlayback)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Bundled playback requires Windows x64.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
@@ -66,6 +67,7 @@ try {
         if ($LASTEXITCODE) { throw 'Could not generate the queue identity fixtures.' }
     }
 
+    if ($BeforePlayback) { & $BeforePlayback }
     foreach ($phase in 'first', 'restart', 'mini', 'mini-restart', 'identity') {
         $phaseProfile = if ($phase -eq 'identity') { $identityProfile } else { $profileDir }
         $phaseLog = Join-Path $phaseProfile 'verify.log'
