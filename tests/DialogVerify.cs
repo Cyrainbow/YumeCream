@@ -68,6 +68,7 @@ internal sealed partial class Shell {
              var query=All<TextBox>(frame).Single();
              var hint=All<Button>(frame).Single(b=>AutomationProperties.GetName(b).StartsWith("查看前作关联的续集"));
              var initial=query.Text;
+             Assert(query.IsKeyboardFocusWithin&&initial.Length>0&&query.SelectedText==initial,"match title should be ready for replacement");
              Assert(hint.IsVisible,"missing sequel shortcut");
              query.Text="其他番剧";target.UpdateLayout();
              Assert(!hint.IsVisible,"old sequel suggested for unrelated manual search");
@@ -94,6 +95,13 @@ internal sealed partial class Shell {
              using var dest=File.Create(Local($"{skin}-{name}-{scale}.png")); enc.Save(dest);
            }
            if(focus!="")Assert(focused==focus&&selected!.IsDefault,"unsafe focus");
+           if(name=="restoreFields"){
+             Click(target,"选中");target.UpdateLayout();
+             Assert(All<Button>(target).Count(b=>AutomationProperties.GetName(b)=="撤回")==1,"one field selected");
+             Click(target,"撤回");target.UpdateLayout();
+             Assert(!All<Button>(target).Any(b=>AutomationProperties.GetName(b)=="撤回"),"field deselected");
+             Click(target,"选中");
+           }
            if(name is "correctBatch" or "correctLarge"){
              timer.Stop();
              All<TextBox>(target).Last().Text=name=="correctBatch"?"5":"2";
@@ -321,8 +329,9 @@ internal sealed partial class Shell {
     Test("add",AddMenu);
     var fixture=GlyphAudit.Fixture(Local("crop-"+skin+".png"),960,540);
     Test("crop",()=>CopyArt(fixture,true));
-    Test("subject",()=>typeof(MetadataHub).GetMethod("ShowSubject",System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(hub,[demo.Metadata]));
-    Test("restoreFields",()=>typeof(MetadataHub).GetMethod("RestoreFields",System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(hub,[demo]));
+    Test("subject",()=>hub.ShowSubject(demo.Metadata));
+    Test("restoreFields",()=>hub.RestoreFields(demo));
+    Assert(demo.Name=="片名示例"&&demo.Locked.SetEquals(["Name","Year","Summary"]),"cancelled field restore changed the season");
     state.Seasons.Add(demo);settingsTab="网络与资料";Navigate("设置");UpdateLayout();
     Test("bulk",()=>Click(stage,"补全缺失资料"));
     state.Seasons.Remove(demo);

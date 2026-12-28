@@ -127,6 +127,11 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 
 [续作匹配回归](tests/MetadataChecks/SequelMatchChecks.cs)使用合成片名与模拟响应，覆盖正反批次、缺失别名、关联冲突、改搜、保存失败与取消。[请求测试](tests/MetadataChecks/BangumiThrottleChecks.cs)检查缓存、限流和离线。两者随 `./build/CheckWindows.ps1` 运行。手动匹配窗口的前作提示在 `./tests/RunShellChecks.ps1 -DialogsOnly` 中验证切换搜索词及取消。不要把实片路径或联网响应提交到仓库。
 
+- [匹配会话](tests/MetadataChecks/ManualMatchChecks.cs)覆盖输入改回同名、迟到搜索、关窗重开、预览返回、同一条目被占用、确认中切档与失败后重试。用锁定字段、草稿和旧进度核对序列化后重新读取的结果。
+- [发现会话](tests/MetadataChecks/DiscoveryChecks.cs)用本地模拟传输核对日历、离线分类、翻页失败、切走又返回、旧封面和跨档回调。[请求归属](tests/MetadataChecks/RequestChecks.cs)区分局部取消与全局停止，测试排队导入、过期冷却、超时、代理失败与限流。[资料详情](tests/MetadataChecks/DetailChecks.cs)检查手改恢复与批次确认。
+- 上述用例均由 `dotnet run --project tests/MetadataChecks -c Release` 默认运行。使用临时目录和合成条目，独立测试入口递归编译资料模块。序列化读回不替代 SQLite 事务与恢复验证。
+- 界面回归用 `./tests/RunShellChecks.ps1 -DialogsOnly` 查看焦点、提示、字段勾选与取消。完整 `./tests/RunShellChecks.ps1` 另验发现和设置跳转。切换输入和页面后检查旧结果不能覆盖当前内容。按界面清单核对双主题、缩放和离屏渲染。
+
 | 操作 | 期望结果 |
 | --- | --- |
 | 编辑、删除、清历史、变更封面或退出隐私时写入失败 | 在隔离测试库中分别模拟 IO 错误与 SQLite 事务中断。核对当前窗口、其他草稿和播放位置，随后保存其他内容、退出重开、重试一次并再重开。原始媒体不变。 |

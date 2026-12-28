@@ -35,11 +35,14 @@ internal static class Checks
                 or "AnimeDesk.BgmLink" or "AnimeDesk.BgmChapter" or "AnimeDesk.BangumiSnapshot"=>"model",
             "src/RestoreSafety.cs" or "src/Library/Store.cs" or "src/Library/StoreEdits.cs" or "src/Library/Backup.cs"
                 or "src/Library/BonusRepair.cs" or "src/Library/Export.cs" or "src/Library/SetupNetwork.cs" when type=="AnimeDesk.Store"=>"storage",
-            "src/Metadata/MetadataHub.cs" or "src/Metadata/Discovery.cs" or "src/Metadata/FieldRestore.cs"
-                or "src/Metadata/LibraryMetadata.cs" or "src/Metadata/Match.cs" or "src/Metadata/NetworkSettings.cs"
-                when type=="AnimeDesk.MetadataHub"=>"metadata-ui",
+            "src/Metadata/MetadataHub.cs" or "src/Metadata/MetadataVisuals.cs" or "src/Metadata/Discovery.cs"
+                or "src/Metadata/FieldRestore.cs" or "src/Metadata/LibraryMetadata.cs" or "src/Metadata/Match.cs"
+                or "src/Metadata/MetadataBatchDialog.cs" or "src/Metadata/NetworkSettings.cs"
+                or "src/Metadata/SeasonInfoPage.cs" or "src/Metadata/SubjectDialog.cs"=>"metadata-ui",
+            _ when file.StartsWith("src/Metadata/Matching/")=>"metadata-match",
+            _ when file.StartsWith("src/Metadata/Discovery/")=>"metadata-discovery",
             _ when file.StartsWith("src/Library/")=>"library",
-            _ when file.StartsWith("src/Metadata/")=>"metadata",
+            _ when file.StartsWith("src/Metadata/")&&file.LastIndexOf('/')=="src/Metadata".Length=>"metadata",
             _ when file.StartsWith("src/Network/")=>"network",
             "src/MiniContracts.cs" or "src/Playback/PlaybackContracts.cs"=>"contracts",
             "src/Playback/SubtitleLanguage.cs" or "src/LocalPlayerCore.cs"=>"media",
@@ -95,7 +98,9 @@ internal static class Checks
         {"presentation",["model"]},
         {"library",["model"]},
         {"storage",["library","model"]},
-        {"metadata-ui",["metadata","model","views","design","network"]},
+        {"metadata-ui",["metadata-match","metadata-discovery","metadata","model","views","design"]},
+        {"metadata-match",["metadata","model"]},
+        {"metadata-discovery",["metadata","model"]},
         {"metadata",["library","model","network"]},
         {"host",["library","model","contracts","gallery"]},
         {"player",["contracts","media","design","capture","capture-ui","player-overlay","frame-image","player-state"]},
@@ -122,6 +127,9 @@ internal static class Checks
     {
         string? assembly=type.ContainingAssembly?.Identity.Name;
         if(assembly is "YumeCream" or "YumeCream.Mini")return "other process assembly";
+        if(source is "metadata-match" or "metadata-discovery" or "metadata-ui"&&
+            assembly=="System.Net.Http"&&type.Name is "HttpClient" or "HttpMessageInvoker")
+            return "direct HTTP";
         if(assembly=="Microsoft.Win32.Registry"){
             // Theme follows the user's existing system preference. Only the
             // startup adapter may open registry keys or change values.

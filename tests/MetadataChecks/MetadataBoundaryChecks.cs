@@ -44,6 +44,9 @@ internal static class MetadataBoundaryChecks
         check(vm.ChooseMode("自定义")&&vm.ShowProxy&&vm.ApplyProxy("127.0.0.1:7890")&&
             vm.ProxyAddress=="http://127.0.0.1:7890"&&!vm.ApplyProxy("http://user@localhost:8080"),
             "network model normalizes a bare endpoint and rejects embedded login");
+        int calls=cancelled,events=notifications;
+        check(vm.ChooseMode("自定义")&&vm.ApplyProxy("http://127.0.0.1:7890")&&calls==cancelled&&events==notifications,
+            "unchanged network settings retain the active client and request queue");
         fail=true;
         check(!vm.ApplyProxy("localhost:8888")&&vm.ProxyAddress=="http://127.0.0.1:7890"&&
             !vm.SetOption(MetadataOption.Discovery,true,false)&&!state.Prefs.AutoDiscovery,

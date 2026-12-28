@@ -579,6 +579,24 @@ internal sealed partial class Shell
             ChangeZoom(150);UpdateLayout();
             Require(search.IsLoaded && search.Text=="保留搜索词","zoom retains discovery input");
             ChangeZoom(100);UpdateLayout();
+            Button PageButton(string name)=>Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)==name);
+            Require(pref.Offline&&!PageButton("联网搜索").IsEnabled&&!PageButton("联网刷新").IsEnabled,
+                "offline discovery disables search and refresh");
+            Press(PageButton("分类"));UpdateLayout();
+            var filters=Descendants(pageHost).OfType<TextBox>().Where(t=>t!=search).ToArray();
+            filters[0].Text="2020";filters[1].Text="科幻";
+            Press(PageButton("春"));UpdateLayout();
+            Press(PageButton("放送日历"));UpdateLayout();
+            Press(PageButton("周一"));UpdateLayout();
+            Press(PageButton("全部放送"));UpdateLayout();
+            Require(PageButton("仅看在看").IsVisible,"calendar filter toggles offline");
+            Press(PageButton("分类"));UpdateLayout();
+            Require(Descendants(pageHost).OfType<TextBox>().Select(t=>t.Text).SequenceEqual(["保留搜索词","2020","科幻"]),
+                "category and search fields survive tab switches");
+            Press(PageButton("网络设置"));UpdateLayout();
+            Require(page=="设置"&&settingsTab=="网络与资料"&&!PageButton("测试 Bangumi 连接").IsEnabled&&
+                !PageButton("补全缺失资料").IsEnabled,"discovery opens offline network settings");
+            Navigate("发现");await Task.Delay(240);
             libraryButton=railItems["番剧库"].button;
             libraryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));UpdateLayout();
             await Task.Delay(210);

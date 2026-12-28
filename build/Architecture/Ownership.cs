@@ -45,6 +45,13 @@ internal static class Ownership
                 "LibraryScanner.Detach" or "LibraryScanner.Unbind" or "LibraryScanner.MoveRoot"
                     or "LibraryScanner.Reassign" or "LibraryScanner.RefreshAndSaveAsync"=>role=="library",
                 "BgmMerge.Apply" or "BgmMerge.ApplyEpisodeTitles"=>owner is "AnimeDesk.MetadataWriter" or "AnimeDesk.BgmMerge",
+                "MetadataWriter.Merge"=>owner is "AnimeDesk.MetadataBatchRunner" or "AnimeDesk.ManualMatch",
+                "MetadataWriter.RestoreFields"=>owner=="AnimeDesk.FieldSelection",
+                "MetadataWriter.MarkPending"=>owner=="AnimeDesk.MetadataBatchRunner",
+                "MetadataWriter.RecordNotices" or "MetadataWriter.ImportTitles"=>owner=="AnimeDesk.MetadataJobs",
+                "MetadataJobs.Cancel" or "MetadataJobs.Dispose" or "MetadataJobs.RunAsync"
+                    when role is "metadata-match" or "metadata-discovery"||
+                        owner is "AnimeDesk.MatchDialog" or "AnimeDesk.DiscoveryPage" or "AnimeDesk.SeasonInfoPage"=>false,
                 "Store.Save" or "Store.SaveEdits"=>role=="storage"||owner=="AnimeDesk.ProfileWrites",
                 // The composition root passes the checkpoint as a delegate.
                 // Calling it from the window would bypass the queue checks.
@@ -92,8 +99,9 @@ internal static class Ownership
             "WatchSession.Id" or "WatchSession.StartedUtc" or "WatchSession.FileId" or "WatchSession.Round"
                 =>owner is "AnimeDesk.WatchRecorder" or "AnimeDesk.Watch",
             "WatchSession.EpisodeId" or "WatchSession.SeasonId"=>owner is "AnimeDesk.WatchRecorder" or "AnimeDesk.Watch" or "AnimeDesk.EpisodeAssignment",
-            _=>role!="query"||type.Name is not ("Season" or "MediaFile" or "Episode" or "WatchSession"
-                or "Capture" or "LibraryState" or "Settings")
+            _=>role is not ("query" or "metadata-ui" or "metadata-match" or "metadata-discovery")||
+                type.Name is not ("Season" or "MediaFile" or "Episode" or "WatchSession"
+                    or "Capture" or "LibraryState" or "Settings" or "BangumiSnapshot")
         };
         return !canWrite&&(borrowed||Mutates(name,model))?"model write "+key:null;
     }

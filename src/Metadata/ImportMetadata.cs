@@ -21,7 +21,7 @@ internal sealed partial class MetadataJobs
     readonly MetadataBatchPlanner batches;
     bool importJob;
     internal bool Busy=>job!=null;
-    internal bool OfferImport=>!disposed && batches.OfferImport;
+    internal bool OfferImport=>Current && batches.OfferImport;
     internal string Activity=>statusText;
     internal bool CoolingDown=>P.ImportPauseUntil>DateTimeOffset.UtcNow || RateLimited || api.NetworkFailed;
     internal bool RateLimited=>api.RetryAfterUtc>DateTimeOffset.UtcNow;
@@ -36,7 +36,7 @@ internal sealed partial class MetadataJobs
 
     void FinishNetwork(bool failed,bool automatic)
     {
-        if(disposed)return;
+        if(!Current)return;
         var until=api.RetryAfterUtc;
         var pause=P.ImportPauseUntil;
         if(failed)pause=DateTimeOffset.UtcNow.AddMinutes(30);
@@ -50,7 +50,7 @@ internal sealed partial class MetadataJobs
 
     internal bool ChooseImportMode(int mode)
     {
-        if(disposed || mode is <0 or >2)return false;
+        if(!Current || mode is <0 or >2)return false;
         var before=(P.AutoMetadata,P.ImportMetadata);
         P.AutoMetadata=mode==2;
         P.ImportMetadata=mode!=0;
@@ -77,7 +77,7 @@ internal sealed partial class MetadataJobs
 
     Task DrainImports()
     {
-        if(disposed || job!=null)return Task.CompletedTask;
+        if(!Current || job!=null)return Task.CompletedTask;
         var targets=batches.TakeImports(CoolingDown);
         if(targets.Count==0)return Task.CompletedTask;
         return RunAsync(ct=>BatchAsync(targets,false,true,ct),automatic:true,imports:targets);
@@ -89,7 +89,7 @@ internal sealed partial class MetadataJobs
         const string text="本地视频已保留，暂时连不上 Bangumi。";
         if(ImportRetry==null){toast(text);return;}
         ImportRetry(text,()=>{
-            if(disposed)return;
+            if(!Current)return;
             var remaining=batches.Retry(targets);
             if(remaining.Count!=0)_=RunAsync(ct=>BatchAsync(remaining,false,false,ct));
         });

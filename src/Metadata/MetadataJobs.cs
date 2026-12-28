@@ -15,8 +15,13 @@ internal sealed partial class MetadataJobs : IDisposable
     readonly Action refresh;
     readonly Action<string> toast;
     readonly HashSet<string> notifiedFiles = [];
-    Settings P => state.Prefs;
+    // The HTTP client is bound to this preference object for its whole lifetime.
+    // A restored profile needs its own coordinator, even when the library object survives.
+    readonly Settings P;
+    bool Current=>!disposed&&ReferenceEquals(state.Prefs,P);
     CancellationTokenSource? job;
+    CancellationToken jobOwner;
+    internal bool Owns(CancellationToken owner)=>owner.CanBeCanceled&&owner==jobOwner;
     bool automaticJob;
     bool disposed;
     string statusText = "";
@@ -25,28 +30,36 @@ internal sealed partial class MetadataJobs : IDisposable
     internal readonly MetadataBatchRunner Runner;
     internal bool Automatic=>automaticJob;
     internal bool Publishing=>importJob||batches.Processing;
-    internal bool Owns(CancellationToken token)=>job!=null&&job.Token==token;
 
     internal MetadataJobs(LibraryState state,string root,BangumiClient api,BangumiCatalog catalog,
         MetadataWriter writer,Action refresh,Action<string> toast)
     {
         this.state=state;this.api=api;this.catalog=catalog;this.writer=writer;
         this.refresh=refresh;this.toast=toast;
+        P=state.Prefs;
         batches=new(state,root);
         Runner=new(state,batches,writer,(term,ct)=>catalog.SearchAsync(term,ct),catalog.LoadAsync,SetStatus);
         foreach(var s in state.Seasons)foreach(var f in s.Episodes.SelectMany(e=>e.Files))notifiedFiles.Add(f.Id);
     }
 
     public void Cancel() { batches.DiscardPending();job?.Cancel();api.Reset(); }
-    public void Dispose() { disposed=true;batches.DiscardPending();job?.Cancel();api.Dispose(); }
-    bool AutoEnabled => !disposed && batches.AutomaticAllowed;
+    public void Dispose()
+    {
+        if(disposed)return;
+        disposed=true;
+        StatusChanged=null;
+        batches.DiscardPending();
+        job?.Cancel();
+        api.Dispose();
+    }
+    bool AutoEnabled => Current && batches.AutomaticAllowed;
     internal static (int y,int q) Quarter => (DateTime.Today.Year,(DateTime.Today.Month-1)/3+1);
     internal static string CurrentKey => "season-"+Quarter.y+"-"+Quarter.q;
 
     internal void SetStatus(string status)
     {
         statusText=status;
-        if(!disposed)StatusChanged?.Invoke();
+        if(Current)StatusChanged?.Invoke();
     }
     static string Reason(Exception e) => e switch
     {
@@ -61,21 +74,22 @@ internal sealed partial class MetadataJobs : IDisposable
 
     // Serialise metadata writes and keep all continuations that touch the library on the dispatcher.
     internal async Task RunAsync(Func<CancellationToken,Task<string>> work, bool automatic=false, Action<string>? message=null,
-        List<Season>? imports=null)
+        List<Season>? imports=null,CancellationToken owner=default)
     {
         void Say(string t)
         {
-            if(disposed) return;
+            if(!Current||owner.IsCancellationRequested)return;
             SetStatus(t);
-            if(!automatic && t!="") (message??toast)(t);
+            if(Current&&!owner.IsCancellationRequested&&!automatic&&t!="") (message??toast)(t);
         }
-        if(disposed || (automatic && (!AutoEnabled || CoolingDown)))return;
+        if(!Current || (automatic && (!AutoEnabled || CoolingDown)))return;
         if(P.Offline) { Say("当前为完全离线，可在网络设置中切换。");return; }
         if(job!=null) { if(!automatic) (message??toast)("资料正在更新，请稍后再试。");return; }
         if(RateLimited){Say("Bangumi 暂时限制了请求，请稍后重试。");return;}
         if(!automatic)api.ClearNetworkFailure();
-        using var cts = new CancellationTokenSource();
+        using var cts=owner.CanBeCanceled?CancellationTokenSource.CreateLinkedTokenSource(owner):new CancellationTokenSource();
         job=cts;
+        jobOwner=owner;
         automaticJob=automatic;
         importJob=imports!=null;
         var before=Runner.Version;
@@ -84,8 +98,10 @@ internal sealed partial class MetadataJobs : IDisposable
         {
             SetStatus("正在连接 Bangumi…");
             cts.Token.ThrowIfCancellationRequested();
+            if(!Current)return;
             var result=await work(cts.Token);
             cts.Token.ThrowIfCancellationRequested();
+            if(!Current)return;
             if(NetworkFault(null)){
                 FinishNetwork(true,automatic);
                 if(imports!=null)FailedImport(imports);
@@ -94,19 +110,21 @@ internal sealed partial class MetadataJobs : IDisposable
                 FinishNetwork(false,automatic);
             }
             Say(result);
-            if(completed && imports!=null && !disposed && result!="")toast(result);
+            if(completed && imports!=null && Current && result!="")toast(result);
         }
         catch(Exception ex) {
-            if(!cts.IsCancellationRequested && !disposed && NetworkFault(ex)){
+            if(!cts.IsCancellationRequested && Current && NetworkFault(ex)){
                 FinishNetwork(true,automatic);
                 if(imports!=null)FailedImport(imports);
             }
             Say(cts.IsCancellationRequested||ex is OperationCanceledException?"已停止，完成的内容已保留。":Reason(ex));
         }
         finally{
-            batches.FinishJob(completed);
-            job=null;automaticJob=false;importJob=false;
-            if(!disposed){
+            // A page was dismissed, not a request to stop scheduled import work.
+            if(owner.IsCancellationRequested)statusText="";
+            batches.FinishJob(completed||owner.IsCancellationRequested);
+            job=null;jobOwner=default;automaticJob=false;importJob=false;
+            if(Current){
                 if(before!=Runner.Version){
                     if(automatic)RefreshLibrary?.Invoke();else refresh();
                 }
@@ -114,6 +132,40 @@ internal sealed partial class MetadataJobs : IDisposable
                 _=DrainImports();
             }
         }
+    }
+
+    internal DateTimeOffset RetryAfterUtc=>api.RetryAfterUtc;
+
+    internal Task TestConnectionAsync(bool fromLibrary)
+    {
+        if(!Current)return Task.CompletedTask;
+        if(fromLibrary)toast("正在测试 Bangumi 连接…");
+        return RunAsync(async ct=>{
+            var data=await api.ProbeAsync(false,ct);
+            ct.ThrowIfCancellationRequested();
+            if(!Current)return "";
+            if(api.NetworkFailed || RateLimited)return data+"　·　已暂停后续请求";
+            var image=await api.ProbeAsync(true,ct);
+            return data+"　·　"+image;
+        },message:fromLibrary?toast:_=>{});
+    }
+
+    // The user approved exactly the seasons and associations in the preview.
+    internal Task ConfirmedBatchAsync(IReadOnlyList<MetadataTarget> preview,bool force)
+    {
+        if(!Current)return Task.CompletedTask;
+        bool Valid()=>preview.Count>0&&preview.All(t=>t.Current(state)&&BgmMerge.BatchEligible(t.Season));
+        if(!Valid()){
+            const string changed="待更新资料已变化，请重新核对。";
+            if(!Busy)SetStatus(changed);
+            toast(changed);
+            return Task.CompletedTask;
+        }
+        return RunAsync(ct=>{
+            // Status subscribers may have changed the library during dispatch.
+            if(!Valid())throw new OperationCanceledException(ct);
+            return BatchAsync(preview.Select(t=>t.Season).ToList(),force,false,ct);
+        });
     }
 
     internal async Task UpdateAsync()
@@ -126,15 +178,16 @@ internal sealed partial class MetadataJobs : IDisposable
             {
                 var (y,q)=Quarter;
                 var board=await catalog.BoardAsync(CurrentKey,ct,"heat",y,q);
+                if(!AutoEnabled)return "";
                 await LoadThumbs(board.Items.Take(12),ct);
             }
             if (P.AutoCalendar && AutoEnabled && Stale("calendar",6))
             {
                 var calendar=await catalog.BoardAsync("calendar",ct);
                 ct.ThrowIfCancellationRequested();
-                if(!disposed&&P.AutoCalendar)NotifyCalendar(calendar);
+                if(Current&&P.AutoCalendar)NotifyCalendar(calendar);
             }
-            if(disposed)return "";
+            if(!Current)return "";
             var targets=batches.Scheduled(DateTime.UtcNow);
             return targets.Count==0?"":await BatchAsync(targets,true,true,ct);
         },true);
@@ -142,14 +195,14 @@ internal sealed partial class MetadataJobs : IDisposable
 
     internal void NotifyCalendar(BgmBoard board)
     {
-        if(disposed)return;
+        if(!Current)return;
         foreach(var text in writer.RecordNotices(board,DateTime.Today))
             (DesktopNotify??toast)(text);
     }
 
     public Task OnImportedAsync(List<Season> all,bool invite=false)
     {
-        if(disposed) return Task.CompletedTask;
+        if(!Current) return Task.CompletedTask;
         var added=all.Where(x=>x.Episodes.SelectMany(e=>e.Files).Count(f=>notifiedFiles.Add(f.Id))>0).ToList();
         writer.ImportTitles(added);
         if(P.NotifyLocal && !P.Private && added.Count>0)
@@ -168,11 +221,12 @@ internal sealed partial class MetadataJobs : IDisposable
         foreach(var pair in entries.Where(x=>x.Cover!="").Chunk(2))
         {
             ct.ThrowIfCancellationRequested();
+            if(!Current)return;
             try
             {
                 await Task.WhenAll(pair.Select(x=>api.PictureAsync(x.Cover,ct)));
                 ct.ThrowIfCancellationRequested();
-                loaded?.Invoke();
+                if(Current)loaded?.Invoke();
             }
             catch (Exception e) when(!ct.IsCancellationRequested)
             {

@@ -16,7 +16,7 @@ $entries+=@('ARCHITECTURE.md','DESIGN-SYSTEM.md','TESTING.md','docs/adr/README.m
             'docs/adr/0007-ownership-and-checks.md','docs/adr/0008-mini-typography.md',
             'docs/adr/0009-local-commits-and-boundaries.md','docs/adr/0010-media-identity.md',
             'docs/adr/0011-shell-modules.md','docs/adr/0012-module-permissions.md',
-            'docs/adr/0013-player-capture.md')
+            'docs/adr/0013-player-capture.md','docs/adr/0014-metadata-sessions.md')
 $entries+=@('build/Architecture/Architecture.csproj','build/Architecture/Program.cs',
             'build/Architecture/Graph.cs','build/Architecture/Analysis.cs','build/Architecture/Checks.cs',
             'build/Architecture/Ownership.cs','build/Architecture/Examples.cs')
