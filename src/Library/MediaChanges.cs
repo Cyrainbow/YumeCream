@@ -6,6 +6,7 @@ namespace AnimeDesk;
 internal sealed class MediaChanges
 {
     readonly Stack<Action> undo=[];
+    internal bool Changed=>undo.Count!=0;
     HashSet<string>? indexed;
     Dictionary<string,List<string>>? aliases;
 

@@ -4,7 +4,7 @@ namespace AnimeDesk;
 // their coordinates until the user has reviewed them.
 internal static class NumberSource
 {
-    internal const string Name="name",Folder="folder",Manual="manual";
+    internal const string Name="name",Folder="folder",Manual="manual",Unparsed="unparsed",Review="review";
 }
 
 // Plan from the unmodified library. A destination can simultaneously be the
@@ -36,6 +36,7 @@ internal static class EpisodeAssignment
         foreach(var move in routes){
             claims.ConfirmReplacement(move.File,changes);
             changes.Set(move.File.NumberOrigin,requests[move.File].Origin,x=>move.File.NumberOrigin=x);
+            changes.Set(move.File.ContestedSlot,null,x=>move.File.ContestedSlot=x);
             if(move.From!=move.To)changes.Remove(move.From.Files,move.File);
             changes.Set((move.File.Pending,move.File.Reason),(false,""),p=>(move.File.Pending,move.File.Reason)=p);
         }

@@ -22,9 +22,21 @@ public sealed class LibraryScan
     internal readonly List<string> Errors=[];
     public int Count=>Entries.Values.Count(x=>x.Error=="");
     public IReadOnlyList<string> Warnings=>Errors;
+
+    // A selected file may also be covered by a selected folder. For the
+    // same observation a late timeout must not discard a successful parse.
+    internal void Observe(ScanEntry entry)
+    {
+        if(Entries.TryGetValue(entry.Path,out var prior)){
+            if(entry.Error!="")return;
+            if(entry.RetryName&&prior.Parsed!=null&&prior.Size==entry.Size&&prior.Stamp==entry.Stamp&&
+                prior.Fingerprint!=""&&prior.Fingerprint==entry.Fingerprint)return;
+        }
+        Entries[entry.Path]=entry;
+    }
 }
 internal sealed record ScanEntry(string Path,long Size=0,long Stamp=0,string Fingerprint="",string Error="",
-    ParsedName? Parsed=null,bool SeasonInName=false);
+    ParsedName? Parsed=null,bool SeasonInName=false,bool RetryName=false);
 
 public static partial class LibraryScanner
 {
@@ -126,9 +138,10 @@ public static partial class LibraryScanner
         var targets=Files(state).Where(f=>FolderBindings.CanUse(f.Path)&&
                 (retainedPath!=null?f.Problem=="待重新扫描"&&f.Fingerprint!=""&&Paths.Equals(FolderBindings.Key(f.Path),retainedPath):
                  scan!=null||state.Prefs.WatchFolders?!state.Roots.Any(r=>Under(f.Path,r)):!FolderBindings.Key(f.Path).StartsWith(@"\\",StringComparison.Ordinal)))
-            .Select(f=>(File:f,Entry:new ScanEntry(f.Path,f.Size,f.ModifiedTicks,f.Fingerprint,f.Problem))).ToArray();
+            .Select(f=>(File:f,Entry:new ScanEntry(f.Path,f.Size,f.ModifiedTicks,f.Fingerprint,f.Problem,RetryName:DeferredName.NeedsParse(f)))).ToArray();
         if(targets.Length==0)return 0;
         var results=new string?[targets.Length];
+        var names=scan!=null&&targets.Any(t=>t.Entry.RetryName)?new ScanEntry?[targets.Length]:null;
         var groups=Enumerable.Range(0,targets.Length).GroupBy(i=>Path.GetPathRoot(targets[i].Entry.Path),Paths);
         await Parallel.ForEachAsync(groups,new ParallelOptions{MaxDegreeOfParallelism=3,CancellationToken=cancellationToken},async (drive,ct)=>{
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -149,6 +162,8 @@ public static partial class LibraryScanner
                             else if(entry.Fingerprint=="")problem="请重新添加文件以核对版本";
                             else problem=new MediaContent(entry.Path,entry.Size,entry.Fingerprint).Matches(MediaContent.Sample(stream,length),length)
                                 ?"":"文件已变化，请重新导入";
+                            if(names!=null&&entry.RetryName&&problem=="")
+                                names[i]=ReadName(entry.Path,length,info.LastWriteTimeUtc.Ticks,entry.Fingerprint,MediaNames.Parse);
                         }else problem="";
                     }catch(Exception e)when(IoFailure(e)){problem=Explain(e,entry.Path);}
                     if(token.IsCancellationRequested)break;
@@ -174,7 +189,7 @@ public static partial class LibraryScanner
                 if(!live.Contains(file)||file.Path!=entry.Path||file.ModifiedTicks!=entry.Stamp||
                     file.Fingerprint!=entry.Fingerprint||file.Problem!=entry.Error)continue;
                 var problem=claims.Conflicted(file.Path)?MediaPathClaims.Problem:results[i]??"存储设备响应超时";
-                if(scan!=null)scan.Entries.TryAdd(entry.Path,entry with{Error=problem});
+                if(scan!=null)scan.Entries.TryAdd(entry.Path,problem==""&&names?[i] is {} parsed?parsed:entry with{Error=problem});
                 else if(file.Problem!=problem){c.Set(file.Problem,problem,p=>file.Problem=p);changed++;}
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -184,10 +199,25 @@ public static partial class LibraryScanner
 
     // Capture only immutable scan inputs on the caller's thread. Do not hold on
     // to live objects while waiting for a network share or an external drive.
-    public static async Task<LibraryScan> ScanAsync(LibraryState state,string[] paths,CancellationToken cancellationToken=default,bool allowCached=false)
+    public static Task<LibraryScan> ScanAsync(LibraryState state,string[] paths,CancellationToken cancellationToken=default,bool allowCached=false)
+        =>ScanAsync(state,paths,MediaNames.Parse,cancellationToken,allowCached);
+
+    internal delegate ParsedName ParseName(string path,out bool seasonInName);
+    internal static async Task<LibraryScan> ScanAsync(LibraryState state,string[] paths,ParseName parse,
+        CancellationToken cancellationToken=default,bool allowCached=false,Dictionary<string,ScanEntry>? reviewedNames=null)
     {
+        List<string>? pending=null;
         var known=Files(state).Where(f=>!string.IsNullOrWhiteSpace(f.Path)).GroupBy(f=>FolderBindings.Key(f.Path),Paths)
-            .ToDictionary(g=>g.Key,g=>new ScanEntry(g.First().Path,g.First().Size,g.First().ModifiedTicks,g.First().Fingerprint),FolderBindings.Comparer);
+            .ToDictionary(g=>g.Key,g=>{
+                var f=g.First();
+                bool retry=DeferredName.NeedsParse(f);
+                if(retry&&reviewedNames!=null){
+                    (pending??=[]).Add(f.Path);
+                    if(reviewedNames.TryGetValue(f.Path,out var prior)&&prior.Path==f.Path&&prior.Size==f.Size&&
+                        prior.Stamp==f.ModifiedTicks&&prior.Fingerprint==f.Fingerprint)return prior with{RetryName=true};
+                }
+                return new ScanEntry(f.Path,f.Size,f.ModifiedTicks,f.Fingerprint,RetryName:retry);
+            },FolderBindings.Comparer);
         var verify=Detached(state).Select(v=>v.Version.File.Overwritten).OfType<ReplacementEvidence>()
             .Where(o=>!string.IsNullOrWhiteSpace(o.Fingerprint)).Select(o=>o.Path).ToHashSet(FolderBindings.Comparer);
         var ignored=new MediaPathClaims(state).SkipFolderScan();
@@ -202,7 +232,7 @@ public static partial class LibraryScanner
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
             var localStop=stop.Token;
             long updated=Environment.TickCount64;
-            var work=Task.Run(()=>ScanRoot(Canonical(path),known,ignored,bindings,verify,allowCached,localStop,()=>Interlocked.Exchange(ref updated,Environment.TickCount64)),ct);
+            var work=Task.Run(()=>ScanRoot(Canonical(path),known,ignored,bindings,verify,allowCached,parse,localStop,()=>Interlocked.Exchange(ref updated,Environment.TickCount64)),ct);
             while(!work.IsCompleted){
                 await Task.WhenAny(work,Task.Delay(500,ct)).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
@@ -220,16 +250,34 @@ public static partial class LibraryScanner
                 lock(result){
                     result.Roots.UnionWith(scan.Roots);result.ExplicitFiles.UnionWith(scan.ExplicitFiles);
                     result.Errors.AddRange(scan.Errors);
-                    foreach(var kv in scan.Entries)
-                        if(kv.Value.Error==""||!result.Entries.ContainsKey(kv.Key))result.Entries[kv.Key]=kv.Value;
+                    foreach(var entry in scan.Entries.Values)result.Observe(entry);
                 }
             }catch(Exception e)when(IoFailure(e)){lock(result)result.Errors.Add(path+" 暂时无法读取");}
         }).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        if(reviewedNames!=null){
+            reviewedNames.Clear();
+            if(pending!=null)foreach(var path in pending){
+                if(result.Entries.TryGetValue(path,out var entry)){
+                    if(entry.Parsed!=null)reviewedNames[path]=entry;
+                }else if(known[path].Parsed!=null)reviewedNames[path]=known[path] with{RetryName=false};
+            }
+        }
         return result;
     }
+    static ScanEntry ReadName(string path,long size,long stamp,string hash,ParseName parse)
+    {
+        try{
+            var parsed=parse(path,out bool named);
+            return new(path,size,stamp,hash,Parsed:parsed,SeasonInName:named);
+        }catch(System.Text.RegularExpressions.RegexMatchTimeoutException){
+            // A failed observation is neither an episode number nor a title.
+            return new(path,size,stamp,hash,RetryName:true);
+        }
+    }
+
     static LibraryScan ScanRoot(string path,Dictionary<string,ScanEntry> known,HashSet<string> ignored,
-        HashSet<string> bindings,HashSet<string> verify,bool allowCached,CancellationToken ct,Action heartbeat)
+        HashSet<string> bindings,HashSet<string> verify,bool allowCached,ParseName parse,CancellationToken ct,Action heartbeat)
     {
         var scan=new LibraryScan();
         var errors=new Dictionary<string,string>(FolderBindings.Comparer);
@@ -248,7 +296,7 @@ public static partial class LibraryScanner
                 long size=info.Length,stamp=info.LastWriteTimeUtc.Ticks;
                 if(size==0){scan.Entries[file]=new(file,Error:"文件尚未写入完成");return;}
                 var old=known.GetValueOrDefault(file);
-                bool cached=old!=null&&!scan.ExplicitFiles.Contains(file)&&old.Size==size&&old.Stamp==stamp&&old.Fingerprint!="";
+                bool cached=old is {RetryName:false}&&!scan.ExplicitFiles.Contains(file)&&old.Size==size&&old.Stamp==stamp&&old.Fingerprint!="";
                 if(allowCached&&cached&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
                 using var input=MediaContent.Read(file);
                 var hash=MediaContent.Sample(input,size);
@@ -259,13 +307,17 @@ public static partial class LibraryScanner
                 // A restored cut can have the current cut's length and timestamp.
                 // Retain the no-write fast path when the content also matches.
                 if(cached&&old!.Fingerprint==hash){scan.Entries[file]=old;return;}
-                ParsedName parsed;
-                bool seasonInName;
-                try{parsed=MediaNames.Parse(file,out seasonInName);}
-                catch(System.Text.RegularExpressions.RegexMatchTimeoutException){parsed=new(Path.GetFileNameWithoutExtension(file),1,1,"正片","","名称复杂，请确认");seasonInName=false;}
+                // Reuse only the name, never a prior decision or content check.
+                // Fresh evidence is required even for equal-size, equal-time edits.
+                if(allowCached&&old is {RetryName:true,Parsed:not null}&&old.Path==file&&old.Stamp==stamp&&
+                    old.Size==size&&old.Fingerprint==hash){
+                    scan.Entries[file]=old with{RetryName=false};
+                    return;
+                }
+                var entry=ReadName(file,size,stamp,hash,parse);
                 // A full parse can still identify an asset after a fast-filter timeout.
-                if(autoDiscovery&&parsed.Kind is "菜单" or "OVA 菜单" or "CD")return;
-                scan.Entries[file]=new(file,size,stamp,hash,"",parsed,seasonInName);
+                if(autoDiscovery&&entry.Parsed?.Kind is "菜单" or "OVA 菜单" or "CD")return;
+                scan.Entries[file]=entry;
             }catch(Exception e)when(IoFailure(e)){scan.Entries[file]=new(file,Error:Explain(e,file));}
             finally{heartbeat();}
         }
@@ -451,15 +503,21 @@ public static partial class LibraryScanner
             foreach(string path in state.IgnoredPaths.Where(p=>scan.ExplicitFiles.Contains(FolderBindings.Key(p))&&
                 scan.Entries.TryGetValue(FolderBindings.Key(p),out var item)&&item.Error=="").ToArray())
                 changes.RestorePath(state.IgnoredPaths,path);
-        var files=Files(state).ToList();
+        var files=new List<MediaFile>();
         var ignored=claims.SkipDiscovery(scan);
         int conflicts=0;
         var handled=new HashSet<string>(FolderBindings.Comparer);
         var replaced=new HashSet<string>(FolderBindings.Comparer);
         var overwrites=new OverwrittenCuts();
+        Dictionary<string,DeferredName>? recovered=null;
+        List<MediaFile>? contested=null;
         // Reconcile every known path before looking for moves. A file that
         // returned to its original location always wins over a new duplicate.
-        foreach(var f in files){
+        Season? checkedOwner=null;
+        HashSet<string>? keep=null;
+        foreach(var owner in state.Seasons)foreach(var episode in owner.Episodes)foreach(var f in episode.Files){
+            files.Add(f);
+            if(f.Pending&&f.ContestedSlot!=null)(contested??=[]).Add(f);
             if(claims.Conflicted(f.Path)){
                 if(!Covers(scan,f.Path))continue;
                 changes.Set(f.Problem,MediaPathClaims.Problem,p=>f.Problem=p);
@@ -479,6 +537,15 @@ public static partial class LibraryScanner
             if(entry.Error!=""){changes.Set(f.Problem,entry.Error,p=>f.Problem=p);continue;}
             if(MediaContent.Of(f).Matches(entry.Fingerprint,entry.Size)){
                 Fill(f,entry,changes,existing:true);handled.Add(entry.Path);
+                if(explicitTarget!=null||entry.Parsed==null||!DeferredName.NeedsParse(f)||claims.Reserved(f.Path))continue;
+                if(checkedOwner!=owner){
+                    checkedOwner=owner;
+                    keep=DeferredName.ProtectedFiles(state,owner);
+                }
+                if(DeferredName.Review(owner,episode,f,keep) is not {} retry)continue;
+                if(entry.Parsed.Ambiguous)retry.Hold(entry.Parsed.Reason,changes);
+                else if(entry.Parsed.Kind is "CD" or "菜单" or "OVA 菜单")retry.Hold("可能是附加内容，请确认归属。",changes);
+                else (recovered??=new(FolderBindings.Comparer)).Add(entry.Path,retry);
             }else{
                 replaced.Add(entry.Path);
                 overwrites.Displace(f,entry.Path,changes);
@@ -500,7 +567,7 @@ public static partial class LibraryScanner
             if(group.Count==0||group[^1]!=season)group.Add(season);
         }
         foreach(var season in state.Seasons){
-            if(IsFolderReview(season))continue;
+            if(IsFolderReview(season)||DeferredName.LegacyOwner(season))continue;
             void Alias(string name){
                 if(string.IsNullOrWhiteSpace(name)||name==season.Series)return;
                 Index(aliases,Key(name,season.Number),season);
@@ -521,7 +588,7 @@ public static partial class LibraryScanner
             Alias(season.Name);
             foreach(var alias in season.Aliases??[])Alias(alias);
         }
-        var byId=state.FolderRules.Count==0?null:state.Seasons.ToDictionary(s=>s.Id);
+        var byId=state.FolderRules.Count==0&&contested==null?null:state.Seasons.ToDictionary(s=>s.Id);
         var folders=ScanBindings(state);
         Dictionary<string,Season>? reviewSeasons=null;
         Dictionary<string,Dictionary<Season,string>>? legacySamples=null;
@@ -542,12 +609,27 @@ public static partial class LibraryScanner
         }
         int relinked=Reattach(state,scan,files,counts,handled,replaced,folders,claims,changes,explicitTarget,overwrites);
         int added=0,issues=scan.Warnings.Count,skipped=0;
+        // A recovered name must use the ordinary grouping rules, but the
+        // file itself is already accounted for. Never use it to relink a cut.
+        if(recovered!=null)handled.ExceptWith(recovered.Keys);
+        List<DeferredName.Choice>? choices=null;
+        List<Season>? proposed=null;
         foreach(var item in scan.Entries.Values.OrderBy(x=>x.Path,Paths)){
             if(item.Error!=""){if(!claims.Conflicted(item.Path))skipped++;continue;}
             if(ignored.Contains(item.Path)||handled.Contains(item.Path))continue;
             var reason=replaced.Contains(item.Path)?overwrites.Reason(item.Path):"";
             if(claims.Contested(item.Fingerprint))reason="路径冲突，请核对视频归属";
+            if(item.RetryName){
+                var review=ReviewFolder(state,DeferredName.Owner,changes);
+                var slot=FindEpisode(review,"正片",0,changes,isolate:true);
+                var waiting=DeferredName.Pending(item,reason,claims.Reserved(item.Path));
+                Fill(waiting,item);
+                changes.Add(slot.Files,waiting);
+                added++;
+                continue;
+            }
             if(item.Parsed is not { } parsed)continue;
+            var retry=recovered?.GetValueOrDefault(item.Path);
             var folder=Path.GetDirectoryName(item.Path)??"";
             var (rule,conflict)=folders.For(folder);
             var bound=rule==null?null:byId?.GetValueOrDefault(rule.SeasonId);
@@ -556,6 +638,11 @@ public static partial class LibraryScanner
             bool wrongSeason=bound!=null&&item.SeasonInName&&(rule?.FileSeason is {} sourceSeason
                 ?!FolderBindings.MatchesSource(sourceSeason,parsed):parsed.Season!=bound.Number);
             bool directed=explicitTarget!=null&&selected?.Contains(FolderBindings.Key(item.Path))==true;
+            if(retry!=null&&(conflict||wrongSeason||reason!=""||missing.ContainsKey(item.Fingerprint))){
+                retry.Hold(conflict?Season.FolderConflict:wrongSeason?"文件名与目录规则的季度不同，请确认归属":
+                    reason!=""?reason:"可能对应失联版本，请确认归属。",changes);
+                continue;
+            }
             if(!directed&&!conflict&&!wrongSeason&&missing.TryGetValue(item.Fingerprint,out var candidates)){
                 // A legacy overwritten entry with no path cannot prove that
                 // this copy is a rename. Only this very scan knows its origin.
@@ -578,7 +665,7 @@ public static partial class LibraryScanner
             }else if(conflict||wrongSeason){
                 reviewSeasons??=[];
                 if(!reviewSeasons.TryGetValue(key,out dest)){
-                    dest=ReviewFolder(state,parsed,changes);
+                    dest=ReviewFolder(state,new(parsed.Title,parsed.Season),changes);
                     reviewSeasons.Add(key,dest);
                 }
                 reason=wrongSeason?"文件名与目录规则的季度不同，请确认归属":Season.FolderConflict;
@@ -597,7 +684,9 @@ public static partial class LibraryScanner
                         dest=legacy[0];
                         if(reason=="")reason=legacy.Count==1?"与同目录旧档案的片名相同，请确认季度":"同目录有多个同名旧档案，请确认季度";
                     }else{
-                        dest=NewSeason(state,parsed.Title,parsed.Season,changes);
+                        // A proposed recovery alone must not leave an empty season.
+                        dest=NewSeason(state,parsed.Title,parsed.Season,retry==null?changes:null);
+                        if(retry!=null)(proposed??=[]).Add(dest);
                         seasons.Add(key,[dest]);
                     }
                 }else{
@@ -608,6 +697,11 @@ public static partial class LibraryScanner
                 }
             }
             if(number<0||!double.IsFinite(number)){number=parsed.Number;origin=NumberSource.Name;reason="目录规则与集号冲突";}
+            if(retry!=null){
+                if(reason!="")retry.Hold(reason,changes);
+                else (choices??=[]).Add(new(retry,dest,Key(dest.Series,dest.Number),new(retry.File,number,parsed.Kind,origin)));
+                continue;
+            }
             var ep=FindEpisode(dest,parsed.Kind,number,changes,directed||reason!="");
             var file=new MediaFile{Pending=directed||reason!="",Reason=reason,NumberOrigin=origin};
             Fill(file,item);
@@ -616,6 +710,9 @@ public static partial class LibraryScanner
             changes.Add(ep.Files,file);
             added++;
         }
+        if(choices!=null)relinked+=DeferredName.Assign(state,choices,contested,byId,changes);
+        if(proposed!=null)foreach(var season in proposed)
+            if(season.Episodes.Count!=0)changes.Add(state.Seasons,season);
         overwrites.Finish(state,changes);
         return new(added,relinked,skipped,issues,conflicts);
     }
@@ -640,20 +737,20 @@ public static partial class LibraryScanner
 
     // Pending versions still need a persistent owner. Never put them into a
     // candidate season or carry over an offset, a watched flag or progress.
-    static Season ReviewFolder(LibraryState state,ParsedName parsed,MediaChanges changes)
+    static Season ReviewFolder(LibraryState state,SeasonSource source,MediaChanges changes)
     {
         foreach(var candidate in state.Seasons)
-            if(candidate.ReviewOrigin is {} origin&&origin.Number==parsed.Season&&
-                Paths.Equals(origin.Series,parsed.Title))return candidate;
-        var review=NewSeason(state,Season.ReviewPrefix+parsed.Title,parsed.Season,changes);
-        review.FolderReviewSource=new(parsed.Title,parsed.Season);
+            if(candidate.ReviewOrigin is {} origin&&origin.Number==source.Number&&
+                Paths.Equals(origin.Series,source.Series))return candidate;
+        var review=NewSeason(state,Season.ReviewPrefix+source.Series,source.Number,changes);
+        review.FolderReviewSource=source;
         return review;
     }
 
-    static Season NewSeason(LibraryState state,string title,int season,MediaChanges changes)
+    static Season NewSeason(LibraryState state,string title,int season,MediaChanges? changes)
     {
         var dest=new Season{Series=title,Name=title,Number=season};
-        changes.Add(state.Seasons,dest);
+        changes?.Add(state.Seasons,dest);
         return dest;
     }
     static Episode FindEpisode(Season season,string kind,double number,MediaChanges changes,bool isolate=false)

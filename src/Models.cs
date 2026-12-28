@@ -90,11 +90,17 @@ public partial class Episode
 
 public sealed record ReplacementEvidence(string Path,string Fingerprint);
 
+// Negative evidence only. An unresolved conflict may prevent automatic
+// assignment, never provide a file identity or a playable target.
+public sealed record ReviewSlot(string SeasonKey,string? SeasonId,string Kind,double Number);
+
 public partial class MediaFile
 {
     // Missing in older archives. Do not infer a manual edit from Pending.
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? NumberOrigin {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewSlot? ContestedSlot {get;set;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public ReplacementEvidence? Overwritten {get;set;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]

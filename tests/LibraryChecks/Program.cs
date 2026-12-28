@@ -51,6 +51,7 @@ foreach(var q in new[]{"fulilian","芙莉莲","zsdfll","Fri-eren","葬送的芙�
 var tmp=Path.Combine(Path.GetTempPath(),"AnimeDesk-LibraryChecks-"+Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(tmp);
 try{
+    await SeasonScanChecks.Run(tmp,Assert);
     WatchChecks.Run(tmp,Assert);
     await RelinkChecks.Run(tmp,Assert);
     await SeasonSourceChecks.Run(tmp,Assert);
