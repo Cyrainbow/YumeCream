@@ -6,6 +6,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $version=([xml](Get-Content -Raw -LiteralPath (Join-Path $root 'src/AnimeDesk.csproj'))).Project.PropertyGroup[0].Version
 $entries=@('.github/workflows/windows.yml','build/hooks/pre-push','build/SourceGuard.py','LICENSE','LICENSE-AUDIT.md','licenses/MiSans-Agreement.pdf','.gitattributes','README_EN.md','USAGE.md','CHANGELOG.md','CONTRIBUTING.md','docs/empty-library.png','README.md','DEVELOPMENT.md','THIRD-PARTY.md','.gitignore','packaging/README.md','tests/BackupChecks/README.md')
+$entries+='build/WindowsScope.py'
 $entries+=@('AGENTS.md','.github/pull_request_template.md',
             '.github/ISSUE_TEMPLATE/bug_report.md','.github/ISSUE_TEMPLATE/feature_request.md')
 $entries+=@('ARCHITECTURE.md','DESIGN-SYSTEM.md','TESTING.md','docs/adr/README.md',
