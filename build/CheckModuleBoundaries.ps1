@@ -41,6 +41,9 @@ $playerFiles=@(Get-ModulePaths ($playerTests.Compile + $playerTests.Page))
 foreach ($path in Get-ModulePaths ($app.Compile + $app.Page)) {
     if ($path.StartsWith('mini/')) { throw "Mini player internals compiled into main app: $path" }
     if ($path.StartsWith('src/PlaybackHost/') -and $path -notin $hostFiles) { throw "Missing coordination test input: $path" }
+    if (($path.StartsWith('src/Playback/Capture/') -or $path.StartsWith('src/Playback/PlayerState/')) -and $path -notin $hostFiles) {
+        throw "Missing independent playback rule test input: $path"
+    }
     if ($path.StartsWith('src/Playback/') -and $path -notin $playerFiles) { throw "Missing standalone playback test input: $path" }
 }
 if ($hostTests.ProjectReference.Count -or $playerTests.ProjectReference.Count) {

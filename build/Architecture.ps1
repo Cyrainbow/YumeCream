@@ -67,7 +67,22 @@ Test-CheckerExample indirect 1 'module cycle \[gallery, gallery-ui, query\]'
 Test-CheckerExample settings-direction 1 'Forbidden settings-ui -> application.*Panel.cs:1'
 Test-CheckerExample export-direction 1 @(
     'Forbidden capture-export -> model.*CaptureExport.cs:1',
-    'Forbidden application -> capture-export.*Shell.cs:1'
+    'Forbidden application -> capture-export.*Shell.cs:1',
+    'Forbidden player -> capture-export.*PlayerWindow.cs:1'
+)
+Test-CheckerExample capture 0 'PASS'
+Test-CheckerExample player-part 1 @(
+    'Cross-module partial AnimeDesk.PlayerWindow.*PlayerCaptureUi.cs:1', 'Unclassified module.*Future/Other.cs:1'
+)
+Test-CheckerExample capture-direction 1 @(
+    'Forbidden capture -> player .*Session.cs:2', 'Forbidden capture -> capture-ui .*Session.cs:2',
+    'Forbidden decoder access.*Session.cs:2', 'Forbidden capture -> media .*Session.cs:2',
+    'Forbidden capture -> storage .*Session.cs:3', 'Forbidden write entry Store.Save .*Session.cs:3',
+    'Forbidden capture -> model .*Session.cs:4', 'Forbidden model write MediaFile.Position .*Session.cs:4',
+    'Forbidden capture -> gallery .*Session.cs:5', 'Forbidden write entry GalleryArchive.Register .*Session.cs:5',
+    'Forbidden capture-ui -> player .*PlayerCaptureUi.cs:1',
+    'Forbidden player-overlay -> capture-ui .*PlaybackOverlay.xaml.cs:1',
+    'Forbidden frame-image -> player .*FrameImage.cs:1', 'Forbidden player-state -> player .*Seek.cs:1'
 )
 Test-CheckerExample allowed-projects 0 'PASS'
 Test-CheckerExample project-direction 1 @(

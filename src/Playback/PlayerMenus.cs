@@ -49,8 +49,8 @@ public sealed partial class PlayerWindow
     {
         if(_closed)return;
         if(_mpv==null){Loaded+=(_,_)=>Dispatcher.InvokeAsync(OpenSettings);return;}
-        if(_ui.ShotViewer.IsVisible)return;
-        HideCaptureThumb();
+        if(_capture.Viewing)return;
+        _capture.HideThumbnail();
         if(title==_menu && !force){ClosePanel();return;}
         var offset=_menu==title?_ui.PanelScroll.VerticalOffset:0;
         if(_menu!=title && _loaded && !_boost)_ui.Toast.Visibility=Visibility.Collapsed;
@@ -118,8 +118,8 @@ public sealed partial class PlayerWindow
                 if(!subtitles)Text("没有独立字幕，画面内的文字会保留。",13);
                 _ui.Options.Children.Add(new SoftBorder{Height=1,Margin=new Thickness(12,6,12,6),Background=Selection});
                 Row("复制到剪贴板",()=>Capture(true),hint:_prefs.ScreenshotSubs&&subtitles?"带字幕":"无字幕");
-                if(_pendingRegistration.Count>0)Row("重试登记截图",RetryRegistration,hint:_pendingRegistration.Count.ToString());
-                Row("打开截图文件夹",OpenCaptureFolder);
+                if(_capture.PendingCount>0)Row("重试登记截图",_capture.Retry,hint:_capture.PendingCount.ToString());
+                Row("打开截图文件夹",()=>_capture.OpenFolder(CaptureFolder));
                 break;
             case "截图选项":
                 Toggle("播放时也显示截图按钮",()=>_prefs.AlwaysShowCapture,v=>{_prefs.AlwaysShowCapture=v;RefreshCaptureUi();SavePreferences();});
@@ -127,7 +127,7 @@ public sealed partial class PlayerWindow
                 Text("默认保存原分辨率 PNG。点相机旁的箭头，可单独选择本次截图方式。",13);
                 Row("保存原分辨率截图",()=>Capture(false)).IsEnabled=_loaded&&_hasVideo;
                 Row("复制到剪贴板",()=>Capture(true)).IsEnabled=_loaded&&_hasVideo;
-                Row("打开截图文件夹",OpenCaptureFolder);break;
+                Row("打开截图文件夹",()=>_capture.OpenFolder(CaptureFolder));break;
             default:
                 if(!_ui.AudioButton.IsVisible) Row("音轨",()=>Menu("音轨"),next:true);
                 if(!_ui.SpeedButton.IsVisible)Row("倍速",()=>Menu("倍速"),next:true);
@@ -266,6 +266,7 @@ public sealed partial class PlayerWindow
     }
     void AddSubtitle(string path)
     {
+        if(_closed || _capture.Viewing || _load.IsCancellationRequested)return;
         if(!_loaded){Notify("视频打开后可加载本地字幕");return;}
         if(!SubtitleFiles.IsSub(path) || !Path.IsPathFullyQualified(path)){Notify("请选择本地 SRT、ASS 或 SSA 字幕");return;}
         var existing=Tracks(false).FirstOrDefault(t=>string.Equals(t.File,path,StringComparison.OrdinalIgnoreCase));

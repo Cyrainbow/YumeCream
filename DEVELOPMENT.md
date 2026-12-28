@@ -68,6 +68,9 @@ Set-Location YumeCream
 | mini/ | 独立的小窗进程、静音检查、视频渲染和悬浮控制层 |
 | src/MiniContracts.cs、MiniSession.cs、MiniCoordinator.cs、MiniShortcuts.cs | 进程间消息、生命周期、进度交接和全局快捷键 |
 | src/Playback | 普通播放窗口、libmpv 调用、字幕音轨、输入与预览。FrameCapture 负责同帧截图及状态恢复，FrameImage 只读图，CaptureExport 供即时预览与图库共用，目标目录内写完临时文件再替换 |
+| src/Playback/Capture | CaptureSession 管理定位等待、请求取消和登记重试。CaptureFiles 发布完整图片，CapturePreview 管理临时选择与恢复意图 |
+| src/Playback/PlayerState | PlaybackTimeline 与 FrameInspection 计算采样、定位、逐帧和续播状态。与截图核心一起在无 WPF、无 SQLite、无解码器的 PlaybackHostChecks 中编译 |
+| src/Playback/PlayerCaptureUi.cs | 即时预览的控件绑定、剪贴板、焦点与计时器。通过播放器提供的暂停和返回操作衔接，不持有播放窗口或片库 |
 | src/Playback/PlaybackContracts.cs | 请求、位置快照、进度和截图等数据。不要传入数据库、控件或解码器对象 |
 | src/Metadata | 公开资料请求、取消、缓存、匹配、手改字段优先、发现与日历。MetadataBatchPlanner 筛选任务，MetadataJobs 协调执行，MetadataWriter 提交资料，MetadataHub 呈现界面 |
 | src/Models.cs、RestoreSafety.cs | 跨模块共享模型、恢复时重置网络和提醒授权 |
@@ -107,7 +110,7 @@ $env:DOTNET_ROOT=Split-Path -Parent $dotnet
 
 - 改“播哪一集、用哪个版本”时，从片库的选择规则入手。改“播放过程中发生什么”时，分别在普通播放器或小窗内部实现。由主程序校验消息归属并落盘，两个播放器都不直接改片库。
 - 修改主界面前先检查[各模块的输入输出](docs/adr/0011-shell-modules.md)。新增查询在无窗口的 LibraryChecks 验证，登记或回看在 PlaybackHostChecks 验证。新增角色在 [Checks](build/Architecture/Checks.cs) 登记，写入规则与反例同步更新 [Ownership](build/Architecture/Ownership.cs) 和 [Examples](build/Architecture/Examples.cs)。
-- 改预览和截图时，给临时操作独立状态。原播放进度只从播放报告进入 WatchRecorder。若新功能只读画面，不要给它写入进度或偏好的接口。
+- 改预览和截图时先看[取帧与计时边界](docs/adr/0013-player-capture.md)及[截图验证](TESTING.md#普通播放器与截图)。给临时操作独立状态。原播放进度只从播放报告进入 WatchRecorder。若新功能只读画面，不要给它写入进度或偏好的接口。
 - 改资料补全策略时，先测 MetadataBatchPlanner。窗口负责提示和取消，请求层负责缓存与限流。片库导入只报告新增作品，不发起网络请求。
 - 改共享契约时，在同一变更中更新调用者和测试。Windows 检查会读取实际编译项，限制小窗跨目录引用，分别编译普通播放器和播放交接测试。新子目录由隔离测试脚本递归收集，新增资源类型需审查测试和打包范围。
 

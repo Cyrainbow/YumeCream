@@ -2,20 +2,16 @@ namespace AnimeDesk;
 
 public sealed partial class PlayerWindow
 {
-    // Keep frame inspection separate from natural playback. mpv briefly
-    // unpauses for a forward step and can report EOF on the final image.
-    bool _choosingFrame;
-    double _stepOrigin, _stepStarted;
-
-    bool FrameStepPending => _choosingFrame && !_closed && _loaded && _mpv!=null &&
-        (Core.Flag("seeking") || !Core.Flag("pause") ||
-         (Now-_stepStarted<1.2 && Core.Number("time-pos",-1)==_stepOrigin && !Core.Flag("eof-reached")));
+    FrameInspection _inspection=>_timeline.Inspection;
+    bool FrameStepPending=>_inspection.Active&&!_closed&&_loaded&&_mpv!=null&&FramePositionPending;
+    bool FramePositionPending=>_timeline.Positioning(_dragSeek,Core.Flag("seeking"))||
+        (_inspection.Active&&_inspection.Pending(Now,Core.Number("time-pos",-1),Core.Flag("pause"),Core.Flag("eof-reached")));
 
     void StepFrame(int direction)
     {
         if(direction is not (-1 or 1) || _closed || !_loaded || _mpv==null || _dragSeek)return;
         if(!_hasVideo || Core.Get("vid")=="no"){Notify("当前没有可选取的视频画面");return;}
-        if(FrameStepPending || _seekTarget!=null || Core.Flag("seeking"))return;
+        if(FramePositionPending)return;
         _mouseTimer.Stop();
         StopBoost();
         ClosePanel();
@@ -30,9 +26,7 @@ public sealed partial class PlayerWindow
         // presentation timestamp. A fixed 1/fps offset fails on variable-rate video.
         var rc=direction>0 ? Core.Command("frame-step","1","mute") : Core.Command("frame-step","-1","seek");
         if(rc<0){Notify("当前视频暂时无法逐帧移动");return;}
-        _stepOrigin=from;
-        _stepStarted=Now;
-        _choosingFrame=true;
+        _inspection.Begin(from,Now);
         _ended=false;
         _paused=true;
         PaintProgress();
@@ -41,17 +35,15 @@ public sealed partial class PlayerWindow
     void UpdateFrameChoice(bool paused)
     {
         // A stalled forward step must never leave the video playing silently.
-        if(!paused && Now-_stepStarted>1.2)Core.Set("pause",true);
+        if(_inspection.NeedsPause(Now,paused))Core.Set("pause",true);
     }
 
     void ResumeFrameChoice()
     {
         if(FrameStepPending)return;
-        _choosingFrame=false;
+        // Keep inspection active through Play's final flush of the old session.
         if(Core.Flag("eof-reached")){Play(_index,0);return;}
-        _current=Core.Number("time-pos",_current);
-        _reportedAt=Now;
-        _discontinuity=false;
+        _timeline.Resume(Now,Core.Number("time-pos",_current));
         _paused=false;
         Core.Set("pause",false);
         PaintProgress();

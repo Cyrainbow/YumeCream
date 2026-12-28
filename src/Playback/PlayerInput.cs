@@ -184,7 +184,7 @@ public sealed partial class PlayerWindow
             }
         };
         _ui.MouseLeftButtonDown+=(_,e)=>{
-            if(_ui.CaptureThumb.IsMouseOver || _ui.ShotViewer.IsVisible)return;
+            if(_capture.Hovering || _capture.Viewing)return;
             if(_ui.Bar.IsMouseOver||_ui.Panel.IsMouseOver)return;
             _ui.Activate();
             if(_menu!=""){ClosePanel();return;}
@@ -205,10 +205,12 @@ public sealed partial class PlayerWindow
         };
         _ui.Scene.LostMouseCapture+=(_,_)=>_press=null;
         _mouseTimer.Tick+=(_,_)=>{_mouseTimer.Stop();TogglePause();};
-        _ui.MouseRightButtonUp+=(_,_)=>{if(_ui.ShotViewer.IsVisible)return;Menu("播放设置");};
-        _ui.MouseWheel+=(_,e)=>{if(!_ui.ShotViewer.IsVisible && _prefs.WheelVolume && !_ui.Panel.IsMouseOver && _loaded)Volume(_prefs.Volume+Math.Sign(e.Delta)*5);};
-        _ui.DragOver+=(_,e)=>e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+        _ui.MouseRightButtonUp+=(_,_)=>{if(_capture.Viewing)return;Menu("播放设置");};
+        _ui.MouseWheel+=(_,e)=>{if(!_capture.Viewing && _prefs.WheelVolume && !_ui.Panel.IsMouseOver && _loaded)Volume(_prefs.Volume+Math.Sign(e.Delta)*5);};
+        _ui.DragOver+=(_,e)=>e.Effects=!_capture.Viewing && e.Data.GetDataPresent(DataFormats.FileDrop)
+            ?DragDropEffects.Copy:DragDropEffects.None;
         _ui.Drop+=(_,e)=>{
+            if(_capture.Viewing){e.Effects=DragDropEffects.None;e.Handled=true;return;}
             if(e.Data.GetData(DataFormats.FileDrop) is string[] files && files.FirstOrDefault(SubtitleFiles.IsSub) is string path) AddSubtitle(path);
             else Notify("请拖入 SRT、ASS 或 SSA 字幕");
         };
@@ -236,7 +238,7 @@ public sealed partial class PlayerWindow
         double ratio=Math.Clamp(point.X/Math.Max(1,_ui.Seek.ActualWidth),0,1);
         var pos=ratio*_duration;
         if(_dragSeek){ DrawLine(ratio); _ui.Elapsed.Text=ProgressText(pos); }
-        _ui.PreviewTime.Text=Clock(pos);
+        _ui.PreviewTime.Text=PlaybackTime.Clock(pos);
         _ui.Preview.Visibility=Visibility.Visible;
         _ui.Preview.Margin=new Thickness(Math.Clamp(e.GetPosition(_ui.Scene).X-94,8,Math.Max(8,_ui.Scene.ActualWidth-202)),0,0,_ui.MenuBottom-6);
         if(!_prefs.Preview || _request.Private || Current.Path.StartsWith(@"\\") || _ui.Scene.ActualHeight<340)
@@ -276,7 +278,7 @@ public sealed partial class PlayerWindow
         if(_closed || _mpv==null)return;
         if(e.Key==Key.Escape)
         {
-            if(DismissCaptureUi()){e.Handled=true;return;}
+            if(_capture.Dismiss()){e.Handled=true;return;}
             if(_binding!="") { _binding=""; Notify("已取消快捷键修改"); }
             else if(_menu!="")ClosePanel();
             else if(_full)Fullscreen();
@@ -284,7 +286,7 @@ public sealed partial class PlayerWindow
             else Close();
             e.Handled=true;return;
         }
-        if(CaptureViewerKey(e))return;
+        if(_capture.HandleKey(e))return;
         if(_binding!=""){ BindKey(e);return; }
         if(Keyboard.FocusedElement is TextBox || (Keyboard.Modifiers&ModifierKeys.Alt)!=0)return;
         if(_menu!="" && _ui.Panel.IsKeyboardFocusWithin &&
