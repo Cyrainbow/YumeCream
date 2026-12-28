@@ -4,10 +4,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '17 19 * * 6' # Exercise a clean rebuild away from the merge path.
   workflow_dispatch:
+    inputs:
+      cold_build:
+        description: Rebuild the native libraries from source
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   # A documentation push must never cancel an earlier full build on main.
@@ -41,6 +49,8 @@ jobs:
           python -B tests/SourceGuardChecks.py
       - name: Test documentation-only classification
         run: python -B tests/WindowsScopeChecks.py
+      - name: Test exact-merge detection
+        run: ./tests/WindowsReuseChecks.ps1
       - name: Select checks for the complete change
         id: scope
         run: python -B build/WindowsScope.py
@@ -51,6 +61,9 @@ jobs:
         if: steps.scope.outputs.docs_only != 'true'
         with:
           dotnet-version: '10.0.405'
+      - name: Test parallel failure handling
+        if: steps.scope.outputs.docs_only != 'true'
+        run: ./tests/WindowsParallelChecks.ps1
       - name: Install pinned build and test tools in the disposable runner
         if: steps.scope.outputs.docs_only != 'true'
         run: |
@@ -65,24 +78,78 @@ jobs:
           $env:RUNNER_TEMP | Out-File -FilePath $env:GITHUB_PATH -Append
           ./build/PrepareNsis.ps1
           Get-Command 7z.exe -ErrorAction Stop | Out-Null
-      - name: Rebuild the locked native libraries
+      - name: Look up a verified main build for these exact native inputs
+        id: core
         if: steps.scope.outputs.docs_only != 'true'
-        run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
-      - name: Check architecture, compile WPF, test library, metadata and backup recovery
+        env:
+          INPUTS_HASH: ${{ hashFiles('build/native/**', 'build/WindowsCore.ps1', '.github/workflows/windows.yml', '.gitattributes') }}
+          COLD: ${{ github.event_name == 'schedule' || inputs.cold_build }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . ./build/WindowsCore.ps1
+          if ($env:INPUTS_HASH -cnotmatch '^[0-9a-f]{64}$') { throw 'Missing native inputs.' }
+          $prefix = "yc-win2025-x64-v1-$env:INPUTS_HASH-"
+          "prefix=$prefix" >> $env:GITHUB_OUTPUT
+          if ($env:COLD -ne 'true' -and $env:GITHUB_REPOSITORY -ceq 'Cyrainbow/YumeCream') {
+            $key = Find-VerifiedCore -Prefix $prefix
+            if ($key) { "key=$key" >> $env:GITHUB_OUTPUT }
+          }
+      - name: Restore only the pinned native archive
+        id: restore
+        if: steps.core.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .work/native-cache.zip
+          key: ${{ steps.core.outputs.key }}
+      - name: Authenticate all libraries and notices or rebuild from source
+        id: native
         if: steps.scope.outputs.docs_only != 'true'
-        run: ./build/CheckWindows.ps1
-      - name: Verify a collaborator can build the isolated development copy
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.core.outputs.key }}
+        run: |
+          . ./build/WindowsCore.ps1
+          $warm = $false
+          if ($env:CACHE_HIT -eq 'true') {
+            $hash = $env:CACHE_KEY.Split('-')[-3]
+            $warm = Import-VerifiedCore -Archive "$PWD/.work/native-cache.zip" -Digest $hash -Destination "$PWD/artifacts/local-core"
+          }
+          if (!$warm) {
+            python -B build/native/core.py --jobs 3 --output artifacts/local-core
+            if ($LASTEXITCODE) { throw 'Native build failed.' }
+            . ./build/native/Payload.ps1
+            $null = Get-YumeCreamCorePayload -CoreDir artifacts/local-core
+          }
+          "warm=$($warm.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "Reused verified native libraries: $warm" >> $env:GITHUB_STEP_SUMMARY
+      - name: Check cache provenance, round trip and tamper rejection
         if: steps.scope.outputs.docs_only != 'true'
-        run: ./build/StartDev.ps1 -NoLaunch -InstallGuard
-      - name: Check font consent, retries and offline behavior
+        run: ./tests/WindowsCoreChecks.ps1 -CoreDir artifacts/local-core
+      - name: Identify identical PR checks for this exact merge
+        id: verification
         if: steps.scope.outputs.docs_only != 'true'
-        run: dotnet run --project tests/FontRetry/FontRetry.csproj -c Release
-      - name: Check missing and modified files, DLL loading and real decoding
-        if: steps.scope.outputs.docs_only != 'true'
-        run: dotnet run --project tests/LocalCore/LocalCore.csproj -c Release
-      - name: Play offline, switch subtitles, save both PNGs and resume after restart
-        if: steps.scope.outputs.docs_only != 'true'
-        run: ./tests/NativeCore/BundledPlayback.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          ALLOW_REUSE: ${{ steps.native.outputs.warm == 'true' && github.event_name == 'push' && !github.event.forced && github.repository == 'Cyrainbow/YumeCream' && github.ref == 'refs/heads/main' }}
+        run: |
+          . ./build/WindowsReuse.ps1
+          $stamp = Get-CheckStamp -Manifest artifacts/local-core/manifest.json
+          "stamp=$stamp" >> $env:GITHUB_OUTPUT
+          if ($stamp -and $env:ALLOW_REUSE -eq 'true' -and (git rev-parse 'HEAD^1') -ceq $env:BEFORE) {
+            $run = Find-PassedChecks -Stamp $stamp -Head (git rev-parse 'HEAD^2')
+            if ($run) {
+              "passed=$run" >> $env:GITHUB_OUTPUT
+              "Application and playback passed on [the identical merge](https://github.com/Cyrainbow/YumeCream/actions/runs/$run)." >> $env:GITHUB_STEP_SUMMARY
+            }
+          }
+      - name: Application and playback checks ${{ steps.verification.outputs.stamp }}
+        if: steps.scope.outputs.docs_only != 'true' && steps.verification.outputs.passed == ''
+        run: ./build/WindowsParallel.ps1
+      - name: Recheck licenses and artwork after reusing application results
+        if: steps.verification.outputs.passed != ''
+        run: ./build/LicenseCheck.ps1
       - name: Build one Windows payload for Setup and Portable
         if: steps.scope.outputs.docs_only != 'true'
         run: ./build/Release.ps1 -OutputDir artifacts/candidate
@@ -111,3 +178,21 @@ jobs:
             artifacts/source/DRAFT.md
           if-no-files-found: error
           retention-days: 1
+      - name: Seal a tested rebuild on main
+        id: seal
+        if: steps.native.outputs.warm == 'false' && github.event_name != 'pull_request' && github.repository == 'Cyrainbow/YumeCream' && github.ref == 'refs/heads/main'
+        env:
+          PREFIX: ${{ steps.core.outputs.prefix }}
+        run: |
+          . ./build/WindowsCore.ps1
+          $zip = "$PWD/.work/new-native.zip"
+          $digest = Export-VerifiedCore -Directory "$PWD/artifacts/local-core" -Archive $zip
+          [IO.File]::Move($zip, "$PWD/.work/native-cache.zip", $true)
+          "key=$env:PREFIX$digest-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - name: Save the main-only native cache
+        if: steps.seal.outputs.key != ''
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        continue-on-error: true
+        with:
+          path: .work/native-cache.zip
+          key: ${{ steps.seal.outputs.key }}
