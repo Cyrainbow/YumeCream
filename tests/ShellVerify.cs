@@ -619,8 +619,9 @@ internal sealed partial class Shell
             Play(season,season.Episodes.First(x=>x.Number==1),null,5.25,true);
             await Task.Delay(3700);
             player!.TogglePause();await Task.Delay(250);
-            player.Capture(false);
             var captureOverlay=Application.Current.Windows.OfType<PlaybackOverlay>().Single();
+            Require(captureOverlay.CaptureButton.IsVisible&&captureOverlay.CaptureButton.IsEnabled,"capture available after pausing");
+            Press(captureOverlay.CaptureButton);
             for(int i=0;i<40&&!captureOverlay.CaptureThumb.IsVisible;i++)await Task.Delay(50);
             Require(captureOverlay.CaptureThumb.IsVisible && state.Captures.Count==1&&!state.Captures[0].Subtitles,"clean shot with thumbnail");
             Press(captureOverlay.CaptureThumb);

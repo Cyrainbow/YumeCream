@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../../src/Models.cs;../../src/Library/Watch.cs;../../src/Library/CaptureIdentity.cs;../../src/Library/PlaybackSelection.cs" />
     <Compile Include="../../src/Playback/PlaybackContracts.cs;../../src/MiniContracts.cs" />
+    <Compile Include="../../src/Playback/Capture/**/*.cs;../../src/Playback/PlayerState/**/*.cs" />
     <Compile Include="../../src/PlaybackHost/**/*.cs" />
     <Compile Include="../../src/Gallery/GalleryArchive.cs;../../src/Playback/CaptureExport.cs" />
   </ItemGroup>

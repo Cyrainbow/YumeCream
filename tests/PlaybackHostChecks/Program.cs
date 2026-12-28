@@ -153,4 +153,6 @@ Check(!guard.Acknowledge(firstHide)&&!guard.Acknowledge(0)&&guard.Pending==lastH
     "late acknowledgement and spontaneous hide cannot cancel new watchdog");
 Check(guard.Acknowledge(lastHide)&&!guard.Acknowledge(lastHide)&&guard.Pending==0,
     "only the current hide can satisfy the watchdog once");
+count+=FrameInspectionChecks.Run();
+await CaptureSessionChecks.Run(Check);
 Console.WriteLine($"PASS {count} playback host checks without UI, database or native decoder");

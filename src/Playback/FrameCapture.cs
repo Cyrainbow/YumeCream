@@ -2,8 +2,6 @@ using System.IO;
 
 namespace AnimeDesk;
 
-internal enum CaptureMode { Clean, Subtitles, Both }
-
 // Borrow the caller's decoder synchronously on its owner thread. The caller
 // owns the two staging paths and publishes only the variants returned here.
 internal static class FrameCapture
@@ -22,12 +20,22 @@ internal static class FrameCapture
             if(resume && core.Command("set","pause","yes")<0)throw new InvalidOperationException();
             position=core.Number("time-pos",fallbackPosition);
             if(clean)WriteFrame(core,plain,false,subtitlePosition);
-            if(subs)WriteFrame(core,captioned,true,subtitlePosition);
+            if(subs){
+                try { WriteFrame(core,captioned,true,subtitlePosition); }
+                catch(Exception ex) when(clean && ex is IOException or UnauthorizedAccessException){
+                    throw new CaptionWriteFailed(position,ex);
+                }
+            }
         }
         finally {if(resume)core.Set("pause",false);}
         // A track may be selected during a gap between lines. Compare the
         // encoded images, since bitmap and ASS drawing cues may have no text.
-        if(clean && subs && SamePng(plain,captioned))subs=false;
+        if(clean && subs){
+            try { if(SamePng(plain,captioned))subs=false; }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){
+                throw new CaptionWriteFailed(position,ex);
+            }
+        }
         return (position,clean,subs);
     }
 

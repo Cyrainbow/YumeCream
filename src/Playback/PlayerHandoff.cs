@@ -8,7 +8,7 @@ public sealed partial class PlayerWindow
     internal void ResumeSubtitle(PlaybackPoint point)=>_handoff=point;
     void RequestMini()
     {
-        if(_closed||_mpv==null||_opening||!_loaded||!_hasVideo||_choosingFrame){
+        if(_closed||_mpv==null||_opening||!_loaded||!_hasVideo||_inspection.Active||_capture.Viewing){
             if(!_closed&&_mpv!=null)Notify("请等视频准备好再进入小窗");
             return;
         }
@@ -21,6 +21,7 @@ public sealed partial class PlayerWindow
         bool playing=_loaded&&!_paused&&!_ended;
         _tick.Stop();_mouseTimer.Stop();_holdTimer.Stop();
         _load.Cancel();
+        _capture.Reset();
         if(_mpv!=null){
             // A failed command is never permission to leave an old stream running.
             // The coordinator closes and joins the renderer before starting a replacement.
@@ -33,7 +34,7 @@ public sealed partial class PlayerWindow
         var tracks=_loaded?Tracks(false):[];
         var sub=tracks.FirstOrDefault(t=>t.Id.ToString()==_mpv?.Get("sid"));
         string preferred=sub==null?"":sub.External?sub.File:"@"+sub.Id;
-        var position=_loaded?Position:_start;
+        var position=!_loaded?_start:_inspection.Active?_current:Position;
         var snapshot=new PlaybackPoint(_index,Math.Max(0,position),playing,_speed,preferred,
             _track.SubtitleHidden,_track.Delay,_prefs.AutoNext,_prefs.Software,
             tracks.Where(t=>t.External).Select(t=>t.File).ToArray(),Current.Id,_session);

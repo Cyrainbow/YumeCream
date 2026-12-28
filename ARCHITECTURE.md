@@ -13,7 +13,8 @@ YumeCream 是在 Windows 本地运行的番剧管理器。我们以一个产品�
 | 启动、导航、窗口切换 | [应用入口](src/App.xaml.cs)、[主窗口](src/Shell.cs)、[导航状态](src/Presentation/NavigationState.cs) | 组装与调度，识别、解码、存储规则留给各自模块 |
 | 导入、分季、文件关联 | [扫描](src/Library/LibraryScanner.cs)、[应用扫描结果](src/Library/LibraryImport.cs) | 扫描结果与写入分开，无法确定归属时交由用户确认 |
 | 选集、选版本、续播 | [选择规则](src/Library/PlaybackSelection.cs)、[播放队列](src/PlaybackHost/PlaybackQueue.cs) | 在主程序校验归属，渲染窗口不决定哪个库文件可写 |
-| 普通播放、字幕、截图 | [普通播放器](src/Playback/PlayerWindow.cs)、[帧截取](src/Playback/FrameCapture.cs) | 向宿主报告结果，播放器不直接写片库 |
+| 普通播放、字幕、逐帧 | [普通播放器](src/Playback/PlayerWindow.cs)、[播放时间线](src/Playback/PlayerState/PlaybackTimeline.cs) | 窗口管理解码器、会话与集生命周期，时间线计算有效观看区间，宿主写入进度 |
+| 取帧、保存、即时预览 | [帧截取](src/Playback/FrameCapture.cs)、[截图请求](src/Playback/Capture/CaptureSession.cs)、[截图界面](src/Playback/PlayerCaptureUi.cs) | 只借用当前帧，宿主核验来源并交给图库。见[决策 0013](docs/adr/0013-player-capture.md) |
 | 普通播放与小窗交接 | [启动协调](src/PlaybackLaunch.cs)、[小窗协调](src/MiniCoordinator.cs)、[小窗时间线](src/PlaybackHost/MiniTimeline.cs) | 协调者管理切换、失效及恢复，两个窗口不互相持有 |
 | 小窗渲染、静音与交互 | [小窗工程](mini/YumeCream.Mini.csproj)、[播放实例](mini/SilentVideo.cs)、[静音配置与校验](mini/SilentVideo.Native.cs) | 独立进程通过受限消息工作，不直接打开或写入片库 |
 | 进度、历史、看完判定 | [记录入口](src/PlaybackHost/WatchRecorder.cs)、[观看规则](src/Library/Watch.cs) | 正常播放和小窗共用一套业务规则 |

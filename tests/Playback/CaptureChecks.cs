@@ -25,14 +25,61 @@ partial class PlayerWindow
             int result=0;
             try{
                 await player.CheckCaptures(media);
-                player.Close();
+                if(!player._closed)player.Close();
                 Check(!PlayerPrefs.Read("profile").ScreenshotSubs,"one-time choices did not change the saved default");
+                await CheckPrivateCapture(items);
                 Log("PASS CAPTURE");
             }
             catch(Exception ex){Log("FAIL "+ex);result=1;}
             finally{if(!player._closed)player.Close();app.Shutdown(result);}
         };
         return app.Run(player);
+    }
+
+    static async Task CheckPrivateCapture(PlayerItem[] items)
+    {
+        var folder=Path.GetFullPath("private-shots");
+        var profile=Path.GetFullPath("private-profile");
+        var player=new PlayerWindow(new(items,0,profile,folder,Private:true,Silent:true)){
+            WindowStartupLocation=WindowStartupLocation.Manual,
+            Left=SystemParameters.VirtualScreenLeft+30,Top=SystemParameters.VirtualScreenTop+30
+        };
+        var shots=new List<PlayerCapture>();
+        int progress=0;
+        player.Captured+=shots.Add;
+        player.Progress+=_=>progress++;
+        try{
+            player.Show();
+            await WaitFor(()=>player._loaded&&player.Position>.15,"private fixture ready");
+            player.TogglePause();
+            async Task Answer(string caption)
+            {
+                // The modal dialog pumps the owning dispatcher. Only interact
+                // with a confirmation owned by this isolated playback overlay.
+                var answer=player.Dispatcher.InvokeAsync(()=>{
+                    var dialog=player._ui.OwnedWindows.OfType<Window>().Single(w=>w.Title=="隐私播放");
+                    try{
+                        static IEnumerable<Button> Actions(DependencyObject node)
+                        {
+                            if(node is Button button){yield return button;yield break;}
+                            for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                                foreach(var action in Actions(VisualTreeHelper.GetChild(node,i)))yield return action;
+                        }
+                        player.Click(Actions(dialog).Single(b=>AutomationProperties.GetName(b)==caption));
+                    }finally{if(dialog.IsVisible)dialog.Close();}
+                },System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                player.Click(player._ui.CaptureButton);
+                await answer;
+            }
+            await Answer("取消");
+            Check(shots.Count==0&&!Directory.Exists(folder),"private cancel writes neither image nor registration");
+            await Answer("确认");
+            await WaitFor(()=>player._ui.CaptureThumb.IsVisible,"private save explicitly confirmed");
+            Check(shots is [{Subtitles:false}]&&File.Exists(shots[0].Path),"one confirmed private original");
+            await WaitFor(()=>player._ui.CaptureThumb.Visibility==Visibility.Collapsed &&
+                player._ui.ThumbImage.Source==null,"thumbnail expires and releases bitmap");
+        }finally{player.Close();}
+        Check(progress==0&&!File.Exists(Path.Combine(profile,"player.json")),"private capture emits no progress or preferences");
     }
 
     // Compare real decoded PNGs. This fixture has eight frame-number blocks,
@@ -151,6 +198,10 @@ partial class PlayerWindow
         Click(_ui.CaptureThumb);
         await Task.Delay(250);
         Snap("capture-preview");
+        string active=Core.Get("sid"),preferred=_track.Subtitle;
+        AddSubtitle(Path.Combine(source,"字幕 样例.ass"));
+        Check(Tracks(false).Count==1&&Core.Get("sid")==active&&_track.Subtitle==preferred,
+            "a late subtitle choice cannot change the selected track during preview");
         foreach(var b in new[]{_ui.ShotVariant,_ui.ShotFavorite,_ui.ShotSave,_ui.ShotCopy,_ui.ShotClose})CheckHit(b);
         Check(_ui.ShotViewer.IsVisible && _ui.ShotImage.Source is BitmapSource{PixelWidth:1920,PixelHeight:1080} &&
               _ui.ShotVariant.Content.ToString()=="看字幕版","preview opens full original image first");
@@ -200,7 +251,7 @@ partial class PlayerWindow
         Click(_ui.CaptureOptionsButton);
         await Task.Delay(160);
         Click(Option("重试登记截图"));
-        Check(attempts==2&&shots.Last()==rejected&&_pendingRegistration.Count==0,"menu retries earlier failure after another capture");
+        Check(attempts==2&&shots.Last()==rejected&&_capture.PendingCount==0,"menu retries earlier failure after another capture");
         Captured-=WritePair;
         Captured+=shots.Add;
         ToggleSub();
@@ -244,8 +295,11 @@ partial class PlayerWindow
         Check(progress.All(p=>!p.Ended&&p.Elapsed==0&&p.To==p.From),"no watch credit or end event during frame inspection");
         var immediate=await Save(()=>{StepFrame(1);Capture(false);},1);
         CheckPng(immediate[0],49,false);
-        var afterSeek=await Save(()=>{Jump(2);Capture(false);},1);
+        // Two commands before the seek settles must still publish just one image.
+        var afterSeek=await Save(()=>{Jump(2);Capture(false);Capture(false);},1);
         CheckPng(afterSeek[0],48,false);
+        await Task.Delay(90);
+        Check(shots.Last()==afterSeek[0],"one in-flight request per seek");
 
         AddSubtitle(Path.Combine(source,"字幕 样例.ass"));
         await WaitFor(()=>Core.Get("sub-text").Contains("ASS"),"external ASS selected");
@@ -274,9 +328,14 @@ partial class PlayerWindow
         Check(!Core.Flag("pause") && live[0].Position==live[1].Position,"live pair has same timestamp and playback continues");
         CheckInterruptedPair();
         await WaitFor(()=>_ui.CaptureThumb.IsVisible,"thumbnail during playback");
+        int beforePreview=progress.Count;
         Click(_ui.CaptureThumb);
         await WaitFor(()=>Core.Flag("pause") && _ui.ShotViewer.IsVisible,"preview pauses live playback");
+        await Task.Delay(350);
+        Check(_ui.ShotClose.IsKeyboardFocused && _ui.ThumbImage.Source==null,"preview has focus and drops the thumbnail");
         Click(_ui.ShotClose);
+        Check(_ui.PlayButton.IsKeyboardFocused && progress.Count==beforePreview,
+            "preview restores focus without synthetic pause or resume progress");
         await WaitFor(()=>!Core.Flag("pause") && !_ui.ShotViewer.IsVisible,"closing preview continues live playback");
         Check(Directory.EnumerateFiles(CaptureFolder).Count()==shots.Count,"no stray temporary images");
         OpenSettings();
@@ -294,6 +353,16 @@ partial class PlayerWindow
         await WaitFor(()=>_loaded && _index==1 && Position>.25,"second episode started");
         Check(shots.Count==beforeSwitch && !_ui.CaptureThumb.IsVisible && !_ui.ShotViewer.IsVisible,
             "episode change discards pending capture and any stale previews");
+        TogglePause();
+        await Save(()=>Capture(false),1);
+        await WaitFor(()=>_ui.CaptureThumb.IsVisible,"new episode thumbnail is visible");
+        int beforeClose=shots.Count;
+        Jump(1);
+        Capture(false);
+        Close();
+        await Task.Delay(250);
+        Check(shots.Count==beforeClose && _ui.ThumbImage.Source==null && _ui.ShotImage.Source==null &&
+              _ui.CaptureThumb.Visibility==Visibility.Collapsed,"closing cancels seek capture and retires thumbnail");
     }
 
     void CheckInterruptedPair()
@@ -308,8 +377,8 @@ partial class PlayerWindow
             FrameCapture.Write(Core,CaptureMode.Both,Position,_track.Position,plain,Path.Combine(plain,"second.png"));
             throw new InvalidOperationException("expected the second screenshot to fail");
         }
-        catch(IOException){
-            Check(File.Exists(plain)&&Core.Flag("pause")==pause&&Core.Flag("sub-visibility")==visible&&
+        catch(CaptionWriteFailed failure){
+            Check(double.IsFinite(failure.Position)&&File.Exists(plain)&&Core.Flag("pause")==pause&&Core.Flag("sub-visibility")==visible&&
                 Core.Number("sub-pos")==position&&Core.Get("sid")==selected,
                 $"failed second write restores playback (paused={pause}), subtitle visibility and position");
         }

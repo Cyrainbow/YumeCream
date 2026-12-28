@@ -44,6 +44,11 @@ internal static class Checks
             "src/MiniContracts.cs" or "src/Playback/PlaybackContracts.cs"=>"contracts",
             "src/Playback/SubtitleLanguage.cs" or "src/LocalPlayerCore.cs"=>"media",
             "src/Playback/CaptureExport.cs"=>"capture-export",
+            "src/Playback/PlayerCaptureUi.cs"=>"capture-ui",
+            "src/Playback/PlaybackOverlay.xaml.cs"=>"player-overlay",
+            "src/Playback/FrameImage.cs"=>"frame-image",
+            _ when file.StartsWith("src/Playback/Capture/")=>"capture",
+            _ when file.StartsWith("src/Playback/PlayerState/")=>"player-state",
             "src/SharpText.cs" or "src/SoftBorder.cs" or "src/TextRaster.cs" or "src/Design.cs" or "src/DialogFrame.cs"=>"design",
             "src/Ui.cs" or "src/ProfileImages.cs"=>"views",
             "src/AppProfile.cs"=>"environment",
@@ -67,7 +72,8 @@ internal static class Checks
             _ when file.StartsWith("src/Settings/")=>"settings-ui",
             _ when file.StartsWith("src/Fonts/")=>"fonts",
             _ when file.StartsWith("src/PlaybackHost/")=>"host",
-            _ when file.StartsWith("src/Playback/")=>"player",
+            // A new playback submodule must not inherit renderer privileges.
+            _ when file.StartsWith("src/Playback/")&&file.LastIndexOf('/')=="src/Playback".Length=>"player",
             _=>"unclassified"
         };
     }
@@ -92,7 +98,12 @@ internal static class Checks
         {"metadata-ui",["metadata","model","views","design","network"]},
         {"metadata",["library","model","network"]},
         {"host",["library","model","contracts","gallery"]},
-        {"player",["contracts","media","design","capture-export"]},
+        {"player",["contracts","media","design","capture","capture-ui","player-overlay","frame-image","player-state"]},
+        {"capture-ui",["capture","player-overlay","frame-image","contracts","design","capture-export"]},
+        {"capture",["contracts","player-state"]},
+        {"player-state",[]},
+        {"player-overlay",["design"]},
+        {"frame-image",[]},
         {"views",["design"]},
         {"design",["fonts"]},
         {"model",["network"]},
@@ -123,8 +134,13 @@ internal static class Checks
         if(assembly is "PresentationCore" or "PresentationFramework" or "WindowsBase" or "System.Xaml"
             or "System.Windows.Forms" or "System.Windows.Forms.Primitives" or "WindowsFormsIntegration"){
             if(source is "bootstrap" or "application" or "metadata-ui" or "views" or "design" or "environment"
-                or "player" or "mini" or "gallery-ui" or "settings-ui")
+                or "player" or "player-overlay" or "capture-ui" or "mini" or "gallery-ui" or "settings-ui")
                 return null;
+            // Both previews load a frozen image. The shared reader does not
+            // need access to windows, controls or the system clipboard.
+            if(source=="frame-image"&&(type.ToDisplayString() is "System.Windows.Media.Imaging.BitmapImage"
+                or "System.Windows.Media.Imaging.BitmapCacheOption"||
+                type.ToDisplayString()=="System.Windows.Freezable"&&target.Name=="Freeze"))return null;
             if(source=="fonts"&&node.SyntaxTree.FilePath.StartsWith("src/Fonts/"))return null;
             if(owner=="AnimeDesk.FontRetry"&&type.ToDisplayString() is
                 "System.Windows.Threading.DispatcherTimer" or "System.Windows.Threading.DispatcherPriority")return null;

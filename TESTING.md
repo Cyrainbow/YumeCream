@@ -147,6 +147,15 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 3. 检查鼠标快速扫过、按下后移出、键盘焦点、Esc、点击空白关闭、动画中快速切页。更换字体或缩放时保留输入和播放状态。
 4. 对照[界面规范](DESIGN-SYSTEM.md)查看实际截图。缺少设备、显示比例或音频端点时，写明缺测项和原因。离屏图不能替代真实桌面记录。
 
+### 普通播放器与截图
+
+1. 运行 `dotnet run --project tests/PlaybackHostChecks -c Release`。[截图请求测试](tests/PlaybackHostChecks/CaptureSessionChecks.cs)使用临时文件，替换取帧、确认和剪贴板操作，验证超时、重复按键、迟到回调、同名冲突、第二张写入失败、重试和清理。[时间线测试](tests/PlaybackHostChecks/FrameInspectionChecks.cs)验证定位、逐帧、片尾、预览前后真实时长和关闭时的结算。两项都随 CheckWindows 运行。
+2. 执行 `./tests/NativeCore/BundledPlayback.ps1 -Keep`。通过 WPF 控件选择双图、预览和收藏，重新打开隔离资料验证原图和收藏。另在定位中触发截图并切入小窗，检查没有迟到图片或登记。
+3. 本地准备好自编内核、SDK、字体、支持 drawtext 的 FFmpeg 和 StartupChecks 的 Python 环境后，执行 `python -B -X utf8 tests/Playback/RunCaptureChecks.py`。也可传 `--fixture` 指向由 `./tests/Playback/samples.ps1 -Capture` 生成的目录。隔离桌面实测 1080p 帧号、SRT、ASS、逐帧、焦点、关闭、缩略图与临时文件。比较同尺寸的菜单和预览。浮层截图不代表底层视频窗口合成。
+4. 检查真实剪贴板、文件对话框和物理拖放前先确认有独立测试环境。记录操作方式，区分模拟回调、WPF 事件、离屏渲染和真实设备。确认保存失败后原有 PNG、历史和截图来源仍在。
+
+检查边界时一并运行 `./build/Architecture.ps1` 和 `./build/CheckModuleBoundaries.ps1`。新增截图或播放状态规则应同时进入独立播放测试和无窗口测试。检查器拒绝从截图核心反向使用播放窗口、解码器或存储，示例见[架构样例](build/Architecture/Examples.cs)。
+
 ### 源码核对
 
 在未提交的工作区先运行 `git diff --check`，核对新增、删除与未跟踪文件。新增文档检查相对链接、大小写和 [source.ps1](packaging/source.ps1) 的收录范围。保留明确的文件清单，避免把目录里的临时笔记带进源码包。

@@ -13,6 +13,8 @@ public sealed partial class PlayerWindow : Window
 {
     public event Action<PlayerProgress>? Progress;
     public event Action<PlayerCapture>? Captured;
+    readonly PlayerCaptureUi _capture;
+    internal Func<PlayerCapture,bool>? ToggleCaptureFavorite { set=>_capture.ToggleFavorite=value; }
     internal event Action? MediaReady;
     readonly PlayerRequest _request;
     readonly PlayerPrefs _prefs;
@@ -28,9 +30,11 @@ public sealed partial class PlayerWindow : Window
     PlayerItem Current => _request.Items[_index];
     string _session = "";
     readonly PlaybackEvents _events=new();
-    bool _opening, _loaded, _closed, _ended, _recovery, _paused=true, _discontinuity, _hasSample, _hasVideo;
-    double? _seekTarget;
-    double _duration, _current, _start, _speed=1, _reportedAt, _flushedAt, _readyAt;
+    readonly PlaybackTimeline _timeline=new();
+    bool _opening, _loaded, _closed, _ended, _recovery, _paused=true, _hasVideo;
+    double? _seekTarget=>_timeline.SeekTarget;
+    double _current=>_timeline.Current;
+    double _duration, _start, _speed=1, _readyAt;
     double Now => _time.Elapsed.TotalSeconds;
 
     readonly Func<PlayerItem,CancellationToken,Task<IDisposable>>? _acquire;
@@ -74,8 +78,51 @@ public sealed partial class PlayerWindow : Window
         };
         DpiChanged+=(_,_)=>Dispatcher.InvokeAsync(Align,DispatcherPriority.Loaded);
         _tick.Tick+=(_,_)=>Tick();
+        void Message(string text)=>Notify(text);
+        var captures=new CaptureSession(request.ScreenshotDirectory,request.Private,shot=>Captured?.Invoke(shot),Message);
+        _capture=new(_ui,captures,Message,PauseForPreview,ReturnFromPreview);
+        _capture.BindTools(StepFrame,()=>{ClosePanel();Capture(false);},()=>Menu("截取画面"));
+        CaptureHints();
         Wire();
-        WireCaptureUi();
+    }
+
+    bool CanCaptureSubtitles=>_loaded&&!_closed&&_mpv!=null&&FrameCapture.HasSubtitles(Core);
+    string CaptureFolder=>CaptureFiles.Folder(_request.ScreenshotDirectory,Current);
+    void Capture(bool clipboard,CaptureMode? mode=null)
+    {
+        if(_closed||!_loaded||_mpv==null||_load.IsCancellationRequested)return;
+        if(!_hasVideo){Notify("这段媒体没有可截取的画面");return;}
+        var source=new CaptureSource(Current,_load.Token,()=>!FramePositionPending,
+            (choice,plain,captioned)=>FrameCapture.Write(Core,choice,_current,_track.Position,plain,captioned));
+        _=_capture.TakeAsync(source,mode??(_prefs.ScreenshotSubs?CaptureMode.Subtitles:CaptureMode.Clean),clipboard);
+    }
+
+    void RefreshCaptureUi()=>_capture.Refresh(_loaded&&_hasVideo&&!_closed,_paused,_prefs.AlwaysShowCapture);
+    void CaptureHints()=>_capture.Hints(_prefs.ScreenshotSubs,action=>ReadableKey(_prefs.Keys.GetValueOrDefault(action,"")));
+
+    bool PauseForPreview()
+    {
+        _mouseTimer.Stop();
+        StopBoost();
+        ClosePanel();
+        if(_paused||_ended||_inspection.Active||Core.Flag("pause"))return false;
+        Core.Set("pause",true);
+        _timeline.BeginPreview(Now);
+        _paused=true;
+        PaintProgress();
+        return true;
+    }
+
+    void ReturnFromPreview(bool resume)
+    {
+        if(_closed||!_loaded||_mpv==null||_load.IsCancellationRequested)return;
+        _timeline.EndPreview(Now);
+        if(resume&&_paused&&!_ended&&WindowState!=WindowState.Minimized){
+            Core.Set("pause",false);
+            _paused=false;
+            PaintProgress();
+        }
+        ShowControls();
     }
 
     internal bool StartFailed {get;private set;}
@@ -125,6 +172,7 @@ public sealed partial class PlayerWindow : Window
         Design.ZoomChanged-=ZoomControls;
         try{
             _tick.Stop();_mouseTimer.Stop();_holdTimer.Stop();_load.Cancel();_load.Dispose();
+            _capture.Dispose();
             _preview?.Dispose();
             if(_loaded && !_ended) Sample(true);
             if(_mpv!=null&&!StartFailed){SaveBounds();SavePreferences();}
@@ -146,7 +194,7 @@ public sealed partial class PlayerWindow : Window
     {
         if(_closed || _mpv==null) return;
         if(index<0 || index>=_request.Items.Count){ Notify(index<0?"已是第一集":"已是最后一集");return; }
-        ResetCaptureUi();
+        _capture.Reset();
         ClosePanel();
         StopBoost();
         _mouseTimer.Stop();
@@ -154,7 +202,7 @@ public sealed partial class PlayerWindow : Window
         if(_loaded && !_ended)
         {
             Sample(true);
-            if(_hasSample) _resume[_index]=Math.Max(0,_current-5);
+            if(_timeline.ResumePoint is double resume) _resume[_index]=resume;
         }
         _load.Cancel();_load.Dispose();_load=new();
         _preview?.Dispose();_preview=null;
@@ -162,9 +210,9 @@ public sealed partial class PlayerWindow : Window
         if(_handoff?.FileId!=Current.Id)_handoff=null;
         _session=_handoff?.SessionId??Guid.NewGuid().ToString("N");
         _start=Math.Max(0,start??_resume.GetValueOrDefault(index,Current.ResumeSeconds));
-        _duration=_current=0;
-        _loaded=_ended=_recovery=_hasSample=_discontinuity=_choosingFrame=false;_paused=true;
-        _seekTarget=null;
+        _duration=0;
+        _timeline.Reset();
+        _loaded=_ended=_recovery=false;_paused=true;
         Title=_request.Private?"隐私播放":Current.Title+"  "+Current.EpisodeLabel;
         _ui.Caption.Text=(_request.Private?"隐私播放     ":"")+Current.Title+"    "+Current.EpisodeLabel;
         _ui.Notice.Text="";_ui.Toast.Visibility=Visibility.Collapsed;
@@ -212,7 +260,9 @@ public sealed partial class PlayerWindow : Window
     void Failed(string message)
     {
         if(_loaded) Sample(true);
-        _opening=_loaded=_choosingFrame=false;
+        _opening=_loaded=false;
+        _inspection.Reset();
+        _capture.Reset();
         _mediaLease?.Dispose();_mediaLease=null;
         _load.Cancel();
         _preview?.Dispose();_preview=null;
@@ -234,8 +284,8 @@ public sealed partial class PlayerWindow : Window
             .Any(i=>Core.Get($"track-list/{i}/type")=="video");
         if(!_holdForReturn)SelectPreferred(true);
         SelectPreferred(false);
-        _readyAt=_reportedAt=_flushedAt=Now;
-        _current=0;
+        _readyAt=Now;
+        _timeline.Reset(_readyAt);
         if(_start>0 && (_duration<=0 || _start<_duration)) Seek(_start);
         _paused=_holdForReturn || (WindowState==WindowState.Minimized && _prefs.PauseMin);
         Core.Set("pause",_paused);
@@ -271,15 +321,9 @@ public sealed partial class PlayerWindow : Window
                         _ => MpvClient.ErrorText(evt.Error)
                     }));
                     return;
-                case PlaybackEvents.Step.Seek: _discontinuity=true;break;
-                case PlaybackEvents.Step.Restart when _discontinuity&&!Core.Flag("seeking"):
-                    var pos=Core.Number("time-pos",-1);
-                    if(pos<0||!double.IsFinite(pos))break;
-                    _current=pos;
-                    _hasSample=true;
-                    _seekTarget=null;
-                    _reportedAt=Now;
-                    _discontinuity=false;
+                case PlaybackEvents.Step.Seek: _timeline.MarkSeek();break;
+                case PlaybackEvents.Step.Restart when !Core.Flag("seeking"):
+                    _timeline.Restart(Now,Core.Number("time-pos",-1));
                     break;
             }
         }
@@ -298,7 +342,8 @@ public sealed partial class PlayerWindow : Window
             }
             bool eof=_seekTarget is null && Core.Flag("eof-reached") && !_dragSeek;
             bool paused=Core.Flag("pause");
-            if(_choosingFrame) UpdateFrameChoice(paused);
+            if(_inspection.Active) UpdateFrameChoice(paused);
+            else if(_capture.Viewing){if(!paused)Core.Set("pause",true);}
             else if(eof && !_ended && AtEndPosition(Math.Max(pos,_current)))
             {
                 Sample(true,true);
@@ -315,13 +360,12 @@ public sealed partial class PlayerWindow : Window
             {
                 if(TryVideoRecovery()) return;
                 _paused=paused;
-                if(!_paused && (Now-_reportedAt>=.86 || Now-_flushedAt>=5))
-                    Sample(Now-_flushedAt>=5);
+                if(!_paused && _timeline.Due(Now))Sample(_timeline.FlushDue(Now));
             }
             PaintProgress();
         }
         if(Now>_hideNotice) _ui.Toast.Visibility=Visibility.Collapsed;
-        if(_loaded && _visible && !_ui.ShotViewer.IsVisible && Now-_moved>3 && !_dragSeek && _menu=="" && !_ui.Bar.IsMouseOver && !_ui.Header.IsMouseOver && _ui.Preview.Visibility!=Visibility.Visible)
+        if(_loaded && _visible && !_capture.Viewing && Now-_moved>3 && !_dragSeek && _menu=="" && !_ui.Bar.IsMouseOver && !_ui.Header.IsMouseOver && _ui.Preview.Visibility!=Visibility.Visible)
             HideControls();
 
         bool TryVideoRecovery()
@@ -345,36 +389,19 @@ public sealed partial class PlayerWindow : Window
     }
     void Sample(bool flush,bool ended=false)
     {
-        if(_mpv==null || !_loaded || _ended || _choosingFrame) return;
+        if(_mpv==null || !_loaded || _ended) return;
         var pos=Core.Number("time-pos",-1);
-        if(!ended && (_seekTarget is not null || Core.Flag("seeking") || pos<0))
-        {
-            if(!flush || !_hasSample) return;
-            pos=_current;
-        }
-        if(ended && _duration>0) pos=_duration;
-        pos=Math.Max(0,pos);
-        var now=Now;
-        var dt=Math.Max(0,now-_reportedAt);
-        double delta=pos-_current;
-        var speed=Core.Number("speed",1);
-        bool good=!_discontinuity && delta>0 && delta<=dt*speed+.45 && dt<3;
-        var elapsed=good?Math.Min(dt,delta/Math.Max(.1,speed)):0;
-        var from=good?_current:pos;
-        _current=pos;
-        _hasSample=true;
-        _reportedAt=now;
-        if(flush) _flushedAt=now;
-        if(_request.Private || (pos==0 && _start>0 && !ended)) return;
-        try { Progress?.Invoke(new(Current,pos,_duration,elapsed,from,pos,flush,ended,_session)); }
+        if(_timeline.Sample(Now,pos,Core.Number("speed",1),_duration,Core.Flag("seeking"),flush,ended) is not {} sample)return;
+        if(_request.Private || (sample.Position==0 && _start>0 && !ended)) return;
+        try { Progress?.Invoke(new(Current,sample.Position,_duration,sample.Elapsed,sample.From,sample.Position,flush,ended,_session)); }
         catch(Exception) { Notify("没有保存本次进度，请检查存储空间"); }
     }
     public void TogglePause()
     {
-        if(_closed || _mpv==null)return;
+        if(_closed || _mpv==null || _capture.Viewing)return;
         if(_opening)return;
         if(!_loaded){Play(_index);return;}
-        if(_choosingFrame){ResumeFrameChoice();return;}
+        if(_inspection.Active){ResumeFrameChoice();return;}
         ResumeSoundIfRequested();
         if(_ended){Play(_index,0);return;}
         _paused=!Core.Flag("pause");
@@ -383,14 +410,9 @@ public sealed partial class PlayerWindow : Window
         PaintProgress();
         ShowControls();
     }
-    static string Clock(double seconds)
-    {
-        var n=(long)Math.Max(0,seconds);
-        return n>=3600?$"{n/3600}:{n/60%60:00}:{n%60:00}":$"{n/60:00}:{n%60:00}";
-    }
     string ProgressText(double position)
     {
-        return _ui.TimeLabel(Clock(position),Clock(_duration));
+        return _ui.TimeLabel(PlaybackTime.Clock(position),PlaybackTime.Clock(_duration));
     }
     void PaintProgress()
     {
@@ -416,8 +438,8 @@ public sealed partial class PlayerWindow : Window
     {
         if(!_loaded || _duration<=0)return;
         if(!_ended)Sample(true);
-        if(_choosingFrame)Core.Set("pause",true);
-        if(Seek(Math.Clamp(pos,0,Math.Max(0,_duration-.05)))) _ended=_choosingFrame=false;
+        if(_inspection.Active)Core.Set("pause",true);
+        if(Seek(Math.Clamp(pos,0,Math.Max(0,_duration-.05)))) _ended=false;
         ShowControls();
     }
     bool Seek(double pos)
@@ -427,9 +449,7 @@ public sealed partial class PlayerWindow : Window
             Notify("无法跳转到选定时间");
             return false;
         }
-        _seekTarget=pos;
-        _discontinuity=true;
-        _reportedAt=Now;
+        _timeline.Seek(pos,Now);
         return true;
     }
     void SetSpeed(double rate)

@@ -12,6 +12,9 @@ internal static class Examples
         valid.Add("src/Ui.cs","class Ui { object Create()=>new System.Windows.Window(); }");
         valid.Add("src/Settings/WindowsStartup.cs","namespace AnimeDesk; class WindowsStartup { object Read()=>Microsoft.Win32.Registry.CurrentUser; }");
         valid.Add("src/Gallery/GalleryView.cs","class GalleryView { object Create()=>new System.Windows.Controls.Image(); }");
+        valid.Add("src/Playback/PlaybackOverlay.xaml.cs","class PlaybackOverlay : System.Windows.Window {}");
+        valid.Add("src/Playback/PlayerCaptureUi.cs","class PlayerCaptureUi { void Focus(PlaybackOverlay overlay)=>overlay.Focus(); }");
+        valid.Add("src/Playback/FrameImage.cs","using System.Windows.Media.Imaging; class FrameImage { void Read()=>new BitmapImage { CacheOption=BitmapCacheOption.OnLoad }.Freeze(); }");
         valid.Add("src/Library/Store.cs","namespace AnimeDesk; class Store { object Open()=>new Microsoft.Data.Sqlite.SqliteConnection(); }");
         valid.Add("src/Playback/MpvClient.cs","namespace AnimeDesk; class MpvClient { [System.Runtime.InteropServices.DllImport(\"libmpv-2.dll\")] static extern int mpv_initialize(); }");
         valid.Add("mini/MiniWindow.Native.cs","""
@@ -41,6 +44,14 @@ internal static class Examples
         invalid.Add("src/Presentation/ShelfQuery.cs","class Query { object Create()=>new System.Windows.Window(); }");
         invalid.Add("src/Coordination/BackupCoordinator.cs","class BackupCoordinator { object Open()=>new Microsoft.Data.Sqlite.SqliteConnection(); }");
         invalid.Add("src/Settings/Panel.cs","class Panel { object Read()=>Microsoft.Win32.Registry.CurrentUser; }");
+        invalid.Add("src/Playback/Capture/Publish.cs","""
+            class Publish {
+                object Show()=>new System.Windows.Window();
+                object Save()=>new Microsoft.Data.Sqlite.SqliteConnection();
+            }
+            """);
+        invalid.Add("src/Playback/PlayerState/Seek.cs","class Seek { object Open()=>new System.Windows.Window(); }");
+        invalid.Add("src/Playback/FrameImage.cs","class FrameImage { object Open()=>new System.Windows.Window(); }");
         invalid.Add("src/Library/Indirect.cs","""
             using DialogFactory=System.Func<System.Windows.Window>;
             using Connections=System.Collections.Generic.List<Microsoft.Data.Sqlite.SqliteConnection>;
@@ -65,7 +76,11 @@ internal static class Examples
             }
             """);
         var blocked=invalid.Check("platform rejection fixture",null);
-        if(blocked.Count!=9||!blocked.Any(x=>x.Contains("native import")&&x.Contains("MiniWindow.Native.cs:3"))||
+        if(blocked.Count!=13||!blocked.Any(x=>x.Contains("native import")&&x.Contains("MiniWindow.Native.cs:3"))||
+            !blocked.Any(x=>x.Contains("frame-image -> Windows UI")&&x.Contains("FrameImage.cs:1"))||
+            !blocked.Any(x=>x.Contains("capture -> Windows UI")&&x.Contains("Publish.cs:2"))||
+            !blocked.Any(x=>x.Contains("capture -> SQLite")&&x.Contains("Publish.cs:3"))||
+            !blocked.Any(x=>x.Contains("player-state -> Windows UI")&&x.Contains("Seek.cs:1"))||
             !blocked.Any(x=>x.Contains("query -> Windows UI")&&x.Contains("ShelfQuery.cs:1"))||
             !blocked.Any(x=>x.Contains("coordination -> SQLite")&&x.Contains("BackupCoordinator.cs:1"))||
             !blocked.Any(x=>x.Contains("settings-ui -> registry")&&x.Contains("Panel.cs:1"))||
@@ -294,6 +309,43 @@ internal static class Examples
                 scan.Add("src/Playback/CaptureExport.cs","namespace AnimeDesk; class CaptureExport { MediaFile Read()=>new(); }");
                 scan.Add("src/Models.cs","namespace AnimeDesk; class MediaFile {}");
                 scan.Add("src/Shell.cs","namespace AnimeDesk; class Shell { CaptureExport Export()=>new(); }");
+                scan.Add("src/Playback/PlayerWindow.cs","namespace AnimeDesk; class PlayerWindow { CaptureExport Export()=>new(); }");
+                break;
+            case "capture":
+                scan.Add("src/Playback/PlaybackContracts.cs","class PlayerCapture {}");
+                scan.Add("src/Playback/Capture/Session.cs","class Session(Clock clock) { PlayerCapture Read()=>new(); }");
+                scan.Add("src/Playback/PlayerState/Clock.cs","class Clock {}");
+                scan.Add("src/Playback/PlayerState/Seek.cs","class Seek {}");
+                scan.Add("src/Playback/FrameImage.cs","class FrameImage {}");
+                scan.Add("src/Playback/PlaybackOverlay.xaml.cs","class PlaybackOverlay {}");
+                scan.Add("src/Playback/PlayerCaptureUi.cs","class PlayerCaptureUi(Session session,PlaybackOverlay ui) { FrameImage Read()=>new(); }");
+                scan.Add("src/Playback/PlayerWindow.cs","class PlayerWindow(PlayerCaptureUi ui,Session session,PlaybackOverlay overlay,Seek seek) {}");
+                scan.Add("src/Playback/SeekPreview.cs","class SeekPreview { FrameImage Read()=>new(); }");
+                break;
+            case "player-part":
+                scan.Add("src/Playback/PlayerWindow.cs","namespace AnimeDesk; partial class PlayerWindow {}");
+                scan.Add("src/Playback/PlayerCaptureUi.cs","namespace AnimeDesk; partial class PlayerWindow {}");
+                scan.Add("src/Playback/Future/Other.cs","class Other {}");
+                break;
+            case "capture-direction":
+                scan.Add("src/Playback/PlayerWindow.cs","namespace AnimeDesk; class PlayerWindow {}");
+                scan.Add("src/Playback/MpvClient.cs","namespace AnimeDesk; class MpvClient {}");
+                scan.Add("src/Playback/PlayerCaptureUi.cs","namespace AnimeDesk; class PlayerCaptureUi(PlayerWindow window) {}");
+                scan.Add("src/Playback/PlaybackOverlay.xaml.cs","namespace AnimeDesk; class PlaybackOverlay(PlayerCaptureUi ui) {}");
+                scan.Add("src/Playback/FrameImage.cs","namespace AnimeDesk; class FrameImage(PlayerWindow window) {}");
+                scan.Add("src/Playback/PlayerState/Seek.cs","namespace AnimeDesk; class Seek(PlayerWindow window) {}");
+                scan.Add("src/Playback/SubtitleLanguage.cs","namespace AnimeDesk; class SubtitleLanguage {}");
+                scan.Add("src/Library/Store.cs","namespace AnimeDesk; class Store { public void Save(){} }");
+                scan.Add("src/Models.cs","namespace AnimeDesk; class MediaFile { public double Position {get;set;} }");
+                scan.Add("src/Gallery/GalleryArchive.cs","namespace AnimeDesk; class GalleryArchive { public void Register(){} }");
+                scan.Add("src/Playback/Capture/Session.cs","""
+                    namespace AnimeDesk;
+                    class Session(PlayerWindow window,PlayerCaptureUi ui,MpvClient decoder,SubtitleLanguage language) {
+                        void Write(Store store)=>store.Save();
+                        void Record(MediaFile file)=>file.Position=0;
+                        void Register(GalleryArchive archive)=>archive.Register();
+                    }
+                    """);
                 break;
             case "settings-direction":
                 scan.Add("src/Settings/Panel.cs","namespace AnimeDesk; class Panel { Shell Open()=>new(); }");

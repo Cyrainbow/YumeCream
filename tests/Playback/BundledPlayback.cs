@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -187,6 +188,11 @@ internal sealed partial class Shell
                 await active.VerifyDecoding(0);
                 await PlaybackProbe.Wait(() => state.History.Any(h => h.Seconds > 0), "watch time recorded");
                 await active.VerifySubtitles();
+                var history=state.History.Single();
+                var before=(file.Position,history.Position,history.Seconds);
+                await active.VerifyCapturePreview();
+                PlaybackProbe.Require(state.History.Single()==history&&before==(file.Position,history.Position,history.Seconds),
+                    "paused capture, preview and favorite leave the watch session unchanged");
                 await PlaybackProbe.Wait(() => state.Captures.Count == 2, "two captures in library");
                 CheckPictures(file.Id);
             }
@@ -373,8 +379,11 @@ internal sealed partial class Shell
         RestorePrivacy();
         await PlaybackProbe.Wait(()=>player?.CanSwitch==true,"normal restored");
         await player!.VerifyHeld(file.Position);
-        player.ClickMini();
+        player.QueueCaptureAndSwitch();
         await PlaybackProbe.Wait(()=>mini?.Latest is {Index:1, Playing:false},"paused handoff remains paused");
+        PlaybackProbe.Require(state.Captures.Count==2&&
+            Directory.EnumerateFiles(Local("shots"),"*",SearchOption.AllDirectories).Count()==2,
+            "handoff cancels a capture waiting on the seek without publishing a PNG or a gallery entry");
         var interrupted=mini!;
         using(var disposable=Process.GetProcessById(interrupted.Pid))
         {
@@ -473,6 +482,8 @@ internal sealed partial class Shell
         }
         var clean = Pixels(false);
         var withSubs = Pixels(true);
+        PlaybackProbe.Require(state.Captures.Count==2&&state.Captures.All(c=>c.Favorite==c.Subtitles),
+            "only the captioned preview is marked favorite");
         // The fixture has a moving pattern above an entirely black lower band.
         const int split = 960 * 320;
         PlaybackProbe.Require(clean.AsSpan(0, split).SequenceEqual(withSubs.AsSpan(0, split)) &&
@@ -490,6 +501,14 @@ public sealed partial class PlayerWindow
     internal bool NormalRunning=>CanSwitch&&!Core.Flag("pause")&&Core.Number("aid")>0;
     internal bool Released=>_closed&&_mpv==null;
     internal void ClickMini()=>_ui.MiniButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    internal void QueueCaptureAndSwitch()
+    {
+        Jump(15);
+        PlaybackProbe.Require(_seekTarget!=null&&_ui.CaptureButton.IsVisible&&_ui.CaptureButton.IsEnabled,
+            "paused capture is available during the seek");
+        _ui.CaptureButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ClickMini();
+    }
     internal async Task VerifyHeld(double at)
     {
         await PlaybackProbe.Wait(()=>_holdForReturn&&Core.Flag("pause")&&Core.Number("aid")<=0&&
@@ -556,7 +575,33 @@ public sealed partial class PlayerWindow
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await PlaybackProbe.Wait(() => Core.Get("sub-text").Contains("SECOND") && Core.Flag("sub-visibility"),
             "second subtitle selected through menu");
-        Capture(false, CaptureMode.Both);
+    }
+
+    internal async Task VerifyCapturePreview()
+    {
+        static void Click(Button button)
+        {
+            if(!button.IsEnabled||!button.IsVisible)
+                throw new InvalidOperationException($"Unavailable control: {button.Name} {AutomationProperties.GetName(button)}");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        Click(_ui.CaptureOptionsButton);
+        var pair=_ui.Options.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="两种都保存");
+        await PlaybackProbe.Wait(()=>pair.IsVisible,"capture menu is laid out");
+        Click(pair);
+        await PlaybackProbe.Wait(()=>_ui.CaptureThumb.IsVisible&&_ui.ThumbImage.Source!=null,
+            "capture menu publishes a preview thumbnail");
+        Click(_ui.CaptureThumb);
+        PlaybackProbe.Require(_ui.ShotViewer.IsVisible&&!_ui.Bar.IsEnabled&&!_ui.Header.IsEnabled&&
+            _ui.ShotImage.Source is BitmapSource {PixelWidth:960,PixelHeight:540},
+            "source-size preview disables playback controls");
+        Click(_ui.ShotVariant);
+        Click(_ui.ShotFavorite);
+        PlaybackProbe.Require(_ui.ShotFavorite.Content as string=="已收藏","favorite acknowledged by the host");
+        Click(_ui.ShotClose);
+        PlaybackProbe.Require(!_ui.ShotViewer.IsVisible&&_ui.ShotImage.Source==null&&_ui.ThumbImage.Source==null&&
+            _ui.Bar.IsEnabled&&_ui.Header.IsEnabled&&Core.Flag("pause")&&Math.Abs(Position-12)<.1,
+            "preview releases both images, restores controls and preserves pause");
     }
 }
 #endif
