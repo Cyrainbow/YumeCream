@@ -3,8 +3,6 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
 
@@ -12,8 +10,6 @@ namespace AnimeDesk;
 
 public partial class Settings
 {
-    public string ProxyMode { get; set; } = "系统";
-    public string ProxyEndpoint { get; set; } = "";
     public bool AutoMetadata { get; set; }
     public bool AutoCalendar { get; set; }
     public bool AutoDiscovery { get; set; }
@@ -27,7 +23,6 @@ public partial class Settings
 internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessageHandler>? handlerFactory = null) : IDisposable
 {
     private const string ApiHost = "api.bgm.tv";
-    private const string PictureHost = "lain.bgm.tv";
     private static readonly TimeSpan RequestInterval = TimeSpan.FromMilliseconds(550);
     private readonly SemaphoreSlim _slot = new(1, 1);
     private readonly object _gate = new();
@@ -41,6 +36,19 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
 
     internal DateTimeOffset RetryAfterUtc { get { lock (_gate) return _retryAfter; } }
     internal bool NetworkFailed { get { lock (_gate) return _networkFailedUntil > DateTimeOffset.UtcNow; } }
+    // A reset invalidates both active requests and catalog results fetched
+    // under the previous connection settings.
+    internal CancellationToken Session
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_disposed || prefs.Offline) throw new OperationCanceledException("已切换到完全离线。");
+                return _active.Token;
+            }
+        }
+    }
 
     // A user retry can recover from a lost connection, but never overrides a
     // server deadline or revives work queued before the connection failed.
@@ -92,32 +100,14 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
 
     public void Dispose() => Reset(true);
 
-    internal static bool ValidProxy(string value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var u)
-        && u.Scheme is "http" or "https" or "socks5"
-        && !string.IsNullOrEmpty(u.Host) && u.Port > 0
-        && u.UserInfo == "" && u.Query == "" && u.Fragment == "" && u.AbsolutePath is "/" or "";
-
     private HttpClient CreateClient()
     {
-        if(prefs.ProxyMode is not ("自定义" or "系统" or "直连"))
-            throw new InvalidOperationException("请重新选择连接方式。");
-        if(prefs.ProxyMode=="自定义" && !ValidProxy(prefs.ProxyEndpoint))
-            throw new InvalidOperationException("请先填写有效的代理地址。");
+        var proxy=ProxyOptions.From(prefs.ProxyMode,prefs.ProxyEndpoint);
         HttpMessageHandler CreateHandler()
         {
-            var h = new SocketsHttpHandler
-            {
-                UseCookies = false, AllowAutoRedirect = false,
-                AutomaticDecompression = DecompressionMethods.All,
-                ConnectTimeout = TimeSpan.FromSeconds(5),
-                PooledConnectionLifetime = TimeSpan.FromMinutes(3),
-                UseProxy = prefs.ProxyMode != "直连"
-            };
-            if (prefs.ProxyMode == "自定义")
-            {
-                h.Proxy = new WebProxy(new Uri(prefs.ProxyEndpoint), false);
-            }
+            var h=proxy.CreateHandler(TimeSpan.FromSeconds(5));
+            h.AutomaticDecompression=DecompressionMethods.All;
+            h.PooledConnectionLifetime=TimeSpan.FromMinutes(3);
             return h;
         }
         var c = new HttpClient(handlerFactory?.Invoke() ?? CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan };
@@ -127,7 +117,7 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
 
     private async Task<byte[]> RequestAsync(Uri url, object? body, CancellationToken ct)
     {
-        if (url.Scheme != "https" || url.Host is not (ApiHost or PictureHost)
+        if (url.Scheme != "https" || url.Host is not (ApiHost or BangumiImageCache.PictureHost)
             || !url.IsDefaultPort || url.UserInfo.Length != 0)
             throw new InvalidDataException("不是受支持的 Bangumi 地址。");
         ct.ThrowIfCancellationRequested();
@@ -214,23 +204,6 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
         return JsonSerializer.Deserialize<JsonElement>(bytes);
     }
 
-    // The legacy calendar may return http links. Only the official picture
-    // host is accepted; never pass arbitrary remote URIs to WPF's image loader.
-    internal static Uri PictureUri(string value)
-    {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var u)
-            || u.Host != PictureHost || u.Scheme is not ("https" or "http")
-            || u.UserInfo.Length > 0 || !u.IsDefaultPort)
-            throw new InvalidDataException("缺少可用封面。");
-        return new UriBuilder(u) { Scheme = "https", Port = -1 }.Uri;
-    }
-
-    public static string CacheKey(string value) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-
-    public static string ImagePath(string value) =>
-        Path.Combine("cache", "bgm", "art", CacheKey(PictureUri(value).AbsoluteUri) + ".jpg");
-
     private static void ValidateImage(byte[] bytes)
     {
         using var ms = new MemoryStream(bytes);
@@ -245,7 +218,7 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
     public async Task<string> PictureAsync(string url, CancellationToken ct, bool force = false)
     {
         if (string.IsNullOrWhiteSpace(url)) return "";
-        var relative = ImagePath(url);
+        var relative = BangumiImageCache.PathFor(url);
         var path = Path.Combine(root, relative);
         ct.ThrowIfCancellationRequested();
         if (!force && File.Exists(path))
@@ -264,7 +237,7 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
                 // Keep the old file until a replacement has passed the same validation.
             }
         }
-        var bytes = await RequestAsync(PictureUri(url), null, ct).ConfigureAwait(false);
+        var bytes = await RequestAsync(BangumiImageCache.PictureUri(url), null, ct).ConfigureAwait(false);
         ValidateImage(bytes);
         await WriteAsync(path, bytes, ct).ConfigureAwait(false);
         return relative;
@@ -291,7 +264,7 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
         {
             if (image)
             {
-                var pic = await RequestAsync(PictureUri("https://lain.bgm.tv/r/200/pic/cover/l/13/c5/400602_ZI8Y9.jpg"), null, ct)
+                var pic = await RequestAsync(BangumiImageCache.PictureUri("https://lain.bgm.tv/r/200/pic/cover/l/13/c5/400602_ZI8Y9.jpg"), null, ct)
                     .ConfigureAwait(false);
                 ValidateImage(pic);
             }

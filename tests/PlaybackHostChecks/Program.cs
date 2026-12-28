@@ -1,0 +1,156 @@
+using AnimeDesk;
+using YumeCream.Mini;
+using static AnimeDesk.PlaybackSelection;
+
+int count=0;
+void Check(bool ok,string name)
+{
+    if(!ok)throw new InvalidOperationException(name);
+    count++;
+}
+
+var state=new LibraryState();
+var season=new Season{Name="Test",Status="看完",Manual=true};
+state.Seasons.Add(season);
+Episode Add(int number,string kind="正片")
+{
+    var episode=new Episode{Number=number,Kind=kind,Files=[new MediaFile{Path=$"{kind}-{number}.mkv"}]};
+    season.Episodes.Add(episode);
+    return episode;
+}
+var first=Add(1);
+var second=Add(2);
+var fourth=Add(4);
+var pending=Add(5);
+pending.Files[0].Pending=true;
+var lost=Add(6);
+lost.Files[0].Problem="missing";
+var special=Add(1,"SP");
+var file=first.Files[0];
+var preferred=new MediaFile{Path="alternate.mkv"};
+first.Files.Add(preferred);
+first.PreferredFileId=preferred.Id;
+file.Position=40;
+file.Duration=100;
+file.UpdatedUtc=DateTime.UtcNow;
+PlaybackQueue Build(Episode? selected=null,MediaFile? choice=null)
+    =>PlaybackQueue.Create(season,selected,choice,e=>e.Number.ToString(),out var error)??throw new Exception(error);
+
+var queue=Build();
+Check(queue.Start.File==file&&queue.Items[0].ResumeSeconds==35,"resume exact cut with rewind");
+Check(Build(first).Start.File==preferred&&Build(first,file).Start.File==file,"explicit selection wins");
+Check(StartupTarget(state)?.File==file,"startup respects watched version");
+Check(queue.Items.Count==3&&queue.Items[0].CanAutoNext&&!queue.Items[1].CanAutoNext,"missing, pending, gap");
+Check(Build(special).Items.Count==1&&!Build(special).Items[0].CanAutoNext,"separate episode types");
+Check(Build(pending).Start.File==pending.Files[0]&&!Build(pending).Items[2].CanAutoNext,"pending only by hand");
+Check(PlaybackQueue.Create(season,first,second.Files[0],_=>"",out _)==null,"unrelated file rejected");
+Check(PlaybackQueue.Create(season,lost,null,_=>"",out _)==null,"missing file rejected");
+
+int saved=0,flushed=0;
+void Checkpoint(Season s,WatchSession session){Check(s==season,"checkpoint season");flushed++;}
+void Save()=>saved++;
+var point=new PlaybackPoint(0,40,true,1,"",false,0,true,false,[],file.Id,"watch-1");
+Check(queue.Resolve(state,point)?.Episode==first&&queue.Resolve(state,point with{Index=1})==null&&
+    queue.Resolve(state,point with{Index=-1})==null,"handoff requires matching queue position and file");
+var priorId=second.Files[0].Id;
+second.Files[0].Id=file.Id;
+var legacy=Build();
+Check(legacy.Resolve(state,point with{Index=1})?.Episode==second&&legacy.Resolve(state,legacy.Items[1])?.Episode==second,
+    "a duplicated legacy file ID cannot redirect handoff to episode one");
+second.Files[0].Id=priorId;
+var recorder=new WatchRecorder(state,queue,false,null,Checkpoint,Save);
+PlayerProgress Sample(double from,double to)=>new(queue.Items[0],to,100,to-from,from,to,true,false,point.SessionId);
+recorder.Report(Sample(40,41));
+Check(state.History.Count==1&&state.History[0].Seconds==1&&flushed==1,"first checkpoint");
+var resumed=new WatchRecorder(state,queue,false,point,Checkpoint,Save);
+resumed.Report(Sample(41,42));
+Check(file.Position==42&&state.History.Count==1&&state.History[0].Seconds==2,"single history row on restore");
+Check(season.Status=="看完"&&season.Manual,"manual completion");
+
+var mini=new MiniTimeline(queue.Items,point with{Position=42},false);
+var clip=mini.CreateClip(["first.srt"],"");
+Check(clip.AutoNext&&clip.Path==file.Path&&clip.Start==42,"only current file sent");
+mini.Receive(new("loaded",0,42,100,true),10000,false,out _);
+mini.Receive(new("progress",0,43,100,true,Preferred:"unknown.srt"),11000,false,out var progress);
+Check(progress is {Elapsed:1,From:42,To:43,SessionId:"watch-1"}&&mini.Point.Preferred=="","bounded sample and sidecar");
+resumed.Report(progress!);
+Check(state.History.Count==1&&state.History.Single().Seconds==3,"mini reuses normal session");
+mini.Receive(new("progress",0,88,100,true),12000,false,out var seek);
+Check(seek is {Elapsed:0,From:88},"no watch time for seek");
+mini.Receive(new("hidden",0,88,100,false),12100,true,out var hide);
+Check(hide is {Flush:true,Elapsed:0}&&!mini.Point.Playing,"pause on hide");
+bool next=mini.Receive(new("next",0,100,100,false,true),13000,true,out var final);
+Check(next&&final?.Item.Id==file.Id&&final.Ended&&mini.Point.FileId==second.Files[0].Id,"final sample before next");
+Check(!mini.Point.Playing&&mini.Point.SessionId!=point.SessionId&&mini.Point.Sidecars.Length==0,"hidden handoff clears sidecars");
+Check(!mini.Receive(new("next",0,100,100),13001,false,out var stale)&&stale==null,"stale episode ignored");
+mini.Receive(new("progress",1,55,100,true),13002,false,out var early);
+Check(early==null&&mini.Point.Position==0,"ignore samples before next clip loads");
+mini.Receive(new("loaded",1,0,100,true),14000,false,out _);
+mini.Receive(new("progress",1,1,100,true),15000,false,out var moved);
+Check(moved is {Elapsed:1,From:0},"fresh timing after advance");
+
+var privateTimeline=new MiniTimeline(queue.Items,point,true);
+privateTimeline.Receive(new("hidden",0,52,100,false),18000,true,out var privateProgress);
+Check(privateProgress==null&&privateTimeline.Point.Position==52,"private handoff in memory only");
+var privateRecorder=new WatchRecorder(state,queue,true,point,Checkpoint,Save);
+privateRecorder.Report(Sample(43,44) with{Ended=true});
+Check(file.Position==43&&!file.EndedNaturally&&flushed==2,"private player cannot mutate end state");
+state.Prefs.Private=true;
+resumed.Report(Sample(43,44));
+state.Prefs.Private=false;
+Check(file.Position==43&&saved==0&&flushed==2,"live privacy check");
+
+var root=Path.GetFullPath("test-profile");
+var registry=new CaptureRegistry(state,queue,root,new GalleryArchive(state.Captures,Save));
+var path=Path.Combine("shots","frame.png");
+var frame=new PlayerCapture(queue.Items[0],43,Path.Combine(root,path),false);
+registry.Register(frame);
+var shot=state.Captures.Single();
+Check(shot.Path==path&&shot.SeasonId==season.Id&&shot.EpisodeId==first.Id&&shot.FileId==file.Id,"relative screenshot record");
+Check(registry.ToggleFavorite(frame)&&shot.Favorite&&saved==2,"capture favorite");
+var failingGallery=new GalleryArchive(state.Captures,()=>throw new IOException());
+try{failingGallery.ToggleFavorite(failingGallery.ForSeason(season.Id).Single());throw new Exception("missing failure");}
+catch(IOException){Check(shot.Favorite,"rollback failed favorite");}
+Check(state.History.Single().Seconds==3&&file.Position==43,"screenshots never write playback");
+state.History.Clear();
+resumed.Report(Sample(43,44));
+Check(state.History.Count==0&&flushed==2&&saved==3,"deleted history stays deleted");
+state.Seasons.Remove(season);
+resumed.Report(Sample(44,45));
+Check(file.Position==44&&queue.Resolve(state,point)==null,"ignore detached season");
+try{registry.Register(frame);throw new Exception("accepted a detached screenshot");}
+catch(InvalidOperationException){Check(state.Captures.Count==1&&saved==3,"detached screenshot cannot write");}
+state.Seasons.Add(season);
+file.Path="replacement.mkv";
+Check(queue.Resolve(state,queue.Items[0])==null,"reject path changes");
+file.Path=queue.Items[0].Path;
+first.Files.Remove(file);
+resumed.Report(Sample(44,45));
+Check(file.Position==44&&queue.Resolve(state,queue.Items[0])==null,"ignore detached file");
+OwnershipChecks.Run(Check);
+GalleryChecks.Run(Check);
+await OpenChecks.Run(Check);
+using(var exchange=new MiniHandoff(queue.Items,point,false,_=>throw new IOException())){
+    var update=exchange.Presentation(new(){ReturnMode="pause"},new(){ReturnMode="play",Width=460});
+    Check(update is {Width:460,ReturnMode:"pause"},"child cannot opt into audible return");
+    using var gate=new ManualResetEventSlim();
+    var old=exchange.PrepareAsync("",(_,token)=>{gate.Wait(token);return ["stale"];});
+    var current=await exchange.PrepareAsync("",(_,_)=>["ok","OK"]);
+    gate.Set();
+    Check(await old==null&&current?.Subtitles.SequenceEqual(["ok"])==true,"superseded sidecars are ignored");
+    exchange.Receive(new("progress",0,53,100,true),18001,false);
+    Check(exchange.SaveFailed,"failed checkpoint reaches coordinator");
+}
+var cancelled=new MiniHandoff(queue.Items,point,true,_=>throw new Exception());
+Check(cancelled.Presentation(new(),new())==null,"private child cannot save appearance");
+var abandoned=cancelled.PrepareAsync("",(_,ct)=>{ct.WaitHandle.WaitOne(2000);return ["stale"];});
+cancelled.Dispose();
+Check(await abandoned==null&&!cancelled.Receive(new("next",0),19000,false),"retired session cannot reopen a clip");
+var guard=new MiniHideGuard();
+var firstHide=guard.Begin();
+var lastHide=guard.Begin();
+Check(!guard.Acknowledge(firstHide)&&!guard.Acknowledge(0)&&guard.Pending==lastHide,
+    "late acknowledgement and spontaneous hide cannot cancel new watchdog");
+Check(guard.Acknowledge(lastHide)&&!guard.Acknowledge(lastHide)&&guard.Pending==0,
+    "only the current hide can satisfy the watchdog once");
+Console.WriteLine($"PASS {count} playback host checks without UI, database or native decoder");

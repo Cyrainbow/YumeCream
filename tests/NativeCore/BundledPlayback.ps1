@@ -1,5 +1,5 @@
 #requires -Version 7.0
-# Run the WPF app twice in an isolated profile, using the same core as the release.
+# Run the WPF app and companion in an isolated profile, using the same core as the release.
 [CmdletBinding()]
 param([string]$CoreDir = "$PSScriptRoot/../../artifacts/local-core", [string]$FFmpeg, [switch]$Keep)
 $ErrorActionPreference = 'Stop'
@@ -19,19 +19,14 @@ $out = Join-Path $work 'app'
 $profileDir = Join-Path $out 'profile'
 $media = Join-Path $out 'fixture'
 $log = Join-Path $profileDir 'verify.log'
+$identityProfile = Join-Path $out 'identity-profile'
+$identityLog = Join-Path $identityProfile 'verify.log'
 
 try {
     # Existing project outputs, databases and user fonts are never copied. Link the
     # playback probe through the app's existing verification-only entry point.
-    foreach ($folder in 'src', 'tests') { [void][IO.Directory]::CreateDirectory((Join-Path $work $folder)) }
-    $source = Join-Path $root 'src'
-    foreach ($part in '.', 'Art', 'Library', 'Metadata', 'Playback') {
-        $to = [IO.Directory]::CreateDirectory((Join-Path $work "src/$part")).FullName
-        Get-ChildItem -LiteralPath (Join-Path $source $part) -File |
-            Where-Object { $_.Extension -in '.cs', '.xaml', '.csproj', '.manifest', '.props', '.ico' -or $_.Name -eq 'packages.lock.json' } |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $to }
-    }
-    & "$root/tests/CopyTestFonts.ps1" -Root $root -Work $work
+    [void][IO.Directory]::CreateDirectory("$work/tests")
+    & "$root/tests/CopyTestSources.ps1" -Root $root -Work $work -IncludeMini
     Copy-Item -LiteralPath "$root/tests/Playback/BundledPlayback.cs" -Destination "$work/tests/ShellVerify.cs"
     Copy-Item -LiteralPath "$root/tests/Playback/SubtitleChecks.cs" -Destination "$work/src/Playback/SubtitleChecks.cs"
     $buildArgs = @('build', "$work/src/AnimeDesk.csproj", '--disable-build-servers', '-c', 'Release', '-o', $out,
@@ -61,13 +56,25 @@ try {
     "1`n00:00:00,000 --> 00:00:29,900`nWrong episode`n" | Set-Content -LiteralPath "$name.SP01.scjp.srt" -Encoding utf8
     "1`n00:00:00,000 --> 00:00:29,900`nSECOND subtitle`n" | Set-Content -LiteralPath "$name.en.srt" -Encoding utf8
 
-    foreach ($phase in 'first', 'restart') {
+    # Two different, decodable raw video streams with the same container size.
+    # The probe swaps only its own episode 2 after the player has built the queue.
+    $identityMedia = [IO.Directory]::CreateDirectory((Join-Path $out 'identity-fixture')).FullName
+    foreach ($episode in 1, 2) {
+        $color = if ($episode -eq 1) { 'blue' } else { 'red' }
+        & $FFmpeg -nostdin -v error -f lavfi -i "color=c=${color}:size=160x96:rate=12:duration=20" `
+            -c:v rawvideo -threads:v 1 -pix_fmt yuv420p (Join-Path $identityMedia "切集校验 S01E0$episode.avi")
+        if ($LASTEXITCODE) { throw 'Could not generate the queue identity fixtures.' }
+    }
+
+    foreach ($phase in 'first', 'restart', 'mini', 'mini-restart', 'identity') {
+        $phaseProfile = if ($phase -eq 'identity') { $identityProfile } else { $profileDir }
+        $phaseLog = Join-Path $phaseProfile 'verify.log'
         $info = [Diagnostics.ProcessStartInfo]::new("$out/YumeCream.exe")
         $info.UseShellExecute = $false
         $info.WorkingDirectory = $out
         $info.ArgumentList.Add('--verify')
         $info.ArgumentList.Add('--quiet-left')
-        $info.Environment['ANIME_TEST_ROOT'] = $profileDir
+        $info.Environment['ANIME_TEST_ROOT'] = $phaseProfile
         $info.Environment['DOTNET_ROOT'] = Split-Path -Parent $dotnet
         $info.Environment['YC_TEST_PHASE'] = $phase
         $app = [Diagnostics.Process]::Start($info)
@@ -77,12 +84,13 @@ try {
                 $app.WaitForExit()
                 throw "Timeout in bundled playback ($phase)."
             }
-            if ($app.ExitCode -or !(Test-Path -LiteralPath $log) -or
-                (Get-Content -LiteralPath $log -Tail 1) -ne "PASS $phase") { throw "Bundled playback failed ($phase)." }
+            if ($app.ExitCode -or !(Test-Path -LiteralPath $phaseLog) -or
+                (Get-Content -LiteralPath $phaseLog -Tail 1) -ne "PASS $phase") { throw "Bundled playback failed ($phase)." }
         } finally { $app.Dispose() }
     }
 } finally {
     if (Test-Path -LiteralPath $log) { Write-Host ([IO.File]::ReadAllText($log)) }
+    if (Test-Path -LiteralPath $identityLog) { Write-Host ([IO.File]::ReadAllText($identityLog)) }
     if ($Keep) { Write-Host "Retained isolated playback test in $work" }
     elseif ([IO.Path]::GetFullPath($work) -eq (Join-Path $workspace $leaf) -and $leaf -match '^ci-runtime-[0-9a-f]{32}$') {
         Remove-Item -LiteralPath $work -Recurse -Force

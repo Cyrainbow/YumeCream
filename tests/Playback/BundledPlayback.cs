@@ -16,7 +16,7 @@ static class PlaybackProbe
     internal static void Require(bool condition, string name)
     {
         if (!condition) throw new InvalidOperationException(name);
-        File.AppendAllText(Path.Combine(App.Root, "verify.log"), "OK " + name + "\n");
+        File.AppendAllText(Path.Combine(Environment.GetEnvironmentVariable("ANIME_TEST_ROOT")!, "verify.log"), "OK " + name + "\n");
     }
 
     internal static async Task Wait(Func<bool> condition, string name)
@@ -33,18 +33,81 @@ static class PlaybackProbe
 
 internal sealed partial class Shell
 {
+    static void CheckPlaybackEvents()
+    {
+        var events=new PlaybackEvents();
+        var loaded=new MpvClient.Signal(MpvClient.Event.FileLoaded);
+        var seek=new MpvClient.Signal(MpvClient.Event.Seek);
+        var error=new MpvClient.Signal(MpvClient.Event.EndFile,MpvClient.EndReason.Error,-15,7);
+        events.Expect(7);
+        events.Route(new(MpvClient.Event.StartFile,Entry:7),true,false,true);
+        events.Expect(8);
+        PlaybackProbe.Require(events.Route(loaded,true,false,true)==PlaybackEvents.Step.Ignore&&
+            events.Route(error,true,false,true)==PlaybackEvents.Step.Ignore,"late load and end do not reopen the old entry");
+        events.Route(new(MpvClient.Event.StartFile,Entry:8),true,false,true);
+        PlaybackProbe.Require(events.Route(loaded,true,false,true)==PlaybackEvents.Step.Ready&&
+            events.Route(seek,false,true,true)==PlaybackEvents.Step.Seek,"current load and seek reach active entry");
+        error=error with{Entry=8};
+        PlaybackProbe.Require(events.Route(error,true,false,true)==PlaybackEvents.Step.RetrySoftware&&
+            events.Route(error,true,false,false)==PlaybackEvents.Step.Failed&&
+            events.Route(error,false,true,true)==PlaybackEvents.Step.Failed,"only one opening recovery for video errors");
+    }
+
+    async Task VerifyInterruptedStart(MediaFile file)
+    {
+        var request=new PlayerRequest([new(file.Id,file.Path,"Start probe","02")],0,
+            profile.Root,Local("shots"),Silent:true,Hold:true);
+        var settings=Local("player.json");
+        var saved=File.ReadAllBytes(settings);
+        bool Clean()=>!Application.Current.Windows.Cast<Window>().Any(w=>w is PlayerWindow or PlaybackOverlay)
+            && saved.SequenceEqual(File.ReadAllBytes(settings));
+        foreach(bool createHandle in new[]{false,true})
+        {
+            var probe=new PlayerWindow(request){Width=681};
+            if(createHandle)new System.Windows.Interop.WindowInteropHelper(probe).EnsureHandle();
+            probe.Close();
+            PlaybackProbe.Require(probe.Released&&Clean(),createHandle
+                ?"close before Loaded releases the HWND and overlay without saving"
+                :"close before Show releases the unowned overlay without saving");
+        }
+
+        // Deliberately bypass the shell's preload. The real DLL resolver refuses
+        // the unverified core. Show must unwind before the failure closes WPF.
+        var failed=new PlayerWindow(request){Width=681};
+        int notices=0;
+        var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(80)};
+        timer.Tick+=(_,_)=>{
+            var alert=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>
+                w.IsVisible&&w.Title=="无法播放"&&(w.Owner==failed||w.Owner==null));
+            if(alert==null)return;
+            notices++;
+            alert.Close();
+        };
+        timer.Start();
+        try{
+            failed.Show();
+            await PlaybackProbe.Wait(()=>failed.Released,"uninitialized core closes without a secondary Show error");
+        }finally{timer.Stop();}
+        PlaybackProbe.Require(failed.StartFailed&&notices==1&&Clean()&&IsVisible&&!LocalPlayerCore.IsLoaded,
+            "failed startup reports once and keeps the library, settings and lazy core intact");
+    }
+
     async Task Verify()
     {
         var log = Local("verify.log");
         try
         {
             var phase = Environment.GetEnvironmentVariable("YC_TEST_PHASE");
-            var media = Path.Combine(AppContext.BaseDirectory, "fixture");
-            PlaybackProbe.Require(App.Test && App.Portable && App.Root == Path.Combine(AppContext.BaseDirectory, "profile") &&
-                phase is "first" or "restart", "isolated verification build");
-            if (phase == "first")
+            bool identity=phase=="identity";
+            var media = Path.Combine(AppContext.BaseDirectory, identity?"identity-fixture":"fixture");
+            PlaybackProbe.Require(profile.Test && profile.Portable && profile.Root == Path.Combine(AppContext.BaseDirectory, identity?"identity-profile":"profile") &&
+                phase is "first" or "restart" or "mini" or "mini-restart" or "identity", "isolated verification build");
+            if (phase=="first"||identity)
             {
-                PlaybackProbe.Require(SubtitleChecks.Run() == 0, "subtitle names, priorities and ambiguous matches");
+                if(!identity){
+                    CheckPlaybackEvents();
+                    PlaybackProbe.Require(SubtitleChecks.Run() == 0, "subtitle names, priorities and ambiguous matches");
+                }
                 PlaybackProbe.Require(state.Seasons.Count == 0, "fresh local library");
                 pref.Offline = true;
                 pref.WatchFolders = false;
@@ -52,7 +115,7 @@ internal sealed partial class Shell
                 new PlayerPrefs {
                     Software = true, Width = 720, Height = 405,
                     Left = SystemParameters.VirtualScreenLeft + 30, Top = SystemParameters.VirtualScreenTop + 30
-                }.Save(App.Root);
+                }.Save(profile.Root);
             }
             PlaybackProbe.Require(File.Exists(Path.Combine(AppContext.BaseDirectory,"libmpv-2.dll")) && !LocalPlayerCore.IsLoaded, "bundled core present and lazy");
             var season = state.Seasons.Single();
@@ -61,6 +124,49 @@ internal sealed partial class Shell
             var file = episode.Files.Single();
             PlaybackProbe.Require(season.Episodes.Count == 2 && intro.Kind == "正片" && episode.Kind == "正片" &&
                 !file.Pending && file.Problem == "" && pref.Offline, "consecutive episodes recognized in offline library");
+            if(identity){
+                await VerifyChangedQueue(season,intro,episode,file);
+                await VerifyLegacyCut(season,episode,file);
+                File.AppendAllText(log,"PASS identity\n");
+                Close();
+                return;
+            }
+            if(phase=="first")await VerifyInterruptedStart(file);
+            if (phase == "mini")
+            {
+                await VerifyMini(season,intro,episode,file);
+                if(Environment.GetEnvironmentVariable("YC_HANDOFF_ROUNDS") is {Length:>0} requested)
+                {
+                    if(!int.TryParse(requested,out int rounds)||rounds is <1 or >30)
+                        throw new ArgumentOutOfRangeException("YC_HANDOFF_ROUNDS","Expected 1 through 30.");
+                    await VerifyHandoffRounds(season,episode,file,rounds,log);
+                }
+                // Exercise the exit policy through the same message handler as the
+                // global hotkey. This test never takes over the user's keyboard.
+                pref.Resume=true;
+                miniOptions.ExitOnBoss=true;
+                Play(season,episode,file,at:14,silent:true,miniOnly:true);
+                await PlaybackProbe.Wait(()=>mini?.Latest is {Playing:true,Position:>14.4},"mini playing before exit");
+                Closed+=(_,_)=>{
+                    if(quietExit&&bossHidden&&mini==null&&File.Exists(GuardFile))
+                        File.AppendAllText(log,"PASS mini\n");
+                };
+                bool handled=false;
+                ProcessMiniKey(0,0x312,BossId,0,ref handled);
+                PlaybackProbe.Require(handled,"boss key dispatched to save and exit");
+                return;
+            }
+            if (phase == "mini-restart")
+            {
+                PlaybackProbe.Require(pref.Resume&&File.Exists(GuardFile)&&file.Position>14.4,
+                    "saved mini position and persistent guard with startup resume enabled");
+                await ResumeOnStartup();
+                PlaybackProbe.Require(player==null&&mini==null&&!LocalPlayerCore.IsLoaded,
+                    "startup resume stays blocked after boss-key exit");
+                File.AppendAllText(log, "PASS mini-restart\n");
+                Close();
+                return;
+            }
             if (phase == "restart")
             {
                 var history = state.History.Single();
@@ -112,6 +218,246 @@ internal sealed partial class Shell
         }
     }
 
+    async Task VerifyChangedQueue(Season season,Episode intro,Episode episode,MediaFile file)
+    {
+        var first=intro.Files.Single();
+        var original=File.ReadAllBytes(file.Path);
+        var other=File.ReadAllBytes(first.Path);
+        var stamp=File.GetLastWriteTimeUtc(file.Path);
+        PlaybackProbe.Require(original.Length==other.Length&&first.Fingerprint!=file.Fingerprint&&
+            stamp.Ticks==file.ModifiedTicks,"queue fixture has two distinct same-size videos");
+        void Replace(byte[] bytes){
+            File.WriteAllBytes(file.Path,bytes);
+            File.SetLastWriteTimeUtc(file.Path,stamp);
+        }
+        var history=new WatchSession();
+        Watch.Update(state,season,episode,file,history,0,9,20,9);
+        Save();
+        bool Unchanged(LibraryState library){
+            var saved=library.Seasons.Single().Episodes.Single(e=>e.Id==episode.Id).Files.Single();
+            var rows=library.History.Where(h=>h.FileId==file.Id).ToArray();
+            return saved.Id==file.Id&&saved.Position==9&&!saved.EndedNaturally&&
+                rows.Length==1&&rows[0].Id==history.Id&&rows[0].Position==9&&rows[0].Seconds==9;
+        }
+
+        Replace(other);
+        Play(season,episode,file,silent:true,miniOnly:true);
+        var rejected=mini;
+        PlaybackProbe.Require(rejected!=null,"direct mini entered its own startup path");
+        await PlaybackProbe.Wait(()=>mini==null&&IsVisible&&rejected!.PipesClosed,
+            "changed direct mini clip closes the child and returns to library");
+        PlaybackProbe.Require(message.Child is SharpText hint&&hint.Text.Contains("内容已变化")&&
+            player==null&&!LocalPlayerCore.IsLoaded&&Unchanged(state),
+            "mini refusal never opens the normal core or changes the queued cut");
+
+        PlaybackProbe.Require(File.Exists(GuardFile),"failed mini open keeps the autoplay guard");
+        Play(season,episode,file,silent:true);
+        await PlaybackProbe.Wait(()=>player?.RefusedContent==true,"manual resume rejects the wrong bytes");
+        player!.Close();
+        PlaybackProbe.Require(File.Exists(GuardFile)&&Unchanged(state),"failed normal open retains autoplay guard and history");
+        Replace(original);
+        await Import([file.Path]);
+        PlaybackProbe.Require(await LibraryScanner.CanResumeAsync(file),"restored second episode matches its original signature");
+        Play(season,intro,first,silent:true);
+        player!.Close();
+        PlaybackProbe.Require(File.Exists(GuardFile),"cancelled open retains autoplay guard");
+        Play(season,intro,first,silent:true);
+        await PlaybackProbe.Wait(()=>player?.CanSwitch==true&&state.History.Any(h=>h.FileId==first.Id&&h.Seconds>0),
+            "first queued video decoded and recorded by the real player");
+        var active=player!;
+        PlaybackProbe.Require(!File.Exists(GuardFile),"successful manual playback clears the autoplay guard");
+        var spelling=first.Path;
+        await new ImportSession(state,Save).Run([@"\\?\"+spelling],false,null,false);
+        PlaybackProbe.Require(first.Path==spelling&&state.Seasons.SelectMany(s=>s.Episodes).Sum(e=>e.Files.Count)==2,
+            "an equivalent path does not invalidate a running queue");
+        Replace(other);
+        PlaybackProbe.Require(File.GetLastWriteTimeUtc(file.Path)==stamp&&new FileInfo(file.Path).Length==file.Size,
+            "queued episode replaced without changing its size or timestamp");
+        await active.VerifyRefusedNext(file.Id);
+        active.Close();
+        using var disk=new Store(profile.Root);
+        PlaybackProbe.Require(player==null&&Unchanged(state)&&Unchanged(disk.Load()),
+            "rejected next episode leaves original progress and history intact in memory and SQLite");
+    }
+
+    // After the same-stamp swap, simulate a saved cut predating content samples.
+    // Decode the new AVI, close the player and read the checkpoint independently.
+    async Task VerifyLegacyCut(Season season,Episode episode,MediaFile old)
+    {
+        var path=old.Path;
+        var history=state.History.Single(h=>h.FileId==old.Id);
+        Watch.Update(state,season,episode,old,history,9,84,240,75);
+        old.Fingerprint="";old.Size=104857600;
+        episode.PreferredFileId=old.Id;
+        Save();
+        var preview=await imports.PreviewLink([path],season);
+        PlaybackProbe.Require(preview.Files.Single() is {Replacement:true,Unverified:true}&&old.Position==84,
+            "missing sample warns and preserves the old 84s before confirmation");
+        await imports.Run([path],false,season,false,preview);
+        var ep=season.Episodes.Single(e=>e.Files.Any(f=>f.Path==path));
+        var current=ep.Files.Single(f=>f.Path==path);
+        PlaybackProbe.Require(current.Id!=old.Id&&current.Position==0&&!current.Pending,
+            "confirmed replacement has a fresh identity at 0s");
+        Play(season,ep,current,silent:true);
+        await PlaybackProbe.Wait(()=>player?.CanSwitch==true&&state.History.Any(h=>h.FileId==current.Id&&h.Seconds>0),
+            "actual playback of replacement writes its own session");
+        PlaybackProbe.Require(player!.ResumeTarget==0,"replacement never seeks to the prior 79s resume point");
+        player.Close();
+        using var disk=new Store(profile.Root);
+        var reopened=disk.Load();
+        var archived=reopened.Seasons.Single().Episodes.SelectMany(e=>e.DetachedVersions??[]).Single(v=>v.File.Id==old.Id);
+        PlaybackProbe.Require(archived is {Preferred:true,File.Position:84,File.Fingerprint:""}&&
+            reopened.History.Single(h=>h.Id==history.Id).Position==84&&
+            reopened.History.Any(h=>h.FileId==current.Id&&h.Seconds>0),
+            "real playback checkpoint leaves legacy history and preferred archive at 84s after reopen");
+    }
+
+    async Task VerifyMini(Season season, Episode intro, Episode episode, MediaFile file)
+    {
+        var oldPosition=file.Position;
+        var oldCount=state.History.Count;
+        pref.Private=true;
+        Play(season,episode,file,at:2,silent:true,miniOnly:true);
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Playing:true,Position:>2.5},"direct launch from library");
+        PlaybackProbe.Require(!LocalPlayerCore.IsLoaded&&player==null&&!IsVisible,
+            "direct mini never initializes the main playback core");
+        PlaybackProbe.Require(mini!.Latest!.Preferred.EndsWith(".en.srt",StringComparison.OrdinalIgnoreCase),
+            "direct launch honors explicit season subtitle");
+        mini.Send(new("return"));
+        await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"return from cold direct start");
+        await player!.VerifyHeld(player.ResumeTarget);
+        player.Close();
+        PlaybackProbe.Require(file.Position==oldPosition&&state.History.Count==oldCount,"private viewing leaves progress alone");
+        pref.Private=false;
+        Play(season,intro,at:0,silent:true);
+        await PlaybackProbe.Wait(()=>player?.CanSwitch==true,"normal player ready for silent handoff");
+        var original=player!;
+        original.ClickMini();
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Index:0, Playing:true},"standalone silent player started");
+        var child=mini!;
+        PlaybackProbe.Require(child.Pid!=Environment.ProcessId&&player==null&&original.Released&&
+            !IsVisible&&File.Exists(GuardFile),"old player disposed, shell hidden, autoplay guard persisted");
+        await PlaybackProbe.Wait(()=>child.Latest is {Index:1, Playing:true, Position:>7.3},
+            "mini auto-next and resume on episode 2");
+        await PlaybackProbe.Wait(()=>file.Position>7.3&&file.Position<12,"mini progress in library");
+        for(int i=1;i<=3;i++)
+        {
+            BossHide();
+            await PlaybackProbe.Wait(()=>child.HiddenCount>=i,"child acknowledged hide");
+            PlaybackProbe.Require(!IsVisible&&bossHidden&&child.Latest?.Playing==false,"boss key pauses before restore");
+            var at=child.Latest!.Position;
+            RestorePrivacy();
+            await PlaybackProbe.Wait(()=>child.Latest?.Kind=="progress","mini restored");
+            PlaybackProbe.Require(!bossHidden&&!IsVisible&&child.Latest is {Playing:false} &&
+                Math.Abs(child.Latest.Position-at)<.2,"restored mini stays paused");
+        }
+        BossHide();RestorePrivacy();BossHide();
+        await PlaybackProbe.Wait(()=>child.HiddenCount==4&&child.Latest is {Kind:"hidden",Playing:false},
+            "rapid hide show hide acknowledges only the latest request");
+        await Task.Delay(950);
+        PlaybackProbe.Require(mini==child&&bossHidden&&!IsVisible,"matching reply prevents spurious watchdog exit");
+        RestorePrivacy();
+        await PlaybackProbe.Wait(()=>child.Latest?.Kind=="progress","mini restores after rapid hide");
+        var historyBeforeReturn=state.History.Count;
+        var last=child.Latest!.Position;
+        child.Send(new("return"));
+        await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"return opens fresh normal player");
+        var back=player!;
+        await back.VerifyHeld(last);
+        back.TogglePause();
+        await PlaybackProbe.Wait(()=>back.NormalRunning,"explicit play re-enables normal tracks");
+        await PlaybackProbe.Wait(()=>file.Position>last+.4,"progress continues after switch");
+        PlaybackProbe.Require(state.History.Count==historyBeforeReturn,"switch does not duplicate the history row");
+        BossHide();
+        PlaybackProbe.Require(!IsVisible&&bossHidden&&player==null&&back.Released,"ordinary boss key disposes player");
+        RestorePrivacy();
+        await PlaybackProbe.Wait(()=>player?.CanSwitch==true,"normal restored");
+        await player!.VerifyHeld(file.Position);
+        player.ClickMini();
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Index:1, Playing:false},"paused handoff remains paused");
+        var interrupted=mini!;
+        using(var disposable=Process.GetProcessById(interrupted.Pid))
+        {
+            disposable.Kill();
+            await disposable.WaitForExitAsync();
+        }
+        await PlaybackProbe.Wait(()=>mini==null&&IsVisible,"killed child returns to library");
+        await PlaybackProbe.Wait(()=>interrupted.PipesClosed,"killed child releases both pipes");
+        PlaybackProbe.Require(player==null&&File.Exists(GuardFile),"no audible fallback or startup resume");
+        Play(season,episode,file,at:9,silent:true,miniOnly:true);
+        BossHide();
+        await PlaybackProbe.Wait(()=>bossHidden&&mini?.Latest is {Index:1, Duration:>0,Playing:false},
+            "hidden before child startup stays paused");
+        RestorePrivacy();
+        miniOptions.ReturnMode="mute";
+        mini!.Send(new("return"));
+        await PlaybackProbe.Wait(()=>player?.MutedRunning==true,"opt-in muted return starts muted");
+        player!.Close();
+    }
+
+    // Opt-in only. Device-level session detection is a separate VerifySilence check.
+    // Handle/memory samples are regression evidence, never a machine-specific threshold.
+    async Task VerifyHandoffRounds(Season season,Episode episode,MediaFile file,int rounds,string log)
+    {
+        var previous=(pref.Private,miniOptions.ReturnMode);
+        var before=(file.Position,state.History.Count);
+        var weak=new List<WeakReference>();
+        using var process=Process.GetCurrentProcess();
+        async Task Sample(int round,bool collect)
+        {
+            await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            if(collect){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();}
+            process.Refresh();
+            File.AppendAllText(log,$"HANDOFF round={round} gc={collect} handles={process.HandleCount} "+
+                $"privateBytes={process.PrivateMemorySize64} workingSet={process.WorkingSet64} managedBytes={GC.GetTotalMemory(false)} "+
+                $"liveWeak={weak.Count(x=>x.IsAlive)} tracked={weak.Count}\n");
+        }
+        try{
+            pref.Private=true;
+            miniOptions.ReturnMode="pause";
+            await Sample(0,true);
+            for(int n=1;n<=rounds;n++){
+                var watch=Stopwatch.StartNew();
+                await HandoffRound(season,episode,file,n%2==0,weak);
+                PlaybackProbe.Require(player==null&&mini==null&&IsVisible&&
+                    !Application.Current.Windows.OfType<PlayerWindow>().Any()&&
+                    before==(file.Position,state.History.Count),$"handoff {n} closed, private state intact, ms={watch.ElapsedMilliseconds}");
+                await Sample(n,false);
+            }
+            await Sample(rounds,true);
+            File.AppendAllText(log,$"PASS HANDOFF {rounds} rounds\n");
+        }
+        finally{(pref.Private,miniOptions.ReturnMode)=previous;}
+    }
+
+    async Task HandoffRound(Season season,Episode episode,MediaFile file,bool held,List<WeakReference> weak)
+    {
+        Play(season,episode,file,at:8,silent:true,hold:held);
+        await PlaybackProbe.Wait(()=>player?.CanSwitch==true,"handoff normal ready");
+        var normal=player!;
+        weak.Add(new(normal));
+        if(held)await normal.VerifyHeld(8);
+        else await PlaybackProbe.Wait(()=>normal.NormalRunning,"handoff advancing with null audio output");
+        normal.ClickMini();
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Index:1,Duration:>0} sample&&sample.Playing!=held,
+            "handoff mini loaded with expected playback state");
+        var session=mini!;
+        weak.Add(new(session));
+        using var child=Process.GetProcessById(session.Pid);
+        PlaybackProbe.Require(!child.HasExited&&normal.Released&&player==null&&!IsVisible&&File.Exists(GuardFile),
+            "handoff released previous player before mini");
+        session.Send(new("return"));
+        await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true&&child.HasExited,
+            "handoff child exited before restored player");
+        await PlaybackProbe.Wait(()=>session.PipesClosed,"handoff pipes closed before next launch");
+        PlaybackProbe.Require(session.VerifiedExitCode==0,"handoff child exited normally");
+        var restored=player!;
+        weak.Add(new(restored));
+        await restored.VerifyHeld(restored.ResumeTarget);
+        restored.Close();
+        PlaybackProbe.Require(restored.Released,"handoff released restored player");
+    }
+
     void CheckPictures(string fileId)
     {
         byte[] Pixels(bool subtitles)
@@ -137,6 +483,19 @@ internal sealed partial class Shell
 
 public sealed partial class PlayerWindow
 {
+    internal double ResumeTarget=>_start;
+    internal bool RefusedContent=>!_opening&&!_loaded&&_ui.Elapsed.Text=="无法播放"&&_ui.Notice.Text.Contains("内容已变化");
+    internal bool CanSwitch=>_loaded&&_seekTarget==null&&_hasVideo;
+    internal bool MutedRunning=>NormalRunning&&Core.Flag("mute");
+    internal bool NormalRunning=>CanSwitch&&!Core.Flag("pause")&&Core.Number("aid")>0;
+    internal bool Released=>_closed&&_mpv==null;
+    internal void ClickMini()=>_ui.MiniButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    internal async Task VerifyHeld(double at)
+    {
+        await PlaybackProbe.Wait(()=>_holdForReturn&&Core.Flag("pause")&&Core.Number("aid")<=0&&
+            Math.Abs(Position-at)<.35,"restored normal player paused without audio track at last position");
+    }
+
     internal async Task VerifyDecoding(double start)
     {
         await PlaybackProbe.Wait(() => _loaded && _seekTarget == null, "initial seek settled");
@@ -146,6 +505,17 @@ public sealed partial class PlayerWindow
         PlaybackProbe.Require(_hasVideo && Core.Number("vid") > 0 && Core.Number("aid") > 0 &&
             Math.Abs(_duration - 30) < .2 && Core.Number("time-pos") < start + 4,
             "video and audio selected at expected resume position");
+    }
+
+    internal async Task VerifyRefusedNext(string secondId)
+    {
+        PlaybackProbe.Require(_index==0&&_ui.NextButton.IsEnabled&&_request.Items[1].Id==secondId,
+            "changed episode was already in the active queue");
+        _ui.NextButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await PlaybackProbe.Wait(()=>Current.Id==secondId&&!_opening&&(_loaded||_ui.Elapsed.Text=="无法播放"),
+            "next episode content verification completed");
+        PlaybackProbe.Require(RefusedContent&&!_ui.Seek.IsEnabled&&_mediaLease==null,
+            "changed episode is blocked before decoding and shows the playback error");
     }
 
     internal async Task VerifyAutoNext(string secondId)

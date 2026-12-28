@@ -202,7 +202,7 @@ internal sealed partial class Shell
             // JPEG files so WPF must run the codec, not the text-placeholder path.
             var sample = state.Seasons.Take(100).ToArray();
             var initialCovers = sample.Select(s => s.Cover).ToArray();
-            var directory = Path.Combine(App.Root, "test-covers");
+            var directory = Path.Combine(profile.Root, "test-covers");
             Directory.CreateDirectory(directory);
             var pixels = new byte[600 * 900 * 3];
             for (int y = 0; y < 900; y++)
@@ -223,7 +223,7 @@ internal sealed partial class Shell
                 for (int i=0; i<sample.Length; i++)
                 {
                     sample[i].Cover=Path.Combine("test-covers",i+".jpg");
-                    File.WriteAllBytes(Path.Combine(App.Root,sample[i].Cover),jpg);
+                    File.WriteAllBytes(Path.Combine(profile.Root,sample[i].Cover),jpg);
                 }
                 pref.Group=false;
                 int Loaded() => Controls<SoftBorder>(Scroll()).Count(b=>b.Background is ImageBrush);

@@ -12,8 +12,14 @@ from xml.etree import ElementTree
 
 BASE = '63c42095092f089e36394f3e4b60aaeb74701346'
 TREE = '52813c67be6ed6b859df193087ed033bd34f95fb'
-BINARY = {'src/Art/YumeCream-A4.png', 'src/Art/YumeCream.ico', 'docs/empty-library.png',
-          'licenses/MiSans-Agreement.pdf'}
+# Keep the original artwork valid in historical commits. Check the reviewed
+# replacement as one set, including the offline first-launch screenshot.
+CLOUD_ART = {
+    'src/Art/YumeCream-Cloud01.png': '8ccc4e94547029527400ddfd952b522e4d9ab166',
+    'src/Art/YumeCream.ico': 'a92e9dd4be6414346344436fc237b662a9458b06',
+    'docs/empty-library.png': '6b3f33281024cf0d186ac058d094c58fde98b602',
+}
+BINARY = {'src/Art/YumeCream-A4.png', 'licenses/MiSans-Agreement.pdf'} | set(CLOUD_ART)
 # New screenshot files are allowed only after reviewing their complete pixel content.
 SCREENSHOTS = {
     'docs/screenshots/home-light.png': 'ade1d9e80f08df3a81416ef6b8fbddaee1752494',
@@ -74,6 +80,16 @@ def files(revision):
     return result
 
 
+def check_artwork(inventory, baseline):
+    current = 'src/Art/YumeCream-Cloud01.png' in inventory
+    if current:
+        require('src/Art/YumeCream-A4.png' not in inventory and CLOUD_ART.keys() <= inventory.keys(),
+                'incomplete or mixed icon set')
+    for path in BINARY.intersection(inventory):
+        expected = CLOUD_ART[path] if current and path in CLOUD_ART else baseline.get(path)
+        require(inventory[path] == expected, 'review changed binary resource: ' + path)
+
+
 def check(revision, archive=None):
     require(re.fullmatch(r'[0-9a-f]{40}', revision), 'expected a full object id')
     tip = git('rev-parse', '--verify', revision + '^{commit}').strip().decode()
@@ -86,12 +102,14 @@ def check(revision, archive=None):
     seen = set(baseline.values())
     changed = {}
     for rev in git('rev-list', BASE + '..' + tip).decode().splitlines():
-        for path, oid in files(rev).items():
+        inventory = files(rev)
+        check_artwork(inventory, baseline)
+        for path, oid in inventory.items():
             if path in SCREENSHOTS:
                 require(oid == SCREENSHOTS[path], 'review changed screenshot: ' + path)
                 continue
             if path in BINARY:
-                require(oid == baseline[path], 'review changed binary resource: ' + path)
+                continue
             if oid not in seen:
                 changed[oid] = path
                 seen.add(oid)

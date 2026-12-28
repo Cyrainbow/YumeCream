@@ -123,7 +123,7 @@ internal static class TextRaster
         var font=run.GlyphTypeface;
         if(run.IsSideways || run.BidiLevel%2!=0 || font.StyleSimulations!=StyleSimulations.None ||
             run.FontRenderingEmSize*dpi>256 || d.ForegroundBrush is not SolidColorBrush brush ||
-            !Design.IsUiFace(font))return false;
+            !UiTypeface.IsUiFace(font))return false;
         var glyphs=run.GlyphIndices;
         if(glyphs.Count>4096)return false;
         var buffer=ArrayPool<Stamp>.Shared.Rent(glyphs.Count);

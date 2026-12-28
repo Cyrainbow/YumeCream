@@ -35,6 +35,8 @@ function Confirm-Installation {
     $key = Get-ItemProperty -LiteralPath $registry
     if ($key.InstallLocation -ne $folder -or $key.DisplayVersion -ne $version -or
         !(Test-Path "$folder/YumeCream.exe") -or !(Test-Path "$folder/Uninstall.exe") -or
+        !(Test-Path "$folder/YumeCream.Mini.exe") -or !(Test-Path "$folder/YumeCream.Mini.dll") -or
+        !(Test-Path "$folder/YumeCream.Mini.deps.json") -or !(Test-Path "$folder/YumeCream.Mini.runtimeconfig.json") -or
         (Test-Path "$folder/portable.flag") -or (Test-Path "$folder/coreclr.dll") -or
         (Test-Path "$folder/licenses/MiSans-Agreement.pdf")) { throw 'Incorrect installed application' }
     foreach ($name in $payload.Keys) {

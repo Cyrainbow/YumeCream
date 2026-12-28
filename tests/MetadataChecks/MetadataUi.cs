@@ -16,7 +16,6 @@ internal static class MetadataUi
     }
     public static void Test(string root, Season season)
     {
-        App.Root=root;
         var wpf = new Application();
         var doc=XDocument.Load(Path.Combine(AppContext.BaseDirectory,"ShellStyles.xaml")).Root!;
         XNamespace ui="http://schemas.microsoft.com/winfx/2006/xaml/presentation";

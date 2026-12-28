@@ -38,24 +38,11 @@ internal sealed partial class Shell
     }
     static bool Confirm(string msg)=>DialogFrame.Confirm(null,msg);
     static void Warn(string msg)=>DialogFrame.Alert(null,msg);
-    static CheckBox Check(string title,bool value,Action<bool>? changed=null)=>SwitchControl(title,value,changed);
-    static ComboBox Choice(IEnumerable<string> choices,string selected,Action<string>? changed=null)
-    {
-        var list=choices.Distinct().ToArray();
-        var b=new ComboBox{Style=(Style)Application.Current.FindResource("Picker"),ItemsSource=list,SelectedItem=list.Contains(selected)?selected:list.FirstOrDefault(),MinWidth=132,MinHeight=36,
-            Padding=new(10,7,7,7),VerticalContentAlignment=VerticalAlignment.Center,Foreground=B("Text"),FontSize=14};
-        b.SelectionChanged+=(_,_)=>{if(b.SelectedItem is string s)changed?.Invoke(s);};
-        return b;
-    }
-    static FrameworkElement Line(string label,FrameworkElement box)
-    {
-        var p=new DockPanel();var name=Txt(label,14,"Muted");name.Width=115;p.Children.Add(name);p.Children.Add(box);return p.Pad(0,5,0,5);
-    }
     void Status(Season s)
     {
-        var options=Statuses.Select(t=>(t+(s.Status==t?"     ✓":""),(Action)(()=>{s.Status=t;s.Manual=true;FlushEdits(s);Render(true);Toast("已由你指定，重播不会改动此状态");}))).ToList();
-        options.Add(("恢复自动管理",()=>{s.Manual=false;FlushEdits(s);Render(true);Toast("已恢复自动管理");}));
-        options.Add(("重新追番",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}if(Confirm("开始新一轮，重置单集进度并恢复自动管理？历史和评价会保留。"))WithSnapshot(()=>{Watch.Rewatch(s);FlushEdits(s);Render(true);});}));
+        var options=Statuses.Select(t=>(t+(s.Status==t?"     ✓":""),(Action)(()=>{edits.Status(s,t);Render(true);Toast("已由你指定，重播不会改动此状态");}))).ToList();
+        options.Add(("恢复自动管理",()=>{edits.Status(s,null);Render(true);Toast("已恢复自动管理");}));
+        options.Add(("重新追番",()=>{if(player!=null||mini!=null||switchingPlayer){Toast("请先关闭播放窗口。");return;}if(Confirm("开始新一轮，重置单集进度并恢复自动管理？历史和评价会保留。"))WithSnapshot(()=>{edits.Rewatch(s);Render(true);});}));
         Choose("观看状态",options);
     }
     void Options(Season s)
@@ -63,7 +50,7 @@ internal sealed partial class Shell
         var opts=new List<(string,Action)>{
             ("编辑资料、标签与收藏夹",()=>Edit(s)),("设置观看状态",()=>Status(s)),("个人评分与长评",()=>OpenDetail(s,"我的评价")),
             ("使用 Bangumi 匹配资料",()=>hub.Match(s)),("更换封面",()=>ImageChoice(s,false)),("更换详情背景",()=>ImageChoice(s,true)),
-            ("文件与版本",()=>ManageFiles(s)),("用外部播放器打开",()=>External(s)),("删除个人档案",()=>Delete(s))};
+            ("文件与版本",()=>ManageFiles(s)),("用静音小窗播放",()=>Play(s,miniOnly:true)),("用外部播放器打开",()=>External(s)),("删除个人档案",()=>Delete(s))};
         if(s.SeasonDecision is {} decision)
             opts.Insert(1,(decision.Grouped?"还原季度分组":"重新确认季度",()=>ResetSeason(s)));
         else if(SeasonLinks.Find(state).FirstOrDefault(x=>x.Next==s) is {} item)
@@ -71,14 +58,9 @@ internal sealed partial class Shell
         Choose(s.Name,opts);
     }
     void Delete(Season s){
-        if(player!=null||scanning){Toast("请先停止播放和扫描。");return;}
+        if(player!=null||mini!=null||switchingPlayer||scanning){Toast("请先停止播放和扫描。");return;}
         if(!Confirm($"将删除「{s.Name}」本季的档案、评价和历史，保留硬盘上的视频文件。操作前会自动备份。确定删除？"))return;
-        WithSnapshot(()=>{
-            foreach(var file in Files(s).ToArray())LibraryScanner.Detach(state,file);
-            state.Seasons.Remove(s);state.History.RemoveAll(x=>x.SeasonId==s.Id);
-            state.Captures.RemoveAll(x=>x.SeasonId==s.Id);state.FolderRules.RemoveAll(x=>x.SeasonId==s.Id);
-            Save();Navigate(Library);
-        });
+        WithSnapshot(()=>{if(TryCommit(()=>archive.Delete(s)))Navigate(Library);});
     }
     string? NewImage(bool portrait=false)
     {
@@ -105,12 +87,28 @@ internal sealed partial class Shell
             p.Children.Add(Btn("使用封面",()=>dialog.DialogResult=true,"","primary"));
             if(dialog.ShowDialog()!=true)return null;
         }
-        var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(src));using var fs=File.Create(Local(rel));enc.Save(fs);return rel;
+        var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(src));
+        var output=Local(rel);
+        var fs=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        try{using(fs)enc.Save(fs);return rel;}
+        catch{DiscardNewImage(rel);throw;}
+    }
+    // Only newly encoded copies belong to this command, never the input file.
+    void DiscardNewImage(string relative)
+    {
+        try{File.Delete(Local(relative));}
+        catch(IOException){}
+        catch(UnauthorizedAccessException){}
+    }
+    bool CommitImage(string image,Action<string> persist)
+    {
+        if(TryCommit(()=>persist(image)))return true;
+        DiscardNewImage(image);
+        return false;
     }
     void ImageChoice(Season s,bool background,string? file=null){
         var img=file==null?NewImage(!background):CopyArt(file,!background);if(img==null)return;
-        if(background)s.Background=img;else s.Cover=img;
-        s.Locked.Add(background?nameof(s.Background):nameof(s.Cover));Save();Render(true);
+        if(CommitImage(img,path=>archive.SetArtwork(s,path,background)))Render(true);
     }
     void Edit(Season? existing=null){
         var s=existing??new Season();
@@ -121,57 +119,37 @@ internal sealed partial class Shell
         var panel=Stack(Line("显示名称",name),Line("所属系列",series),Line("季度",number),Line("年份",year),Line("正片总集数",total),
             finished,Line("简介",summary),Line("别名",aliases),Line("类型",genres),Line("个人标签",tags),Line("收藏夹",groups),
             Txt("多项用逗号分开。年份和集数未知可填 0。手改的资料优先保留。",13,"Muted",false,true).Pad(0,4,0,10));
+        SeasonDetails Form(int n,int t,int y)=>new(name.Text.Trim(),series.Text.Trim()==""?name.Text.Trim():series.Text.Trim(),
+            n,t,y,finished.IsChecked==true,summary.Text,[..Split(aliases.Text)],[..Split(genres.Text)],[..Split(tags.Text)],[..Split(groups.Text)]);
+        var initial=Form(s.Number,s.Total,s.Year);
         var dlg=Dialog(existing==null?"新建番剧档案":"编辑资料",panel,590);
         panel.Children.Add(Btn("保存",()=>{
             if(name.Text.Trim()==""||!int.TryParse(number.Text,out var n)||n<0||!int.TryParse(total.Text,out var t)||t<0||!int.TryParse(year.Text,out var y)||y<0){Warn("请检查名称、年份、季度和总集数。");return;}
-            var nextSeries=series.Text.Trim()==""?name.Text.Trim():series.Text.Trim();
-            if(existing==null || s.Number!=n || s.Series!=nextSeries){
-                if(SeasonLinks.Occupied(state,s,nextSeries,n)){Warn("这个系列的该季已有档案，请核对系列和季度。");return;}
-                if(existing!=null){
-                    s.CaptureImportSource();
-                    s.SeasonDecision=null;
-                }
-            }
-            void Lock(string key,bool changed){if(changed)s.Locked.Add(key);}
-            Lock(nameof(s.Name),s.Name!=name.Text.Trim());Lock(nameof(s.Summary),s.Summary!=summary.Text);
-            Lock(nameof(s.Year),s.Year!=y);Lock(nameof(s.Total),s.Total!=t);Lock(nameof(s.Finished),s.Finished!=finished.IsChecked);
-            Lock(nameof(s.Genres),!s.Genres.SequenceEqual(Split(genres.Text)));Lock(nameof(s.Aliases),!s.Aliases.SequenceEqual(Split(aliases.Text)));
-            s.Name=name.Text.Trim();s.Number=n;s.Series=nextSeries;
-            s.Total=t;s.Year=y;s.Finished=finished.IsChecked==true;s.Summary=summary.Text;
-            s.Aliases=[..Split(aliases.Text)];s.Genres=[..Split(genres.Text)];s.Tags=[..Split(tags.Text)];s.Collections=[..Split(groups.Text)];
-            if(existing==null)state.Seasons.Add(s);
-            try { Save(); }
-            catch { if(existing==null)state.Seasons.Remove(s);throw; }
+            var details=Form(n,t,y);
+            if(existing!=null)details=details.Merge(initial,existing);
+            if(!TryCommit(()=>s=archive.Edit(existing,details),dialog:true))return;
             dlg.Close();OpenDetail(s);
         },"","primary"));
         dlg.ShowDialog();
     }
     (Season Season,TextBox Editor,SharpText Status)? currentReview;
-    void DraftWritten(){
-        if(currentReview is {} view && pendingEdits.Contains(view.Season) && view.Season.DraftActive)
-            view.Status.Text="草稿已保存到本机";
-        pendingEdits.Clear();
-    }
     void CommitReview(Season s,TextBox text,SharpText status){
-        var old=(s.Review,s.ReviewUtc);
-        s.Review=text.Text;s.Draft="";s.DraftActive=false;s.ReviewUtc=DateTime.UtcNow;
-        try{
-            FlushEdits(s);
-            status.Text="评价已保存";
-        }catch(Exception){
-            (s.Review,s.ReviewUtc)=old;
-            s.Draft=text.Text;s.DraftActive=true;
-            status.Text="未能写入，草稿已留在窗口中";
-            Toast("请检查磁盘空间和权限，再保存评价。");
-        }
+        var model=new ReviewViewModel(s,SaveSoon,FlushEdits);
+        if(model.Commit(text.Text)){status.Text="评价已保存";return;}
+        status.Text="未能写入，草稿已留在窗口中";
+        Toast("请检查磁盘空间和权限，再保存评价。");
     }
     FrameworkElement Review(Season s){
-        var rating=Choice(Enumerable.Range(0,11).Select(x=>x==0?"未评分":x.ToString()),s.Rating==0?"未评分":s.Rating.ToString(),x=>{s.Rating=int.TryParse(x,out var n)?n:0;FlushEdits(s);});
-        bool draft=s.DraftActive||s.Draft.Length>0;
-        var text=Field(draft?s.Draft:s.Review);text.AcceptsReturn=true;text.TextWrapping=TextWrapping.Wrap;text.VerticalContentAlignment=VerticalAlignment.Top;text.Height=Math.Clamp(viewHeight-480,106,260);text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
-        var status=Txt(draft?(pendingEdits.Contains(s)?"草稿尚未写入":"已恢复草稿"):s.ReviewUtc==default?"写下你对这一季的感想":s.ReviewUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,"Muted");
+        var model=new ReviewViewModel(s,SaveSoon,FlushEdits);
+        var rating=Choice(Enumerable.Range(0,11).Select(x=>x==0?"未评分":x.ToString()),s.Rating==0?"未评分":s.Rating.ToString(),x=>{
+            try{edits.Rate(s,int.TryParse(x,out var n)?n:0);}
+            catch{Render(true);Toast("评分未能保存，已保留原评分。");}
+        });
+        bool draft=model.HasDraft;
+        var text=Field(model.Text);text.AcceptsReturn=true;text.TextWrapping=TextWrapping.Wrap;text.VerticalContentAlignment=VerticalAlignment.Top;text.Height=Math.Clamp(viewHeight-480,106,260);text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+        var status=Txt(draft?(writes.Pending(s)?"草稿尚未写入":"已恢复草稿"):s.ReviewUtc==default?"写下你对这一季的感想":s.ReviewUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,"Muted");
         currentReview=(s,text,status);
-        text.TextChanged+=(_,_)=>{s.Draft=text.Text;s.DraftActive=true;status.Text="正在保存草稿…";SaveSoon(s);};
+        text.TextChanged+=(_,_)=>{model.Edit(text.Text);status.Text="正在保存草稿…";};
         text.PreviewKeyDown+=(_,e)=>{
             if(e.Key!=Key.S||Keyboard.Modifiers!=ModifierKeys.Control)return;
             e.Handled=true;
@@ -179,22 +157,17 @@ internal sealed partial class Shell
         };
         return Panel(Stack(Row(Txt("个人评分").Pad(0,0,12,0),rating).Pad(0,0,0,12),text,Pair(status,Btn("保存评价",()=>CommitReview(s,text,status),"","primary","保存评价   Ctrl+S")).Pad(0,12,0,0)),Design.Sheet,18,"Raised");
     }
-    FrameworkElement Gallery(Season s){
-        var p=new WrapPanel();
-        foreach(var c in state.Captures.Where(c=>c.SeasonId==s.Id).OrderByDescending(c=>c.Favorite).ThenByDescending(c=>c.CreatedUtc)){
-            var ep=s.Episodes.Find(e=>e.Id==c.EpisodeId);
-            var preview=Picture(c.Path,600);
-            var tile=new SoftBorder{Width=250,Height=141,CornerRadius=new(Design.Poster),Background=preview==null?B("Panel"):Fill(preview),Cursor=Cursors.Hand};
-            void Jump(){var f=ep?.Files.FirstOrDefault(x=>x.Id==c.FileId);if(f==null||f.Problem!=""){Toast("原视频不可用");return;}Play(s,ep,f,c.Position);}
-            tile.MouseLeftButtonUp+=(_,_)=>Jump();
-            var menu=Btn("",()=>Choose("截图",[
-                ("跳到此处",Jump),(c.Favorite?"取消收藏":"收藏画面",()=>{c.Favorite=!c.Favorite;Save();Render(true);}),
-                ("设为本季背景",()=>ImageChoice(s,true,Local(c.Path))),
-                ("设为首页大图",()=>{pref.Hero="指定作品";pref.HeroId=s.Id;s.Background=c.Path;s.Locked.Add(nameof(s.Background));Save();Navigate("首页");}),
-                ("另存原图",()=>{var d=new SaveFileDialog{FileName=Path.GetFileName(c.Path),Filter="原始图片|*.*"};if(d.ShowDialog(this)==true)File.Copy(Local(c.Path),d.FileName,true);})
-            ]),"\uE712","plain","截图选项");
-            p.Children.Add(Stack(tile,Pair(Txt((c.Favorite?"★  ":"")+(ep==null?"截图":Label(ep))+"    "+Time(c.Position)+(c.Subtitles?"  ·  带字幕":"")),menu)).Pad(0,0,14,14));
+    FrameworkElement Gallery(Season s)
+    {
+        string? Caption(string id)=>s.Episodes.Find(e=>e.Id==id) is {} ep?Label(ep):null;
+        void Replay(GalleryItem item){
+            if(CaptureRegistry.ResolveReplay(state.Seasons,gallery,item) is not {} source){Toast("原视频不可用");return;}
+            Play(source.Season,source.Episode,source.File,item.Position);
         }
-        return p;
+        void Artwork(string path,bool home){
+            if(!home)ImageChoice(s,true,Local(path));
+            else if(TryCommit(()=>archive.SetArtwork(s,path,true,home:true)))Navigate("首页");
+        }
+        return new GalleryView(gallery,images,pref.Private,Choose,Toast).Build(s.Id,Caption,Replay,Artwork,()=>Render(true));
     }
 }

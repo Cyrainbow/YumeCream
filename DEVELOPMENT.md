@@ -1,6 +1,8 @@
 # 项目维护与构建
 
-项目当前版本为 0.2.18。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
+先按[架构规范](ARCHITECTURE.md)确认模块归属。界面修改参考[设计系统](DESIGN-SYSTEM.md)，按[测试清单](TESTING.md)选择验证范围。重要取舍见[架构决策记录](docs/adr/README.md)。
+
+项目当前版本为 0.2.19。早期项目文件名和命名空间保留 AnimeDesk。参阅[用户手册](USAGE.md)、[版本记录](CHANGELOG.md)、[维护说明](CONTRIBUTING.md)及[许可核查](LICENSE-AUDIT.md)。
 
 ## 首次协作与自动验证
 
@@ -48,10 +50,26 @@ Set-Location YumeCream
 | src/Design.cs、SoftBorder.cs、WindowFrame.cs、DialogFrame.cs | 字体、控件与外窗连续曲线、窗口缩放、任务栏边界、弹窗框架 |
 | src/SharpText.cs、TextRaster.cs | 非编辑文字的原生排版、分级轮廓采样、按 DPI 更新和字形覆盖率缓存 |
 | src/Fonts | 内置思源黑体、可选的 MiSans 导入与校验，源码压缩包不含字体二进制文件，来源与校验见[字体说明](src/Fonts/README.md) |
-| src/Actions.cs、Media.cs、Preferences.cs | 档案与图片编辑、导入监控、播放事件接入、备份与设置 |
+| src/AppProfile.cs、ProfileImages.cs | 只读档案位置、图标和按档案隔离的图片读取 |
+| src/Presentation/ | 导航与返回位置、评价草稿和显式保存、设置失败回退。ShelfQuery、HomeQuery、SeasonDetail、HistoryQuery 分别负责列表、首页、剧集、历史和统计的展示数据。共用 PlaybackSummary 计算续播版本与进度 |
+| src/Gallery/ | GalleryArchive 管理登记、查询、收藏和失败回滚。GalleryView 呈现已有的「我的截图」，菜单使用 GalleryItem 快照 |
+| src/Settings/ | 各分区负责设置控件、对话框和反馈。SettingsForm 复用 PreferenceChange，网络设置继续由资料模块维护 |
+| src/Coordination/、src/FolderSchedule.cs | ProfileWrites 追踪待保存档案，BackupCoordinator 串行协调保护性备份和恢复，SearchWarmup 管理检索预热，FolderSchedule 管理定时器及目录监听 |
+| src/TrayIcon.cs、MiniPreferences.cs | 托盘和图标生命周期、小窗偏好与禁止自动播放标志 |
+| src/Network/ | 代理地址和网络处理器选项、Bangumi 缓存路径。服务授权由各使用方管理 |
+| src/Actions.cs、Media.cs、Preferences.cs | 档案与图片编辑、导入交互、设置分区组装和必要的跨模块协调 |
 | src/Library | 文件识别、分组、路径迁移、搜索、有效观看时段、SQLite 与 ZIP 校验、导出 |
-| src/Playback | libmpv 原生调用、视频子窗口和独立悬浮控件、字幕音轨、输入与预览 |
-| src/Metadata | 公开资料请求、请求取消、缓存、匹配、手改字段优先、发现与日历 |
+| src/Library/LibraryImport.cs、PlaybackSelection.cs | 导入合并与手动归属、播放版本选择、续播和下一集规则。ImportSession 与 FolderMonitor 管理扫描和目录订阅，SeasonEdits 管理手动状态与失败回退 |
+| src/PlaybackLaunch.cs | 连接主窗口和播放请求，校验异步启动条件并管理普通播放窗口 |
+| src/Library/ArchiveEdits.cs、MediaEdits.cs、MediaChanges.cs | 档案、历史、图片、文件归属和目录写入。失败按原对象和原顺序撤销，界面只处理确认和提交后的行为 |
+| src/Presentation/ProfilePreferences.cs | 隐私、外观和路径的偏好提交。写入成功后才更新实际主题或启动外部播放器 |
+| src/Playback/PlaybackEvents.cs | 按加载条目标识筛选内核事件，窗口保留界面和资源生命周期 |
+| src/PlaybackHost | PlaybackQueue 校验文件归属，WatchRecorder 记录进度，MiniHandoff 管理字幕查找与交接，MiniTimeline 处理小窗时间和切集，CaptureRegistry 核实截图和回看来源，将登记委托给 GalleryArchive |
+| mini/ | 独立的小窗进程、静音检查、视频渲染和悬浮控制层 |
+| src/MiniContracts.cs、MiniSession.cs、MiniCoordinator.cs、MiniShortcuts.cs | 进程间消息、生命周期、进度交接和全局快捷键 |
+| src/Playback | 普通播放窗口、libmpv 调用、字幕音轨、输入与预览。FrameCapture 负责同帧截图及状态恢复，FrameImage 只读图，CaptureExport 供即时预览与图库共用，目标目录内写完临时文件再替换 |
+| src/Playback/PlaybackContracts.cs | 请求、位置快照、进度和截图等数据。不要传入数据库、控件或解码器对象 |
+| src/Metadata | 公开资料请求、取消、缓存、匹配、手改字段优先、发现与日历。MetadataBatchPlanner 筛选任务，MetadataJobs 协调执行，MetadataWriter 提交资料，MetadataHub 呈现界面 |
 | src/Models.cs、RestoreSafety.cs | 跨模块共享模型、恢复时重置网络和提醒授权 |
 | src/Art | 应用图标。纯色首页无需插画 |
 | tests | 片库、播放、联网和主程序独立验证入口 |
@@ -81,9 +99,35 @@ $env:DOTNET_ROOT=Split-Path -Parent $dotnet
 
 `get-mpv.ps1` 调用 `build/native/core.py`，默认在 `artifacts/local-core` 生成内核、清单和许可材料。已有核验过的内核时可跳过此步。重编时应选新目录，缓存齐备可加 `-Offline`。如自定义目录，在直接调用 `dotnet build` 时以 `-p:NativeCoreDir=绝对路径` 指明同一目录，正式打包则用 `-CoreDir`。详见[内核构建说明](build/native/README.md)和[第三方声明](THIRD-PARTY.md)。
 
-应用图标可以用 pwsh -STA -File build/icon.ps1 重建。见 [A4 原稿与图标生成](src/Art/README.md)。
+应用图标可以用 `pwsh -STA -File build/icon.ps1` 重建。见[奶油云朵原稿与图标生成](src/Art/README.md)。
 
 运行未放置 portable.flag 的普通构建将使用安装版数据目录。调试和回归请优先使用独立目录内的便携副本或以下测试入口。
+
+### 选择修改位置
+
+- 改“播哪一集、用哪个版本”时，从片库的选择规则入手。改“播放过程中发生什么”时，分别在普通播放器或小窗内部实现。由主程序校验消息归属并落盘，两个播放器都不直接改片库。
+- 修改主界面前先检查[各模块的输入输出](docs/adr/0011-shell-modules.md)。新增查询在无窗口的 LibraryChecks 验证，登记或回看在 PlaybackHostChecks 验证。新增角色在 [Checks](build/Architecture/Checks.cs) 登记，写入规则与反例同步更新 [Ownership](build/Architecture/Ownership.cs) 和 [Examples](build/Architecture/Examples.cs)。
+- 改预览和截图时，给临时操作独立状态。原播放进度只从播放报告进入 WatchRecorder。若新功能只读画面，不要给它写入进度或偏好的接口。
+- 改资料补全策略时，先测 MetadataBatchPlanner。窗口负责提示和取消，请求层负责缓存与限流。片库导入只报告新增作品，不发起网络请求。
+- 改共享契约时，在同一变更中更新调用者和测试。Windows 检查会读取实际编译项，限制小窗跨目录引用，分别编译普通播放器和播放交接测试。新子目录由隔离测试脚本递归收集，新增资源类型需审查测试和打包范围。
+
+### 小窗开发边界
+
+`YumeCream.Mini.exe` 有独立的窗口、播放实例和输入逻辑。它只通过继承的标准输入输出管道接收有限的操作和当前视频及字幕路径。主程序负责匹配文件、持久化进度和设置。小窗不打开片库，不接收任意播放器命令。协议变动需同步更新 `MiniContracts.cs` 和进程间回归用例。
+
+在初始化 libmpv 前固定 `ao=null`、`aid=no`、`mute=yes`、`volume=0`。加载前后及播放过程中检查实际属性，失效就停播。不得在小窗中启用系统音频输出或允许外部配置覆盖。修改音频相关代码时，用含实际音频的合成多音轨素材和 Windows 播放端点监测复验，单靠无声样片不能验证没有建立音频会话。
+
+本地可单独验证播放交接。小窗静音实测使用含音轨的合成片段，需 Windows 交互桌面、可用音频端点、FFmpeg 和本项目已验证内核。测试会先确认能检测到不实际播放的对照会话，再检查小窗进程。若端点改变需重新测。此项需在本机运行，不能用无音频设备的 CI 构建替代。
+
+```powershell
+& ./build/CheckModuleBoundaries.ps1
+& ./build/Architecture.ps1
+& $dotnet run --project tests/PlaybackHostChecks -c Release
+& ./tests/Mini/VerifySilence.ps1 -Cycles 60
+# 验证同一检出、SDK 和内核构建的便携包时可附加 -Executable 指向解压后的 YumeCream.Mini.exe
+```
+
+仅调试主程序时可用 `-p:BuildMiniPlayer=false` 在新的输出目录构建。打包仍要求完整的主程序和小窗。
 
 ## 运行验证
 
@@ -110,7 +154,7 @@ $hdr = & ./tests/Playback/samples.ps1 -HdrLong
 & ./tests/RunScaleChecks.ps1
 ~~~
 
-`--subtitles` 在临时目录创建字幕命名样例，测试季集匹配、语言排序和多部作品混放，不加载播放组件。`BundledPlayback.ps1` 在独立目录中用同一套内核构建带测试入口的程序，启动两个进程。同一套字幕用例通过后，用合成视频验证导入、四条字幕的优先级与手选记忆、原分辨率带字和无字 PNG 的像素差异、SQLite 续播和自动连播。可传 `-CoreDir` 指向刚编译的播放库。正式程序不编入测试入口。
+`--subtitles` 在临时目录创建字幕命名样例，测试季集匹配、语言排序和多部作品混放，不加载播放组件。`BundledPlayback.ps1` 在独立目录中用同一套内核构建带测试入口的程序，分四轮启动主程序和独立小窗。同一套字幕用例通过后，用合成视频验证导入、四条字幕的优先级与手选记忆、原分辨率带字和无字 PNG 的像素差异、SQLite 续播和自动连播。小窗用例覆盖直接静音启动、从普通播放交接、隐私观看、暂停恢复、子进程崩溃、老板键退出和重启保护。可传 `-CoreDir` 指向刚编译的播放库。正式程序不编入测试入口。
 
 `--av` 在真实桌面上检查 90 分钟 HEVC Main10 样片的 BT.2020/PQ 信息、跨屏控件边界、长距离跳转和指定秒数内的音画时钟。播放窗口会短暂移到各显示器。默认使用空音频输出。换成 `--av-device` 可通过 Windows WASAPI 播放无声轨，测试播放器本身也会静音。两种测试都无法据此判断扬声器实际延迟、显示器峰值亮度或整片连续播放的表现。
 

@@ -51,6 +51,18 @@ public sealed class BangumiSnapshot
     public List<BgmLink> Related { get; set; } = [];
     public DateTime FetchedUtc { get; set; }
     public bool Incomplete { get; set; }
+    // Merging can fill gaps from the user's previous snapshot. Share only
+    // immutable strings and records, never their mutable containers.
+    internal BangumiSnapshot Copy()
+    {
+        var result=(BangumiSnapshot)MemberwiseClone();
+        result.Aliases=[..Aliases];
+        result.Genres=[..Genres];
+        result.Cast=[..Cast];
+        result.Chapters=[..Chapters];
+        result.Related=[..Related];
+        return result;
+    }
     [JsonIgnore] public int Year => int.TryParse(Date.Split('-')[0], out var n) ? n : 0;
     [JsonIgnore] public bool Finished => DateOnly.TryParseExact(End, "yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out var d) && d < DateOnly.FromDateTime(DateTime.Now);
@@ -58,7 +70,7 @@ public sealed class BangumiSnapshot
     {
         get
         {
-            try { return BangumiClient.ImagePath(Cover); }
+            try { return BangumiImageCache.PathFor(Cover); }
             catch (InvalidDataException) { return ""; }
         }
     }
@@ -85,6 +97,87 @@ internal static class BgmJson
 
 internal sealed class BangumiCatalog(BangumiClient client, string root)
 {
+    static string NormalizeTerm(string term) =>
+        Regex.Replace(term.Normalize(NormalizationForm.FormKC).Trim(), @"\s+", " ");
+    internal static string QueryKey(string term) => NormalizeTerm(term).ToUpperInvariant();
+
+    // Short-lived, per library. Never write searches or negative results to disk.
+    readonly record struct SearchKey(string Title,string Sort,int Year,int Quarter,string Tag,int Offset);
+    readonly Requests<SearchKey,List<BangumiSnapshot>> searches=new(32);
+    readonly Requests<int,BangumiSnapshot> subjects=new(24);
+    internal TimeProvider Clock { get; init; }=TimeProvider.System;
+
+    // One transfer per key. Each waiter can leave independently. When the last
+    // one leaves, cancel the transfer as well, including any queued API calls.
+    sealed class Requests<TKey,T>(int limit) where TKey:notnull
+    {
+        sealed class Transfer
+        {
+            internal readonly CancellationToken Session;
+            internal readonly CancellationTokenSource Stop;
+            internal readonly bool Refresh;
+            internal readonly Lazy<Task<T>> Work;
+            internal int Waiters;
+
+            internal Transfer(CancellationToken session,bool refresh,Func<CancellationToken,Task<T>> read)
+            {
+                Session=session;
+                Refresh=refresh;
+                Stop=CancellationTokenSource.CreateLinkedTokenSource(session);
+                Work=new(()=>read(Stop.Token)); // Start outside the cache lock.
+            }
+        }
+        readonly Dictionary<TKey,Transfer> active=[];
+        readonly Dictionary<TKey,(T Value,long At,CancellationToken Session)> saved=[];
+
+        internal async Task<T> Get(TKey key,TimeProvider clock,CancellationToken session,CancellationToken ct,
+            bool refresh,Func<T,TimeSpan> lifetime,Func<CancellationToken,Task<T>> read)
+        {
+            ct.ThrowIfCancellationRequested();
+            Transfer item;
+            lock(active)
+            {
+                session.ThrowIfCancellationRequested();
+                if(!refresh&&saved.TryGetValue(key,out var hit)&&hit.Session==session&&
+                    clock.GetElapsedTime(hit.At)<lifetime(hit.Value))return hit.Value;
+                saved.Remove(key);
+                if(!active.TryGetValue(key,out item!)||item.Session!=session||refresh&&!item.Refresh)
+                    active[key]=item=new(session,refresh,read);
+                item.Waiters++;
+            }
+            try
+            {
+                var value=await item.Work.Value.WaitAsync(ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                session.ThrowIfCancellationRequested();
+                lock(active)
+                {
+                    if(active.GetValueOrDefault(key)==item&&lifetime(value)>TimeSpan.Zero)
+                    {
+                        active.Remove(key);
+                        if(saved.Count>=limit)saved.Remove(saved.MinBy(x=>x.Value.At).Key);
+                        saved[key]=(value,clock.GetTimestamp(),session);
+                    }
+                }
+                return value;
+            }
+            finally
+            {
+                bool last;
+                lock(active)
+                {
+                    last=--item.Waiters==0;
+                    if(last&&active.GetValueOrDefault(key)==item)active.Remove(key);
+                }
+                if(last)
+                {
+                    if(item.Work.IsValueCreated&&!item.Work.Value.IsCompleted)item.Stop.Cancel();
+                    item.Stop.Dispose();
+                }
+            }
+        }
+    }
+
     internal static BangumiSnapshot Parse(JsonElement item, bool thumb = false)
     {
         var rating = item.Field("rating");
@@ -111,7 +204,7 @@ internal sealed class BangumiCatalog(BangumiClient client, string root)
         };
     }
 
-    private string Cache(string key) => Path.Combine(root, "cache", "bgm", BangumiClient.CacheKey(key)+".json");
+    private string Cache(string key) => Path.Combine(root, "cache", "bgm", BangumiImageCache.CacheKey(key)+".json");
 
     public BgmBoard? Cached(string key)
     {
@@ -132,8 +225,23 @@ internal sealed class BangumiCatalog(BangumiClient client, string root)
     public async Task<List<BangumiSnapshot>> SearchAsync(string title, CancellationToken ct, string sort="match",
         int year = 0, int quarter = 0, string tag = "", int offset = 0)
     {
-        if(BgmMerge.LocalReference(title) || BgmMerge.LocalReference(tag))
+        string query=NormalizeTerm(title),filter=NormalizeTerm(tag);
+        if(BgmMerge.LocalReference(title)||BgmMerge.LocalReference(tag)||
+            BgmMerge.LocalReference(query)||BgmMerge.LocalReference(filter))
             throw new ArgumentException("只可使用番剧名称和标签搜索。", nameof(title));
+        // Boards already own a persistent cache and their explicit refresh must
+        // always go to the transport. Only keyword searches share these entries.
+        if(query=="")return await FetchSearch(query,ct,sort,year,quarter,filter,offset).ConfigureAwait(false);
+        var key=new SearchKey(query.ToUpperInvariant(),sort,year,quarter,filter.ToUpperInvariant(),offset);
+        var items=await searches.Get(key,Clock,client.Session,ct,false,
+            rows=>rows.Count==0?TimeSpan.FromSeconds(30):TimeSpan.FromMinutes(5),
+            token=>FetchSearch(query,token,sort,year,quarter,filter,offset)).ConfigureAwait(false);
+        return items.ConvertAll(s=>s.Copy());
+    }
+
+    async Task<List<BangumiSnapshot>> FetchSearch(string title,CancellationToken ct,string sort,
+        int year,int quarter,string tag,int offset)
+    {
         var filters = new Dictionary<string,object> { ["type"] = new[] { 2 } };
         if (year > 0)
         {
@@ -178,6 +286,14 @@ internal sealed class BangumiCatalog(BangumiClient client, string root)
     public async Task<BangumiSnapshot> LoadAsync(int id, CancellationToken ct, bool refreshImage = false)
     {
         if (id<=0) throw new ArgumentOutOfRangeException(nameof(id));
+        var snapshot=await subjects.Get(id,Clock,client.Session,ct,refreshImage,
+            s=>s.Incomplete?TimeSpan.Zero:TimeSpan.FromMinutes(5),
+            token=>FetchSubject(id,token,refreshImage)).ConfigureAwait(false);
+        return snapshot.Copy();
+    }
+
+    async Task<BangumiSnapshot> FetchSubject(int id,CancellationToken ct,bool refreshImage)
+    {
         var item=await client.ApiAsync($"v0/subjects/{id}",ct).ConfigureAwait(false);
         var s=Parse(item);
         if (s.Id!=id || item.Int("type")!=2 || s.Name.Length==0) throw new InvalidDataException("未找到动画条目。");

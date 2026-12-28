@@ -62,9 +62,7 @@ function Invoke-DpiProcess([string]$File,[string[]]$Arguments) {
     } finally { $p.Dispose() }
 }
 try {
-    Get-ChildItem -LiteralPath (Join-Path $Root 'src') | Where-Object Name -NotIn @('bin','obj','Data','native','Fonts') |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $run 'src') -Recurse }
-    & "$PSScriptRoot/CopyTestFonts.ps1" -Root $Root -Work $run
+    & "$PSScriptRoot/CopyTestSources.ps1" -Root $Root -Work $run
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DpiVerify.cs') -Destination (Join-Path $run 'tests/ShellVerify.cs')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     Invoke-DpiProcess $Dotnet @('build','src/AnimeDesk.csproj','--disable-build-servers','-c','Release','-o','bin',
@@ -90,7 +88,7 @@ try {
         Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
         $lines=[IO.File]::ReadAllLines($log)
         $shapes=@($lines -match '^OK ' -replace '-(100|125|150)-','-' -replace ' \d+x\d+ ',' ' -replace ' dpi=.*$','')
-        if($shapes.Count -ne 100 -or $lines[-1] -ne 'PASS 100 DPI views'){throw "Incomplete $percent% run."}
+        if($shapes.Count -ne 104 -or $lines[-1] -ne 'PASS 104 DPI views'){throw "Incomplete $percent% run."}
         if($baseline){
             $diff=Compare-Object -ReferenceObject $baseline -DifferenceObject $shapes
             if($diff){throw "Label or button count changed at $percent%: $($diff | Out-String)"}
@@ -103,7 +101,7 @@ try {
         Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') @('--verify','--check-reset')
         Write-Host (Get-Content -LiteralPath $log -Tail 1)
     }
-    Write-Host 'PASS 300 frames (25 views x 2 sizes x 2 themes x 3 DPI settings).'
+    Write-Host 'PASS 312 frames (26 views x 2 sizes x 2 themes x 3 DPI settings).'
 } catch {
     $Keep=$true
     if($log -and (Test-Path -LiteralPath $log)){Write-Host ([IO.File]::ReadAllText($log))}

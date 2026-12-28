@@ -27,10 +27,10 @@ function Assert-YumeCreamInstaller {
         throw 'Installer version mismatch.'
     }
     $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-    # NSIS 3.13 Unicode plugins and the wizard bitmap rendered from the approved A4 artwork.
+    # NSIS 3.13 Unicode plugins and the wizard bitmap rendered from Cream Cloud 01.
     $expected.Add('$PLUGINSDIR\nsDialogs.dll','9C76F4D53CEEE2A471C936E0899688405E1009CE962D140E9ACB49ED68D114CB')
     $expected.Add('$PLUGINSDIR\System.dll','AFE032F942E2ED0BF7494EC08BA813F5739FB522C640BDE81D30ECAF9F894432')
-    $expected.Add('$PLUGINSDIR\modern-wizard.bmp','E4627C82FE7426B5190971504BE412B277E907BADA9FDD7385E7882BDFC74B6A')
+    $expected.Add('$PLUGINSDIR\modern-wizard.bmp','E2DA6238E3157D7FEDDB92CB5140CF912DACE51F7611FF8BF88E2086250DD324')
     $zip = [IO.Compression.ZipFile]::OpenRead($Portable)
     try {
         foreach ($entry in $zip.Entries) {

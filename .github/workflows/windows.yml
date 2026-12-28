@@ -56,7 +56,7 @@ jobs:
           Get-Command 7z.exe -ErrorAction Stop | Out-Null
       - name: Rebuild the locked native libraries
         run: python -B build/native/core.py --jobs 3 --output artifacts/local-core
-      - name: Compile WPF, test library, metadata and backup recovery
+      - name: Check architecture, compile WPF, test library, metadata and backup recovery
         run: ./build/CheckWindows.ps1
       - name: Verify a collaborator can build the isolated development copy
         run: ./build/StartDev.ps1 -NoLaunch -InstallGuard

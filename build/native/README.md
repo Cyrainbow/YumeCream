@@ -8,8 +8,8 @@
 
 ```powershell
 ./build/get-mpv.ps1 -CoreDir artifacts/local-core
-./build/Release.ps1 -CoreDir artifacts/local-core -OutputDir artifacts/Release-0.2.18
-./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.18 -Gpu
+./build/Release.ps1 -CoreDir artifacts/local-core -OutputDir artifacts/Release-0.2.19
+./tests/NativeCore/VerifyPackages.ps1 -PackageDir artifacts/Release-0.2.19 -Gpu
 ```
 
 第一行调用 `python -B build/native/core.py --output artifacts/local-core`，可省略默认的 `-CoreDir`。首次编译下载锁定的上游源码、Meson、MSYS2 工具链和运行库，核对 SHA-256 后解包。编译器只在临时环境使用。输出包括 `bin/`、`licenses/` 和 `manifest.json`。后续构建可直接复用该目录。重编时选用新目录，并向打包和成品验证脚本传入相同的 `-CoreDir`。
@@ -29,14 +29,14 @@ $inputs = Join-Path $PWD ('.work/native-inputs-' + [guid]::NewGuid().ToString('N
 New-Item -ItemType Directory -Path "$inputs/core","$inputs/sources" -Force | Out-Null
 Copy-Item -LiteralPath artifacts/local-core/manifest.json -Destination "$inputs/core"
 Copy-Item -LiteralPath .work/oss/ffmpeg.tar.gz,.work/oss/mpv.tar.gz,.work/oss/meson.tar.gz -Destination "$inputs/sources"
-python -B build/native/Sources.py --build $inputs --version 0.2.18 --output artifacts/Inputs-0.2.18
+python -B build/native/Sources.py --build $inputs --version 0.2.19 --output artifacts/Inputs-0.2.19
 ```
 
-使用自定义内核目录时替换清单路径。原始 MSYS2 二进制包默认从 `.work/oss/archives` 读取，可传入 `--archives` 指定。脚本核对二进制哈希、DLL 和构建记录中 PKGBUILD 的 SHA-256。首次运行会获取官方 MSYS2 源包和 Rust 依赖，默认缓存于 `.work/yc-release-deps/cache`。缓存齐备可追加 `--offline`。输出文件为 `YumeCream-0.2.18-CoreSources.zip`，可作为 `build/PrepareAssets.ps1` 的 `-CoreSources` 参数。项目源码另行通过 `packaging/source.ps1` 生成。
+使用自定义内核目录时替换清单路径。原始 MSYS2 二进制包默认从 `.work/oss/archives` 读取，可传入 `--archives` 指定。脚本核对二进制哈希、DLL 和构建记录中 PKGBUILD 的 SHA-256。首次运行会获取官方 MSYS2 源包和 Rust 依赖，默认缓存于 `.work/yc-release-deps/cache`。缓存齐备可追加 `--offline`。输出文件为 `YumeCream-0.2.19-CoreSources.zip`，可作为 `build/PrepareAssets.ps1` 的 `-CoreSources` 参数。项目源码另行通过 `packaging/source.ps1` 生成。
 
 ## 核对源码材料
 
-`python -B build/native/Sources.py --verify-index 路径/内核源码包.zip --version 0.2.18` 比对上游归档、MSYS2 源包和 Rust crate 清单与仓库锁定值。`build/PrepareAssets.ps1` 还会检查实际归档条目、哈希、构建脚本和便携包内核。仅核对归档自带的校验文本不足以发现同时被替换的清单和内容。
+`python -B build/native/Sources.py --verify-index 路径/内核源码包.zip --version 0.2.19` 比对上游归档、MSYS2 源包和 Rust crate 清单与仓库锁定值。`build/PrepareAssets.ps1` 还会检查实际归档条目、哈希、构建脚本和便携包内核。仅核对归档自带的校验文本不足以发现同时被替换的清单和内容。
 
 本轮收录 29 份运行包配方和 10 份补充配方。libdovi 所用 Rust 1.101.0-1 的归档含标准库及 MSYS2 补丁。shaderc 构建环境的 GCC 16.2.0-7 与随包运行库所用的 GCC 16.2.0-9 分开收录。归档以实际构建记录为准，不能用同名的新版本替代。
 

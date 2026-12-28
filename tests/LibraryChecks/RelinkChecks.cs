@@ -12,6 +12,7 @@ static class RelinkChecks
 
     public static async Task Run(string tmp,Action<bool,string> assert)
     {
+        await CheckEvidence(tmp,assert);
         var home=Directory.CreateDirectory(Path.Combine(tmp,"relink")).FullName;
         var video=Path.Combine(home,"测试 S01E02.mkv");
         File.WriteAllText(video,"original video");
@@ -126,6 +127,81 @@ static class RelinkChecks
         try{await LibraryScanner.RescanAsync(state,cancel.Token);}
         catch(OperationCanceledException){stopped=true;}
         assert(stopped&&single.Problem!=""&&single.Position==36,"cancelled standalone rescan preserves saved availability and progress");
+    }
+
+    enum Route { Original,Missing,Detached }
+    enum Evidence { Exact,Contradiction,UnknownSize,NoSample,OtherSample,TwoCandidates,Reversed }
+
+    static async Task CheckEvidence(string tmp,Action<bool,string> assert)
+    {
+        int cases=0;
+        foreach(var route in Enum.GetValues<Route>())
+        foreach(var evidence in Enum.GetValues<Evidence>()){
+            bool multiple=evidence is Evidence.TwoCandidates or Evidence.Reversed;
+            if(multiple&&route==Route.Original)continue;
+            string label=$"relink {route}/{evidence}";
+            string root=Path.Combine(tmp,"evidence-"+(++cases));
+            string folder=Directory.CreateDirectory(Path.Combine(root,"videos")).FullName;
+            string path=Path.Combine(folder,"Orbit S01E01.mkv");
+            string second=Path.Combine(folder,"Orbit S01E02.mkv");
+            string next=route==Route.Original?path:Path.Combine(folder,"Orbit S01E03.mkv");
+            string db=Path.Combine(root,"db");
+            File.WriteAllText(path,"sample A");
+            if(multiple)File.Copy(path,second);
+            var state=new LibraryState();
+            void Restart(){
+                using(var store=new Store(db))store.Save(state);
+                using var reader=new Store(db);
+                state=reader.Load();
+            }
+            await Import(state,folder);
+            var season=state.Seasons.Single();
+            var ep=season.Episodes.Single(e=>e.Number==1);
+            var old=ep.Files.Single();
+            ep.PreferredFileId=old.Id;
+            Watch.Update(state,season,ep,old,new(),0,84,180,84);
+            state.Captures.Add(new(){SeasonId=season.Id,EpisodeId=ep.Id,FileId=old.Id,Path="shots/old.png",Position=42});
+            long length=old.Size;
+            if(multiple||evidence==Evidence.Contradiction)old.Size++;
+            if(evidence==Evidence.UnknownSize)old.Size=0;
+            if(evidence==Evidence.NoSample)old.Fingerprint="";
+            if(evidence==Evidence.Reversed)season.Episodes.Reverse();
+            if(route==Route.Detached)
+                foreach(var file in Files(state).ToArray())LibraryScanner.Detach(state,file);
+            Restart();
+            if(multiple)File.Delete(second);
+            if(path!=next)File.Move(path,next);
+            if(evidence==Evidence.OtherSample)File.WriteAllText(next,"sample B");
+            if(route==Route.Detached)await Import(state,next);
+            else await Rescan(state);
+            Restart();
+            var current=Files(state).Single(f=>f.Path==next);
+            bool restore=evidence is Evidence.Exact or Evidence.UnknownSize;
+            bool review=multiple||evidence==Evidence.Contradiction;
+            bool correct=restore?current.Id==old.Id&&current.Position==84&&!current.Pending:
+                current.Id!=old.Id&&current.Position==0&&current.Played.Count==0&&(!review||current.Pending);
+            assert(correct&&current.Size==length,label+$" expected restored={restore}, review required={review}, actual reused={current.Id==old.Id}, position={current.Position}, pending={current.Pending}");
+            if(correct&&review){
+                string id=current.Id;
+                LibraryScanner.Reassign(state,current,"Orbit",1,3,"正片");
+                Restart();
+                await Rescan(state);
+                Restart();
+                current=Files(state).Single(f=>f.Path==next);
+                assert(current.Id==id&&current.Position==0&&await LibraryScanner.CanResumeAsync(current),
+                    label+" user can confirm separately without reclaiming the old version");
+            }
+            var episodes=state.Seasons.SelectMany(s=>s.Episodes).ToArray();
+            var original=episodes.Single(e=>e.Id==ep.Id);
+            var saved=Watch.AllVersions(original).Single(f=>f.Id==old.Id);
+            assert(saved.Size==(restore?length:old.Size)&&saved.Fingerprint==old.Fingerprint&&saved.Position==84&&
+                   saved.Played is [{Start:0,End:84}]&&state.History.Single().FileId==old.Id&&state.History.Single().Position==84&&
+                   state.Captures.Single().FileId==old.Id&&state.Captures.Single().Position==42&&
+                   (original.PreferredFileId==old.Id||original.DetachedVersions?.Any(v=>v.File==saved&&v.Preferred)==true)&&
+                   episodes.SelectMany(Watch.AllVersions).Count()==(multiple?3:restore?1:2),
+                   label+" preserved original size, versions, preference, 84s, history and capture after SQLite reopen");
+        }
+        Console.WriteLine($"Checked {cases} relink evidence cases including reversed candidates and SQLite reopen");
     }
 
     static async Task VerifyRemoval(string tmp,Action<bool,string> assert)

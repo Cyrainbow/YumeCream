@@ -42,9 +42,9 @@ foreach ($relative in $native.Keys) {
         $parent = [IO.Path]::GetDirectoryName($parent)
     }
 }
-$appBinaries = 'YumeCream.exe','YumeCream.dll','e_sqlite3.dll','Microsoft.Data.Sqlite.dll',
+$appBinaries = 'YumeCream.exe','YumeCream.dll','YumeCream.Mini.exe','YumeCream.Mini.dll','e_sqlite3.dll','Microsoft.Data.Sqlite.dll',
                'SQLitePCLRaw.batteries_v2.dll','SQLitePCLRaw.core.dll','SQLitePCLRaw.provider.e_sqlite3.dll'
-$configs = 'YumeCream.deps.json','YumeCream.runtimeconfig.json'
+$configs = 'YumeCream.deps.json','YumeCream.runtimeconfig.json','YumeCream.Mini.deps.json','YumeCream.Mini.runtimeconfig.json'
 $docs = 'README.md','USAGE.md','THIRD-PARTY.md','LICENSE','LICENSE-AUDIT.md'
 $licenseFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'licenses') -File -Filter '*.txt' | ForEach-Object { 'licenses\' + $_.Name })
 $required = $appBinaries + $configs + $docs + $licenseFiles + @($native.Keys)
@@ -64,32 +64,45 @@ foreach ($file in $required) {
     if ($file -notin $files) { throw "Missing required win-x64 file: $file" }
 }
 
-# Managed runtime and apphost. Native files are independently pinned above.
-$deps = Get-Content -Raw -LiteralPath (Join-Path $PublishDir 'YumeCream.deps.json') | ConvertFrom-Json -AsHashtable
-$target = $deps.runtimeTarget.name
-if ($target -isnot [string] -or !$target.EndsWith('/win-x64') -or !$deps.targets[$target]) {
-    throw 'YumeCream.deps.json does not declare a win-x64 runtime target.'
-}
-if (!$deps.targets[$target].Contains("YumeCream/$Version")) { throw 'Application version does not match package version.' }
-$config = Get-Content -Raw -LiteralPath (Join-Path $PublishDir 'YumeCream.runtimeconfig.json') | ConvertFrom-Json -AsHashtable
-$runtime = $config.runtimeOptions
-if ($runtime.tfm -ne 'net10.0' -or $runtime.includedFrameworks -or $runtime.frameworks.Count -ne 2 -or
-    $deps.libraries.Keys -match '^runtimepack\.' -or $deps.targets[$target].Keys -match '^runtimepack\.') {
-    throw 'Use framework-dependent .NET 10 output without bundled runtime packs.'
-}
-foreach ($framework in 'Microsoft.NETCore.App','Microsoft.WindowsDesktop.App') {
-    if (@($runtime.frameworks | Where-Object { $_.name -eq $framework -and $_.version -match '^10\.0\.\d+$' }).Count -ne 1) {
-        throw "Missing external .NET 10 framework: $framework"
-    }
-}
+# Both processes must use the external runtime. The mini player has no project
+# dependency on the host, its database or a second set of native libraries.
 $binaries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-$null = $binaries.Add('YumeCream.exe')
-foreach ($library in $deps.targets[$target].Values) {
-    foreach ($kind in 'runtime','native') {
-        if (!$library[$kind]) { continue }
-        foreach ($asset in $library[$kind].Keys) {
-            $name = [IO.Path]::GetFileName($asset)
-            if ([IO.Path]::GetExtension($name) -in '.dll','.exe') { $null = $binaries.Add($name) }
+foreach ($program in 'YumeCream','YumeCream.Mini') {
+    $deps = Get-Content -Raw -LiteralPath "$PublishDir/$program.deps.json" | ConvertFrom-Json -AsHashtable
+    $target = $deps.runtimeTarget.name
+    if ($target -cne '.NETCoreApp,Version=v10.0/win-x64' -or !$deps.targets[$target] -or
+        !$deps.targets[$target].Contains("$program/$Version")) {
+        throw "Wrong application version or runtime target for $program."
+    }
+    if ($program -eq 'YumeCream.Mini') {
+        $entry = $deps.targets[$target]["$program/$Version"]
+        if ($deps.libraries.Count -ne 1 -or $deps.libraries["$program/$Version"].type -cne 'project' -or
+            $deps.targets[$target].Count -ne 1 -or $entry.runtime.Count -ne 1 -or
+            !$entry.runtime.Contains("$program.dll") -or $entry.native -or $entry.dependencies) {
+            throw 'The mini player may not introduce additional runtime dependencies.'
+        }
+    }
+    $runtime = (Get-Content -Raw -LiteralPath "$PublishDir/$program.runtimeconfig.json" | ConvertFrom-Json -AsHashtable).runtimeOptions
+    if ($runtime.tfm -ne 'net10.0' -or $runtime.includedFrameworks -or $runtime.frameworks.Count -ne 2 -or
+        $deps.libraries.Keys -match '^runtimepack\.' -or $deps.targets[$target].Keys -match '^runtimepack\.') {
+        throw 'Use framework-dependent .NET 10 output without bundled runtime packs.'
+    }
+    foreach ($framework in 'Microsoft.NETCore.App','Microsoft.WindowsDesktop.App') {
+        if (@($runtime.frameworks | Where-Object { $_.name -ceq $framework -and $_.version -match '^10\.0\.\d+$' }).Count -ne 1) {
+            throw "Missing external .NET 10 framework: $framework"
+        }
+    }
+    $hostInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo("$PublishDir/$program.exe")
+    if ($hostInfo.ProductName -cne 'YumeCream' -or $hostInfo.FileVersion -cne "$Version.0" -or
+        $hostInfo.OriginalFilename -cne "$program.dll") { throw "Unexpected application host: $program" }
+    $null = $binaries.Add("$program.exe")
+    foreach ($library in $deps.targets[$target].Values) {
+        foreach ($kind in 'runtime','native') {
+            if (!$library[$kind]) { continue }
+            foreach ($asset in $library[$kind].Keys) {
+                $name = [IO.Path]::GetFileName($asset)
+                if ([IO.Path]::GetExtension($name) -in '.dll','.exe') { $null = $binaries.Add($name) }
+            }
         }
     }
 }
@@ -117,38 +130,47 @@ foreach ($relative in $files) {
 }
 & (Join-Path $root 'build/LicenseCheck.ps1') -PublishDir $PublishDir
 . (Join-Path $root 'build/MiSans.Resources.ps1')
-Assert-YumeCreamFontResources -Directory $PublishDir -Embedded $false
-
-# Verify the actual assembly without loading it. The runtime trust anchor must
-# describe these exact 35 DLLs, even when two local builds share a version.
-$app = [IO.File]::OpenRead((Join-Path $PublishDir 'YumeCream.dll'))
-try {
-    $pe = [Reflection.PortableExecutable.PEReader]::new($app)
-    $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
-    if ($metadata.GetAssemblyDefinition().Version.ToString(3) -ne $Version) { throw 'Wrong application assembly version.' }
-    $section = $pe.GetSectionData($pe.PEHeaders.CorHeader.ResourcesDirectory.RelativeVirtualAddress)
-    $found = $false
-    foreach ($handle in $metadata.ManifestResources) {
-        $resource = $metadata.GetManifestResource($handle)
-        $name = $metadata.GetString($resource.Name)
-        if ($name -ceq 'YumeCream.g.resources') { continue }
-        if ($found -or $name -cne 'YumeCream.PlaybackManifest' -or !$resource.Implementation.IsNil) {
-            throw "Unexpected embedded resource: $name"
+# Read metadata without loading any application code. Both executables must
+# have been built with the manifest for this exact native payload.
+foreach ($program in 'YumeCream','YumeCream.Mini') {
+    Assert-YumeCreamFontResources -Directory $PublishDir -Embedded $false -Mini:($program -eq 'YumeCream.Mini')
+    $app = [IO.File]::OpenRead("$PublishDir/$program.dll")
+    $pe = $null
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($app)
+        $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+        $assembly = $metadata.GetAssemblyDefinition()
+        if ($metadata.GetString($assembly.Name) -cne $program -or $assembly.Version.ToString() -cne "$Version.0") {
+            throw "Wrong application assembly or version: $program"
         }
-        $found = $true
-        $blob = $section.GetReader()
-        $blob.Offset = $resource.Offset
-        $length = $blob.ReadInt32()
-        $manifest = $native['licenses\native-manifest.json']
-        if ($length -ne (Get-Item -LiteralPath $manifest.Path).Length -or
-            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($blob.ReadBytes($length))) -ne $manifest.Hash) {
-            throw 'Embedded playback manifest does not match the selected native core.'
+        foreach ($reference in $metadata.AssemblyReferences) {
+            $dependency = $metadata.GetString($metadata.GetAssemblyReference($reference).Name)
+            if ($dependency -in 'YumeCream','YumeCream.Mini') { throw "Unexpected link between player assemblies: $dependency" }
         }
+        $section = $pe.GetSectionData($pe.PEHeaders.CorHeader.ResourcesDirectory.RelativeVirtualAddress)
+        $found = $false
+        foreach ($handle in $metadata.ManifestResources) {
+            $resource = $metadata.GetManifestResource($handle)
+            $name = $metadata.GetString($resource.Name)
+            if ($name -ceq "$program.g.resources") { continue }
+            if ($found -or $name -cne 'YumeCream.PlaybackManifest' -or !$resource.Implementation.IsNil) {
+                throw "Unexpected embedded resource: $name"
+            }
+            $found = $true
+            $blob = $section.GetReader()
+            $blob.Offset = $resource.Offset
+            $length = $blob.ReadInt32()
+            $manifest = $native['licenses\native-manifest.json']
+            if ($length -ne (Get-Item -LiteralPath $manifest.Path).Length -or
+                [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($blob.ReadBytes($length))) -ne $manifest.Hash) {
+                throw 'Embedded playback manifest does not match the selected native core.'
+            }
+        }
+        if (!$found) { throw 'Missing embedded playback manifest.' }
+    } finally {
+        if ($pe) { $pe.Dispose() }
+        $app.Dispose()
     }
-    if (!$found) { throw 'Missing embedded playback manifest.' }
-} finally {
-    if ($pe) { $pe.Dispose() }
-    $app.Dispose()
 }
 if ($ValidateOnly) {
     Write-Output "Validated $($files.Count) files in the win-x64 publish directory."
@@ -209,6 +231,7 @@ try {
     & $MakeNsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DBUILD=$work" "/DSETUP=$setup" "/DICONCHECK=$check" "/DPWSH=$PSHOME\pwsh.exe" (Join-Path $PSScriptRoot 'AnimeDesk.nsi')
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $setup)){ throw "Installer compiler failed ($LASTEXITCODE)" }
     & $check -Exe (Join-Path $bundle 'YumeCream.exe') -Setup $setup -Ico $icon
+    & $check -Exe (Join-Path $bundle 'YumeCream.Mini.exe') -Ico $icon
     [IO.File]::WriteAllBytes((Join-Path $bundle 'portable.flag'),[byte[]]@())
     $portable = Join-Path $work $portableName
     [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$portable,[IO.Compression.CompressionLevel]::Fastest,$true,[Text.Encoding]::UTF8)

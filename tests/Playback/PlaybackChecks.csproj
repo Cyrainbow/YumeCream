@@ -8,12 +8,12 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="BundledPlayback.cs" />
-    <Compile Include="..\..\src\Playback\*.cs" />
+    <Compile Include="..\..\src\Playback\**\*.cs" />
     <Compile Include="..\GlyphAudit.cs" />
     <Compile Include="..\..\src\SoftBorder.cs;..\..\src\Design.cs;..\..\src\DialogFrame.cs"/>
-    <Compile Include="..\..\src\Fonts\LocalMiSans.cs"/>
+    <Compile Include="..\..\src\Fonts\LocalMiSans.cs;..\..\src\Fonts\VerifiedMiSans.cs;..\..\src\Fonts\UiTypeface.cs"/>
     <Compile Include="..\..\src\SharpText.cs;..\..\src\TextRaster.cs"/>
-    <Page Include="..\..\src\Playback\*.xaml" Link="Playback\%(Filename)%(Extension)"/>
+    <Page Include="..\..\src\Playback\**\*.xaml" Link="Playback\%(RecursiveDir)%(Filename)%(Extension)"/>
     <Content Include="$(NativeCoreDir)\bin\*.dll" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
   </ItemGroup>
   <Import Project="../../src/Fonts/UiFonts.props" />

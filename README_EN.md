@@ -1,4 +1,4 @@
-<p align="center"><img src="src/Art/YumeCream-A4.png" width="92" alt="YumeCream icon"></p>
+<p align="center"><img src="src/Art/YumeCream-Cloud01.png" width="92" alt="YumeCream Cream Cloud icon"></p>
 
 <h1 align="center">YumeCream</h1>
 
@@ -19,6 +19,7 @@ Drag in a folder to organize local videos by series, season and episode. A name 
 
 - Resume the exact file and position. Replaying an episode preserves a manually completed season.
 - Switch subtitles, audio tracks and playback speed. Pause and step through frames with `,` and `.`. Press `Ctrl + S` to capture a frame without selectable subtitles. Burned-in text remains visible.
+- Press `Ctrl + P` in the player to switch to a silent mini player. Double-click the mini player to pause and hide it.
 - Search titles, aliases, tags and pinyin. Save favorites, rate seasons, write reviews and revisit watch history.
 - Optionally fetch artwork and metadata from Bangumi. The app works offline and does not host or upload videos.
 
@@ -28,7 +29,7 @@ Drag in a folder to organize local videos by series, season and episode. A name 
 
 ## Build on Windows
 
-The unreleased 0.2.18 candidate targets Windows x64 with the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). For published downloads, see [GitHub Releases](https://github.com/Cyrainbow/YumeCream/releases). Follow the [build guide](DEVELOPMENT.md) to install the prerequisites. In a full clone, run `./build/StartDev.ps1 -InstallGuard` in PowerShell 7 to build and launch an isolated development copy.
+The unreleased 0.2.19 candidate targets Windows x64 with the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). For published downloads, see [GitHub Releases](https://github.com/Cyrainbow/YumeCream/releases). Follow the [build guide](DEVELOPMENT.md) to install the prerequisites. In a full clone, run `./build/StartDev.ps1 -InstallGuard` in PowerShell 7 to build and launch an isolated development copy.
 
 To build both packages locally, install the additional [packaging tools](packaging/README.md) and run the following commands.
 

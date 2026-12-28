@@ -16,14 +16,22 @@ internal static class BgmMerge
     {
         var t=value.Trim().Trim('"','\'').Trim();
         return t.IndexOfAny(['\\','\r','\n','\0'])>=0 || t.StartsWith('/') || t.Contains("://") ||
-            Regex.IsMatch(t,@"(?i)(?:^[a-z]:|(?:^|\s)\.{1,2}/|(?:^|\s)[a-z]:/|\.(?:ass|ssa|srt|vtt|sup|idx|sub)$)") ||
+            Regex.IsMatch(t,@"(?i)[^\s@]+@[^\s@]+\.[^\s@]+|^(?:www\.|file:|[a-z]:)|(?:^|\s)(?:\.{1,2}|[a-z]:)/") ||
+            Regex.IsMatch(t,@"(?i)\.(?:zip|rar|7z|torrent|nfo|txt|png|jpe?g|webp|flac|mp3|mka|m4a|aac|wav|ass|ssa|srt|vtt|lrc|sup|idx|sub|mkv|mp4|avi|mov|wmv|json|sqlite3?|db|pdf|xlsx?|docx?|csv)(?=$|[\s(\[])") ||
             MediaNames.IsVideo(t);
     }
 
     public static string Query(Season s)
     {
+        if(s.IsReviewOwner)return "";
         string title = s.SeasonDecision is {Grouped:true,Series.Length:>0} grouped ? grouped.Series :
             string.IsNullOrWhiteSpace(s.Series) ? s.Name : s.Series;
+        return SafeTitle(title);
+    }
+
+    internal static string SafeTitle(string title)
+    {
+        title=title.Normalize(NormalizationForm.FormKC);
         if(title.Length>128 || title.IndexOfAny(['/',':'])>=0 || LocalReference(title) ||
            Regex.IsMatch(title,@"(?i)(?:\[.*\]|[0-9]{3,4}p\b|(?:^|\W)S\d{1,2}E\d+)")) return "";
         return title.Trim();
@@ -40,9 +48,9 @@ internal static class BgmMerge
 
     // Keep explicit associations (including OVA) and entries without local
     // episodes. A later manual match may turn an excluded entry into a target.
-    public static bool BatchEligible(Season season) =>
+    public static bool BatchEligible(Season season) => !season.IsReviewOwner && (
         season.BangumiId>0 || season.Episodes.Count==0 ||
-        season.Episodes.Any(ep=>!Supplement(ep) && (ep.Files.Count==0 || ep.Files.Any(ContentFile)));
+        season.Episodes.Any(ep=>!Supplement(ep) && (ep.Files.Count==0 || ep.Files.Any(ContentFile))));
 
     public static bool MainFile(MediaFile file) => !file.Pending && ContentFile(file);
 
@@ -75,8 +83,15 @@ internal static class BgmMerge
     // Never select a fuzzy result merely because it is first in the search.
     public static int Exact(Season season, IEnumerable<BangumiSnapshot> results)
     {
-        string key=Fold(BatchQuery(season));
-        if(key=="") return 0;
+        var ids=ExactIds(season,BatchQuery(season),results);
+        return ids.Length==1?ids[0]:0;
+    }
+
+    // Keep a tie distinct from no result: another query must never break it.
+    internal static int[] ExactIds(Season season,string title,IEnumerable<BangumiSnapshot> results)
+    {
+        string key=Fold(title);
+        if(key=="")return [];
         var names = season.SeasonDecision is {Grouped:true} ? new[]{key} :
             season.Number<=1?new[]{key,key+"第一季",key+"第1季"}:
             [key+"第"+SeasonNo(season.Number)+"季",key+"第"+season.Number+"季",key+"SEASON"+season.Number,key+"S"+season.Number];
@@ -88,12 +103,11 @@ internal static class BgmMerge
             var number=m.Groups.Cast<Group>().Skip(1).First(g=>g.Success).Value;
             return int.TryParse(number,out int n)?n!=season.Number:number!=SeasonNo(season.Number);
         }
-        var ids=results.Where(x=>x.Id>0 && (season.Year==0 || x.Year==season.Year))
+        return results.Where(x=>x.Id>0 && (season.Year==0 || x.Year==season.Year))
             .Where(x=>!Conflicts(x.Name) && !Conflicts(x.Original))
             .Where(x=>x.Aliases.Append(x.Name).Append(x.Original).Any(v=>names.Contains(Fold(v))))
             .Where(x=>x.Total<=0 || season.Episodes.All(ep=>ep.Number<=x.Total || !MainEpisode(ep)))
             .Select(x=>x.Id).Distinct().Take(2).ToArray();
-        return ids.Length==1?ids[0]:0;
     }
 
     public static bool Missing(Season s,string root) =>
@@ -121,6 +135,7 @@ internal static class BgmMerge
 
     public static void Apply(Season s, BangumiSnapshot incoming, string root, bool refresh)
     {
+        if(s.IsReviewOwner)throw new InvalidOperationException("请先确认视频归属，再匹配番剧资料。");
         var old=s.Metadata;
         bool same = old.Id==incoming.Id;
         bool switching = s.BangumiId!=0 && s.BangumiId!=incoming.Id;

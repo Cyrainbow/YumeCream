@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AnimeDesk;
 
 public partial class LibraryState
@@ -38,7 +40,8 @@ public partial class Settings
     public double Left {get; set;}
     public double Top {get; set;}
     public bool Maximized {get; set;}
-    public Dictionary<string,string> Filters {get;set;} = [];
+    // Some legacy headers explicitly stored null rather than omitting filters.
+    public Dictionary<string,string> Filters {get;set=>field=value??[];} = [];
 }
 
 public partial class Season
@@ -85,9 +88,24 @@ public partial class Episode
     public List<MediaFile> Files {get;set;} = [];
 }
 
+public sealed record ReplacementEvidence(string Path,string Fingerprint);
+
 public partial class MediaFile
 {
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    // Missing in older archives. Do not infer a manual edit from Pending.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? NumberOrigin {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ReplacementEvidence? Overwritten {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExcludedDuplicate {get;set;}
+    // The displayed reason can change while a different cut at the same path
+    // is still awaiting explicit assignment.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ReplacementEvidence? PendingReplacement {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConfirmedReplacementPath {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool EndedNaturally {get;set;}
     public string Id {get;set;} = Guid.NewGuid().ToString("N");
     public string Path {get;set;} = "";

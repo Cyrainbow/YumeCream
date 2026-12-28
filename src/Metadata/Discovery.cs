@@ -11,14 +11,14 @@ public sealed partial class MetadataHub
     static string Caption(BangumiSnapshot row) => string.Join("  ·  ",new[]{
         row.Date,row.Platform,row.Score>0?$"{row.Score:0.0} 分":"",row.Rank>0?$"#{row.Rank}":""
     }.Where(x=>x!=""));
-    static Border Poster(BangumiSnapshot item, double width)
+    Border Poster(BangumiSnapshot item, double width)
     {
         var b = new SoftBorder
         {
             Width=width,Height=width*1.48,Background=B("Cover"),CornerRadius=new(Math.Clamp(width/7,Design.Standard,Design.Poster)),
             BorderThickness=new(1),BorderBrush=B("Stroke")
         };
-        var image=Picture(item.CachedImage,Math.Max(160,(int)(width*2)));
+        var image=images.Picture(item.CachedImage,Math.Max(160,(int)(width*2)));
         if(image!=null)b.Background=Fill(image);
         else b.Child=Txt(item.Name,14,"Muted",false,true).Pad(14,10,14,10);
         return b;
@@ -32,7 +32,7 @@ public sealed partial class MetadataHub
         string[] days=["星期一","星期二","星期三","星期四","星期五","星期六","星期日"];
         bool following=false;
         BgmBoard? board=null;
-        var (year,quarter)=Quarter;
+        var (year,quarter)=MetadataJobs.Quarter;
         var search=Field(query);search.MaxLength=120;
         search.ToolTip="输入片名，按回车联网搜索";
         var tabs=new WrapPanel();
@@ -52,8 +52,8 @@ public sealed partial class MetadataHub
         var searchButton=Btn("联网搜索",Search,"\uE721").Pad(8,0,0,0);
         void Status()
         {
-            cancel.Visibility=job==null?Visibility.Collapsed:Visibility.Visible;
-            load.IsEnabled=searchButton.IsEnabled=pager.IsEnabled=!P.Offline && job==null;
+            cancel.Visibility=!Busy?Visibility.Collapsed:Visibility.Visible;
+            load.IsEnabled=searchButton.IsEnabled=pager.IsEnabled=!P.Offline && !Busy;
         }
         void Select(string name)
         {
@@ -97,10 +97,10 @@ public sealed partial class MetadataHub
             if(changed)Design.RevealContent(results,section:true);
         }
         string KeyFor()=> selected switch{
-            "当季新番" when offset==0=>CurrentKey, "放送日历"=>"calendar",
+            "当季新番" when offset==0=>MetadataJobs.CurrentKey, "放送日历"=>"calendar",
             "分类"=>$"filter-{browseYear.Text.Trim()}-{browseQ}-{genre.Text.Trim()}-{offset}",
             "搜索"=>"search-"+search.Text.Trim()+"-"+offset,
-            "当季新番"=>CurrentKey+"-"+offset,_=>selected+"-"+offset
+            "当季新番"=>MetadataJobs.CurrentKey+"-"+offset,_=>selected+"-"+offset
         };
         void Draw()
         {
@@ -110,10 +110,10 @@ public sealed partial class MetadataHub
             var items=board.Items.AsEnumerable();
             bool calendar=selected=="放送日历";
             if(calendar)items=items.Where(x=>x.Weekday==days[weekday] &&
-                (!following||state.Seasons.Any(s=>s.BangumiId==x.Id&&s.Status=="在看")));
+                (!following||state.Seasons.Any(s=>s.BangumiId==x.Id&&s.Status=="在看"&&!s.IsReviewOwner)));
             foreach(var x in items)
             {
-                var local=state.Seasons.FirstOrDefault(s=>s.BangumiId==x.Id);
+                var local=state.Seasons.FirstOrDefault(s=>s.BangumiId==x.Id&&!s.IsReviewOwner);
                 string caption=string.Join("   ",new[]{x.Year>0?x.Year.ToString():"",x.Score>0?$"{x.Score:0.0} 分":"",local?.Status??""}.Where(y=>y!=""));
                 var art=Poster(x,154);
                 cards.Add(art,x);
@@ -134,7 +134,7 @@ public sealed partial class MetadataHub
 
         void Run(int delta=0)
         {
-            if(job!=null){label.Text="资料正在更新，请稍后再试。";return;}
+            if(Busy){label.Text="资料正在更新，请稍后再试。";return;}
             if(P.Offline){label.Text="当前为完全离线，可以在网络设置中切换。";return;}
             var title=search.Text.Trim();
             if(selected=="搜索" && title==""){label.Text="先输入想找的番剧名称。";return;}
@@ -152,7 +152,7 @@ public sealed partial class MetadataHub
             bool received=false;
             var category=selected;
             label.Text="正在更新，已保存的资料仍可浏览。";
-            _=RunAsync(async ct=>{
+            _=jobs.RunAsync(async ct=>{
                 var fresh=category switch{
                     "搜索"=>new BgmBoard(DateTime.UtcNow,await catalog.SearchAsync(title,ct,offset:offset)),
                     "排行榜"=>await catalog.BoardAsync(key,ct,"rank",offset:offset),
@@ -161,21 +161,22 @@ public sealed partial class MetadataHub
                     "分类"=>await catalog.BoardAsync(key,ct,"heat",by,browseQ,genre.Text.Trim(),offset),
                     _=>await catalog.BoardAsync(key,ct,"heat",year,quarter,offset:offset)
                 };
-                if(category=="放送日历")NotifyCalendar(fresh);
+                ct.ThrowIfCancellationRequested();
+                if(category=="放送日历")jobs.NotifyCalendar(fresh);
                 if(currentKey!=key)return "";
                 received=true;
                 board=fresh;Draw();
                 label.Text=cards.Count>0?"正在缓存封面…":"";
                 const int maxCovers=36;
-                await LoadThumbs(cards.Values.Take(maxCovers).ToList(),ct,()=>{
+                await jobs.LoadThumbs(cards.Values.Take(maxCovers).ToList(),ct,()=>{
                     foreach(var pair in cards.Where(x=>x.Key.Child!=null))
                     {
-                        var art=Picture(pair.Value.CachedImage,308);
+                        var art=images.Picture(pair.Value.CachedImage,308);
                         if(art==null)continue;
                         pair.Key.Child=null;pair.Key.Background=Fill(art);
                     }
                 });
-                if(currentKey==key)label.Text=cards.Values.Any(c=>c.Cover!=""&&Picture(c.CachedImage,308)==null)?
+                if(currentKey==key)label.Text=cards.Values.Any(c=>c.Cover!=""&&images.Picture(c.CachedImage,308)==null)?
                     "部分封面暂未保存，番剧资料仍可浏览。":"";
                 return "";
             },message:m=>{
@@ -186,7 +187,7 @@ public sealed partial class MetadataHub
         }
         void Search()
         {
-            if(P.Offline||job!=null){label.Text=P.Offline?"当前离线，可在网络设置中切换。":"资料正在更新，请稍后再试。";return;}
+            if(P.Offline||Busy){label.Text=P.Offline?"当前离线，可在网络设置中切换。":"资料正在更新，请稍后再试。";return;}
             if(search.Text.Trim()==""){label.Text="请先输入片名。";search.Focus();return;}
             offset=0;Select("搜索");Run();
         }
@@ -210,26 +211,26 @@ public sealed partial class MetadataHub
             results);
         Select(selected);Status();
         body.Loaded+=(_,_)=>{
-            StatusChanged-=Status;StatusChanged+=Status;Status();
+            jobs.StatusChanged-=Status;jobs.StatusChanged+=Status;Status();
             if(query!=""){query="";Search();}
         };
-        body.Unloaded+=(_,_)=>StatusChanged-=Status;
+        body.Unloaded+=(_,_)=>jobs.StatusChanged-=Status;
         return body;
     }
 
     void ShowSubject(BangumiSnapshot data)
     {
-        var local=state.Seasons.FirstOrDefault(s=>s.BangumiId==data.Id);
+        var local=state.Seasons.FirstOrDefault(s=>s.BangumiId==data.Id&&!s.IsReviewOwner);
         var win=Dialog("番剧资料",620,520);
         var message=Hint(P.Offline?"完全离线 · 使用本地已保存资料。":"");
         var actions=new WrapPanel();
         if(local!=null)actions.Children.Add(Btn("查看本地档案",()=>{win.Close();open(local);},"","primary"));
         else actions.Children.Add(Btn("加入想看",()=>{
-            if(state.Seasons.Any(x=>x.BangumiId==data.Id)){win.Close();return;}
-            var s=BgmMerge.Wish(data);
-            BgmMerge.Apply(s,data,root,true);
-            s.Metadata.Incomplete=data.FetchedUtc==default || data.Incomplete;
-            state.Seasons.Add(s);save();win.Close();open(s);
+            Season? added;
+            try{added=writer.AddWish(data);}
+            catch(Exception){message.Text="暂时无法保存想看，请检查磁盘空间和权限。";message.Visibility=Visibility.Visible;return;}
+            win.Close();
+            if(added!=null)open(added);
         },"\uE710","primary"));
         var info=Stack(Title(data.Name));
         if(Caption(data) is { Length:>0 } subtitle)info.Children.Add(Hint(subtitle));

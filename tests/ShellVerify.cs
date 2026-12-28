@@ -1,3 +1,4 @@
+using static AnimeDesk.PlaybackSelection;
 using System.IO;
 using System.Diagnostics;
 using System.Windows;
@@ -21,7 +22,7 @@ internal sealed partial class Shell
         for (int i=0;i<VisualTreeHelper.GetChildrenCount(element);i++)
             foreach(var item in Descendants(VisualTreeHelper.GetChild(element,i)))yield return item;
     }
-    static void Png(string name, BitmapSource image)
+    void Png(string name, BitmapSource image)
     {
         var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(image));
         using var output=File.Create(Local(name+".png"));encoder.Save(output);
@@ -50,7 +51,7 @@ internal sealed partial class Shell
                         throw new Exception("Ordinary button in "+name);
                 // Keep machine-specific paths out of the review images. Only the
                 // test view is redacted, never the library or the settings.
-                var tmp=Path.GetFullPath(Path.Combine(App.Root,".."));
+                var tmp=Path.GetFullPath(Path.Combine(profile.Root,".."));
                 var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 foreach(var label in nodes.OfType<SharpText>())
                     if(label.Text.Contains(tmp,StringComparison.OrdinalIgnoreCase) || label.Text.Contains(home,StringComparison.OrdinalIgnoreCase))
@@ -142,6 +143,133 @@ internal sealed partial class Shell
         report("OK rapid navigation and in-place refresh");
     }
 
+    async Task CheckGallery(Season season,Action<bool,string> require)
+    {
+        void ChooseShot(string option)
+        {
+            UpdateLayout();
+            var menu=Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="截图选项");
+            menu.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var flyout=DialogFrame.GetFlyout(this)??throw new Exception("missing screenshot flyout");
+            flyout.UpdateLayout();
+            var button=Descendants(flyout).OfType<Button>().Single(b=>AutomationProperties.GetName(b)==option);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            require(DialogFrame.GetFlyout(this)==null,"gallery selection closes flyout");
+        }
+
+        var shot=state.Captures.Single();
+        var file=season.Episodes.Single(e=>e.Id==shot.EpisodeId).Files.Single(f=>f.Id==shot.FileId);
+        var history=state.History.Count;
+        var position=file.Position;
+        ChooseShot("取消收藏");
+        require(!shot.Favorite,"gallery unstars player capture");
+        ChooseShot("收藏画面");
+        using(var reader=new Store(profile.Root))
+            require(shot.Favorite&&reader.Load().Captures.Single().Favorite,"gallery star survives independent SQLite read");
+
+        // The shell fixture contains an anullsrc track. Replay privately to
+        // check the real player's elapsed time without adding a watch session.
+        var prior=pref.Private;
+        try{
+            pref.Private=true;
+            ChooseShot("跳到此处");
+            TimeSpan shown=default;
+            for(int i=0;i<150;i++){
+                await Task.Delay(40);
+                var overlay=Application.Current.Windows.OfType<PlaybackOverlay>().SingleOrDefault();
+                var clock=overlay?.Elapsed.Text.Split('/')[0].Trim();
+                if(TimeSpan.TryParseExact(clock,@"mm\:ss",null,out shown)&&shown>TimeSpan.Zero)break;
+            }
+            require(player!=null&&shown>TimeSpan.Zero&&Math.Abs(shown.TotalSeconds-shot.Position)<1.5,
+                "gallery replay opens at capture time");
+        }finally{
+            player?.Close();
+            pref.Private=prior;Save();
+        }
+        require(player==null&&state.History.Count==history&&file.Position==position&&state.Captures.Single()==shot,
+            "private gallery replay leaves watch history, screenshot and progress unchanged");
+    }
+
+    void CheckShelfRecovery(Season season,Action<bool,string> require)
+    {
+        var prior=(pref.Filters,season.Finished,season.Total);
+        var extra=new Episode{Number=4,Files=[new MediaFile{Path="synthetic-extra.mkv"}]};
+        bool HasCard()=>Descendants(pageHost).OfType<Button>().Any(b=>
+            AutomationProperties.GetName(b).StartsWith(season.Name+"  ·"));
+        try{
+            pref.Filters=null!;
+            Navigate(Library);UpdateLayout();
+            require(HasCard(),"null filters display the library");
+            pref.Filters=new(){["个人评分"]="oops",["公共评分"]="Infinity",["状态"]=season.Status,
+                ["完结"]="unknown",["本地视频"]="unknown"};
+            foreach(var view in new[]{Library,"收藏"}){
+                Navigate(view);UpdateLayout();
+                require(HasCard()&&Descendants(pageHost).OfType<Button>().Any(b=>AutomationProperties.GetName(b)=="筛选 · 1"),
+                    "only one valid condition applied on "+view);
+            }
+            season.Finished=true;season.Total=3;
+            season.Episodes.Add(extra);
+            ApplyFilters(new(){["本地视频"]="缺集"});
+            Navigate(Library);UpdateLayout();
+            require(Pass(season)&&HasCard(),"shelf shows the gap despite extra regular episode");
+            OpenDetail(season);UpdateLayout();
+            require(Descendants(pageHost).OfType<SharpText>().Any(t=>t.Text.StartsWith("本地缺少")&&t.Text.Contains('3')),
+                "episode tab lists the same missing number");
+        }finally{
+            season.Episodes.Remove(extra);
+            (pref.Filters,season.Finished,season.Total)=prior;
+        }
+    }
+
+    async Task CheckHistoryReplay(Episode episode,MediaFile file,Action<bool,string> require)
+    {
+        var prior=pref.Private;
+        var stored=state.History.Single();
+        var position=file.Position;
+        var watched=stored.Seconds;
+        var originalDefault=episode.PreferredFileId;
+        var alternative=new MediaFile{Id=file.Id,Path="another-cut.mkv",Fingerprint="other"};
+        Button Replay(){
+            Navigate("历史");UpdateLayout();
+            return Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="继续播放");
+        }
+        void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        try{
+            var stale=Replay();
+            episode.Files.Add(alternative);
+            int intent=navigation.Intent;
+            Click(stale);
+            require(player==null&&intent==navigation.Intent&&message.IsVisible,"new duplicate invalidates a rendered history action");
+            episode.Files.Reverse();
+            var ambiguous=Replay();
+            intent=navigation.Intent;
+            Click(ambiguous);
+            require(player==null&&intent==navigation.Intent&&file.Position==position&&state.History.Single()==stored&&
+                stored.Seconds==watched,"reversed duplicate stops before playback or recording");
+            episode.Files.Reverse();
+            alternative.Id=Guid.NewGuid().ToString("N");
+            pref.Private=true;
+            var valid=Replay();
+            episode.PreferredFileId=alternative.Id;
+            Click(valid);
+            TimeSpan elapsed=default;
+            for(int i=0;i<150;i++){
+                await Task.Delay(40);
+                var text=Application.Current.Windows.OfType<PlaybackOverlay>().SingleOrDefault()?.Elapsed.Text;
+                if(TimeSpan.TryParseExact(text?.Split('/')[0].Trim(),@"mm\:ss",null,out elapsed)&&elapsed>TimeSpan.Zero)break;
+            }
+            require(player!=null&&elapsed>TimeSpan.Zero&&Math.Abs(elapsed.TotalSeconds-Math.Max(0,stored.Position-5))<1.6,
+                "history opens the unique cut at minus five seconds even after a default change");
+        }finally{
+            episode.Files.Remove(alternative);
+            episode.PreferredFileId=originalDefault;
+            player?.Close();
+            pref.Private=prior;Save();
+        }
+        require(file.Position==position&&state.History.Single()==stored&&stored.Seconds==watched,
+            "private history replay preserves progress and watch time");
+    }
+
     async Task Verify()
     {
         var log=Local("verify.log");
@@ -155,17 +283,19 @@ internal sealed partial class Shell
         }
         try {
             Print("Starting PID "+Environment.ProcessId);
+            if(state.Seasons.Count>0)
+                Require(state.FullClaimChecks==1,$"unchanged library startup expected 1 full path check, got {state.FullClaimChecks}");
             Require(Title=="YumeCream" && Path.GetFileName(Environment.ProcessPath)=="YumeCream.exe","product and executable name");
             var profileTest=Local("installed-"+Guid.NewGuid().ToString("N"));
             var modern=Path.Combine(profileTest,"YumeCream");
             var legacy=Path.Combine(profileTest,"AnimeDesk");
-            Require(App.InstalledRoot(profileTest)==modern,"fresh install uses YumeCream root");
+            Require(AppProfile.InstalledRoot(profileTest)==modern,"fresh install uses YumeCream root");
             Directory.CreateDirectory(legacy);
             File.WriteAllText(Path.Combine(legacy,"library.sqlite3"),"");
-            Require(App.InstalledRoot(profileTest)==legacy,"existing install retains original database and lock");
+            Require(AppProfile.InstalledRoot(profileTest)==legacy,"existing install retains original database and lock");
             Directory.CreateDirectory(modern);
             File.WriteAllText(Path.Combine(modern,"library.sqlite3"),"");
-            Require(App.InstalledRoot(profileTest)==modern,"existing YumeCream library has precedence");
+            Require(AppProfile.InstalledRoot(profileTest)==modern,"existing YumeCream library has precedence");
             Width=1230;Height=760;
             if(Environment.GetCommandLineArgs().Contains("--checkpoint")){
                 var sample=state.Seasons.Single(s=>s.Name=="潮声来信");
@@ -174,7 +304,7 @@ internal sealed partial class Shell
                 var watch=Stopwatch.StartNew();
                 Play(sample,sample.Episodes.First(e=>e.Number==1),null,0,true);
                 await Task.Delay(6550);
-                using var reader=new Store(App.Root);
+                using var reader=new Store(profile.Root);
                 var frozen=reader.Load();
                 Require(frozen.History.Count==before+1 && frozen.History.Last().Position>3,"checkpoint before exit");
                 Print("PASS CHECKPOINT");
@@ -194,6 +324,34 @@ internal sealed partial class Shell
                 using var trigger=writer.CreateCommand();
                 trigger.CommandText="CREATE TRIGGER test_no_write BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'test failure'); END";
                 trigger.ExecuteNonQuery();
+                var originalName=sample.Name;
+                var originalCover=sample.Cover;
+                var firstRecord=state.History.First();
+                var originalShot=Local(state.Captures.Single().Path);
+                var originalPrivacy=pref.Private;
+                var priorTags=sample.Tags;
+                var priorLocks=sample.Locked;
+                trigger.CommandText="CREATE TRIGGER test_no_remove BEFORE DELETE ON records BEGIN SELECT RAISE(ABORT,'test delete failure'); END";
+                trigger.ExecuteNonQuery();
+                SetPrivacy(!originalPrivacy);
+                Require(pref.Private==originalPrivacy,"privacy switch rejects failed write");
+                Navigate("历史");UpdateLayout();
+                Require(!TryCommit(()=>archive.RemoveHistory(firstRecord))&&state.History.First()==firstRecord&&
+                    page=="历史"&&message.Visibility==Visibility.Visible,"history failure leaves page and row intact");
+                OpenDetail(sample);UpdateLayout();
+                Require(!TryCommit(()=>archive.Edit(sample,SeasonDetails.Read(sample) with {Name="不应写入",Tags=["不应写入"]}))&&
+                    detail==sample&&sample.Name==originalName&&sample.Tags==priorTags&&sample.Locked==priorLocks,"archive failure keeps detail owner");
+                var newArt=CopyArt(originalShot,false)!;
+                Require(!CommitImage(newArt,path=>archive.SetArtwork(sample,path,false))&&
+                    !File.Exists(Local(newArt))&&File.Exists(originalShot)&&sample.Cover==originalCover,"failed cover only drops new copy");
+                Require(!TryCommit(()=>archive.Delete(sample))&&detail==sample&&state.Seasons.Contains(sample)&&
+                    state.History.First()==firstRecord&&state.Captures.Count==1,"delete failure keeps open detail and media records");
+                trigger.CommandText="DROP TRIGGER test_no_remove";trigger.ExecuteNonQuery();
+                var originalStar=gallery.ForSeason(sample.Id).Single();
+                try{gallery.ToggleFavorite(originalStar);throw new Exception("saved a blocked gallery favorite");}
+                catch(Microsoft.Data.Sqlite.SqliteException ex)when(ex.Message.Contains("test failure")){}
+                Require(originalStar.Favorite&&state.Captures.Single().Favorite&&File.Exists(originalShot),
+                    "gallery favorite rollback after SQLite interruption retains image");
                 var favorite=sample.Favorite;
                 try{Favorite(sample);throw new Exception("save unexpectedly succeeded");}
                 catch(Microsoft.Data.Sqlite.SqliteException ex)when(ex.Message.Contains("test failure")){}
@@ -203,7 +361,7 @@ internal sealed partial class Shell
                 var previousText=sample.Review;
                 reviewView.Editor.Text="待重试的中文草稿";
                 SaveDelayedEdits();
-                Require(reviewView.Status.Text.Contains("尚未写入") && pendingEdits.Contains(sample),"failed autosave remains pending");
+                Require(reviewView.Status.Text.Contains("尚未写入") && writes.Pending(sample),"failed autosave remains pending");
                 CommitReview(sample,reviewView.Editor,reviewView.Status);
                 Require(sample.Review==previousText && sample.DraftActive && sample.Draft==reviewView.Editor.Text,"failed final save keeps draft and last review");
                 sample.Review="测试写入失败后重试";
@@ -212,11 +370,24 @@ internal sealed partial class Shell
                 trigger.CommandText="DROP TRIGGER test_no_write";trigger.ExecuteNonQuery();
                 Save();
                 Require(reviewView.Status.Text.Contains("已保存"),"draft status follows successful retry");
-                using(var verified=new Store(App.Root))Require(verified.Load().Seasons.Single(s=>s.Id==sample.Id).Review==sample.Review,"save retry succeeds");
+                using(var verified=new Store(profile.Root)){
+                    var durable=verified.Load();
+                    var savedSeason=durable.Seasons.Single(s=>s.Id==sample.Id);
+                    Require(savedSeason.Review==sample.Review,"save retry succeeds");
+                    Require(durable.Captures.Single().Favorite,"unrelated save cannot commit failed gallery favorite");
+                    Require(savedSeason.Name==originalName&&savedSeason.Cover==originalCover&&savedSeason.Tags.SequenceEqual(priorTags)&&
+                        savedSeason.Locked.SetEquals(priorLocks)&&durable.Prefs.Private==originalPrivacy&&
+                        durable.History.Any(h=>h.Id==firstRecord.Id)&&durable.Captures.Count==1&&File.Exists(originalShot),
+                        "draft retry never serializes abandoned detail, artwork, history or privacy changes");
+                }
                 reviewView.Editor.Text="";
+                Require(!gallery.ToggleFavorite(originalStar),"gallery favorite retry after recovery");
+                using(var reopened=new Store(profile.Root))
+                    Require(!reopened.Load().Captures.Single().Favorite&&File.Exists(originalShot),
+                        "retried gallery favorite survives independent read");
                 FlushEdits();
                 OpenDetail(sample,"我的评价");UpdateLayout();
-                using(var reader=new Store(App.Root)){
+                using(var reader=new Store(profile.Root)){
                     var restoredDraft=reader.Load().Seasons.Single(x=>x.Id==sample.Id);
                     Require(restoredDraft.DraftActive && restoredDraft.Review!="" && currentReview!.Value.Editor.Text=="","blank draft survives reload without losing saved review");
                 }
@@ -224,7 +395,16 @@ internal sealed partial class Shell
                 latest.Editor.Text="保存后的短评";
                 CommitReview(sample,latest.Editor,latest.Status);
                 Require(sample.Review==latest.Editor.Text && !sample.DraftActive && sample.Draft=="","finalize review clears draft");
-                Print("PASS RECOVERY");Close();return;
+                var finalGate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _=backups.Inspect(()=>{finalGate.Task.GetAwaiter().GetResult();return true;});
+                try{
+                    Close();
+                    Require(IsVisible&&ending&&backups.Busy&&!IsEnabled,"close waits for disk worker");
+                    Close();
+                    Require(IsVisible&&draining,"second close cannot dispose a busy profile");
+                    Print("PASS RECOVERY");
+                }finally{finalGate.TrySetResult();}
+                return;
             }
             if(state.Seasons.Count!=0){
                 Require(pref.UiZoomPercent==125 && Design.Zoom==1.25 && Design.GetZoom(surface)==1.25,"saved zoom restored after restart");
@@ -235,6 +415,21 @@ internal sealed partial class Shell
                 Require(resumed.Draft=="先存一段中文长评。\n重开后继续写。" && resumed.Rating==9 && resumed.Favorite && resumed.Collections.Count==2,"review draft, rating, favorite and collections");
                 Require(state.Captures.Count==1 && state.Captures[0].Favorite && Picture(state.Captures[0].Path)!=null,"favorite player screenshot in library after restart");
                 var saved=f.Position;
+                // This is the first open in a fresh verification process. Change
+                // the observed version in the same dispatcher turn as the click.
+                Navigate("历史");UpdateLayout();
+                var replay=Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="继续播放");
+                Require(!LocalPlayerCore.IsLoaded,"history cold start uses lazy playback core");
+                var originalFingerprint=f.Fingerprint;
+                try{
+                    replay.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    f.Fingerprint="different-during-prepare";
+                    var loaded=await LocalPlayerCore.LoadAsync();
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    Require(loaded.Loaded&&player==null&&f.Position==saved&&state.History.Count==1&&
+                        message.Child is SharpText feedback&&feedback.Text.Contains("历史来源"),
+                        "replaced history source during lazy load cancels with feedback and no writes");
+                }finally{f.Fingerprint=originalFingerprint;}
                 Play(resumed,silent:true);
                 await Task.Delay(1750);
                 player!.TogglePause();await Task.Delay(170);
@@ -250,6 +445,8 @@ internal sealed partial class Shell
                 Require(health.Seasons==state.Seasons.Count&&health.History==entries,"read-only database check");
                 var coverTest="changed-cover.png";
                 File.Copy(Local(state.Captures[0].Path),Local(coverTest),true);
+                Require(Picture(Path.GetFullPath(Local(coverTest)))==null&&Picture(@"..\outside.png")==null,
+                    "reject rooted and escaping image paths");
                 var beforeChange=Picture(coverTest);
                 File.WriteAllText(Local(coverTest),"broken");
                 Require(beforeChange!=null && Picture(coverTest)==null,"discard stale cover while previous image remains referenced");
@@ -265,7 +462,7 @@ internal sealed partial class Shell
             }
             // Simulate a slow destination, then cancel the pending operation.
             var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            backupTask=gate.Task;
+            var prior=backups.Inspect(()=>{gate.Task.GetAwaiter().GetResult();return true;});
             int changes=0;
             WithSnapshot(()=>changes++);
             await Task.Delay(450);
@@ -275,9 +472,10 @@ internal sealed partial class Shell
             cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Task.Delay(100);
             Require(!preparingChange && changes==0 && pageHost.IsEnabled && !message.IsVisible &&
-                backupTask is {IsCompleted:false},"cancel leaves data unchanged and restore still gated");
+                backups.Busy,"cancel leaves data unchanged and restore still gated");
             gate.SetResult();
-            try{await backupTask!;}catch(OperationCanceledException){}
+            await prior;
+            try{await backups.Completion;}catch(OperationCanceledException){}
             // Exercise the actual ZIP writer, not just the simulated pending task.
             var cache=Directory.CreateDirectory(Local("cache"));
             var sampleAsset=Path.Combine(cache.FullName,Guid.NewGuid().ToString("N")+".img");
@@ -388,8 +586,17 @@ internal sealed partial class Shell
             Require(page==Library&&selectedRail==Library,"navigation returns to library");
             await CheckPageMotion(season,Print);
             int count=state.Seasons.Sum(s=>Files(s).Count());
+            Navigate(Library);
+            ApplyFilters(new(){["收藏"]="已收藏"});
+            query="unmatched";shelfLimit=999;
+            Save();
+            await Import([root],auto:true);
+            Require(query=="unmatched"&&pref.Filters.Count==1&&shelfLimit==999,"background scan preserves view");
             await Import([root]);
             Require(count==state.Seasons.Sum(s=>Files(s).Count()),"duplicate scan");
+            using(var read=new Store(profile.Root))
+                Require(page==Library&&query==""&&shelfLimit<999&&pref.Filters.Count==0&&read.Load().Prefs.Filters.Count==0,
+                    "manual import commits filters before navigation");
             var stable=await LibraryScanner.ScanAsync(state,state.Roots.ToArray());
             Require(stable.Count>0&&LibraryScanner.Unchanged(state,stable),"unchanged automatic scan skips reconciliation");
             var item=Files(season).First(f=>stable.Entries.ContainsKey(f.Path));
@@ -402,6 +609,7 @@ internal sealed partial class Shell
             var heart=Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="收藏" && b.Content is StackPanel);
             heart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(season.Favorite,"favorite via detail button");
+            CheckShelfRecovery(season,Require);
             pref.Filters["收藏"]="未收藏";
             Navigate("收藏");UpdateLayout();
             Require(Pass(season)&&Descendants(pageHost).OfType<TextBlock>().Any(t=>t.Text==season.Name),"favorite visible despite library filter");
@@ -431,6 +639,7 @@ internal sealed partial class Shell
             Require(ResumeCut(Next(season))==cut&&Best(watched)==alternative,"resume exact cut and retain preferred version");
             watched.PreferredFileId="";watched.Files.Remove(alternative);
             Require(await LibraryScanner.CanResumeAsync(cut),"verify resume target");
+            await CheckHistoryReplay(watched,cut,Require);
             var changed=new MediaFile{Path=cut.Path,Size=cut.Size,Fingerprint="different"};
             Require(!await LibraryScanner.CanResumeAsync(changed),"replaced video blocked from automatic resume");
             Navigate("首页");await Shot("home");
@@ -452,6 +661,7 @@ internal sealed partial class Shell
             var score=(ComboBox)((StackPanel)review.Children[0]).Children[1];
             score.SelectedItem="9";season.Collections.AddRange(["假期补番","喜欢的作品"]);
             OpenDetail(season);tab="我的截图";Render();await Shot("gallery");
+            await CheckGallery(season,Require);
             Width=798;Height=562;Navigate("番剧库");await Shot("narrow");
             Width=1230;Height=760;
             pref.Theme="深灰";Palette(pref.Theme);Navigate("首页");await Shot("dark");

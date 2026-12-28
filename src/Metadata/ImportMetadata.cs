@@ -16,27 +16,18 @@ public partial class Settings
     public DateTimeOffset ImportPauseUntil {get;set;}
 }
 
-public sealed partial class MetadataHub
+internal sealed partial class MetadataJobs
 {
-    readonly HashSet<Season> offered=[];
-    readonly HashSet<Season> queued=[];
-    readonly HashSet<Season> processing=[];
+    readonly MetadataBatchPlanner batches;
     bool importJob;
     internal bool Busy=>job!=null;
-    internal bool OfferImport=>offered.Count>0 && AutoEnabled && P.ImportMetadata==null && !P.AutoMetadata;
+    internal bool OfferImport=>!disposed && batches.OfferImport;
     internal string Activity=>statusText;
     internal bool CoolingDown=>P.ImportPauseUntil>DateTimeOffset.UtcNow || RateLimited || api.NetworkFailed;
-    bool RateLimited=>api.RetryAfterUtc>DateTimeOffset.UtcNow;
-    bool ImportEnabled=>P.ImportMetadata==true || P.AutoMetadata;
-    internal Action? SavePreferences {get;set;}
+    internal bool RateLimited=>api.RetryAfterUtc>DateTimeOffset.UtcNow;
     internal Action? RefreshLibrary {get;set;}
-    internal Action<Season>? CoverChanged {get;set;}
     internal Action<string,Action>? ImportRetry {get;set;}
-#if VERIFY
-    internal bool EnableImportTests {get;set;}
-#else
-    internal bool EnableImportTests=>false;
-#endif
+
 
     // Keep a failed operation distinct from a successful lookup with no exact match.
     // The latter belongs in the manual review list, never the network retry queue.
@@ -53,7 +44,7 @@ public sealed partial class MetadataHub
         if(P.BangumiRetryUntil==until && pause==P.ImportPauseUntil)return;
         P.BangumiRetryUntil=until;
         P.ImportPauseUntil=pause;
-        try{(SavePreferences??save)();}
+        try{writer.Preferences();}
         catch{SetStatus("联网偏好暂时无法保存，本次运行仍会暂停自动请求。");}
     }
 
@@ -63,50 +54,31 @@ public sealed partial class MetadataHub
         var before=(P.AutoMetadata,P.ImportMetadata);
         P.AutoMetadata=mode==2;
         P.ImportMetadata=mode!=0;
-        try{(SavePreferences??save)();}
+        try{writer.Preferences();}
         catch{
             (P.AutoMetadata,P.ImportMetadata)=before;
             toast("暂时无法保存联网偏好，请检查磁盘空间和权限。");
             return false;
         }
-        if(automaticJob && (!ImportEnabled || !importJob && !P.AutoMetadata))Cancel();
-        var recent=offered.ToList();
-        offered.Clear();
+        if(automaticJob && (!batches.ImportEnabled || !importJob && !P.AutoMetadata))Cancel();
+        var recent=batches.TakeOffered();
         StatusChanged?.Invoke();
-        if(ImportEnabled && recent.Count!=0)_=QueueImport(recent);
+        if(batches.ImportEnabled && recent.Count!=0)_=PlanImport(recent,false);
         return true;
     }
-
-    bool Missing(Season season)=>!season.NeedsMatch && BgmMerge.BatchEligible(season) && BgmMerge.Missing(season,root);
-    bool CanLookUp(Season season)=>season.BangumiId>0 || BgmMerge.BatchQuery(season)!="";
 
     Task PlanImport(List<Season> all,bool invite)
     {
         if(!AutoEnabled)return Task.CompletedTask;
-        if(!ImportEnabled){
-            if(invite && P.ImportMetadata==null){
-                foreach(var s in all.Where(Missing).Where(CanLookUp))offered.Add(s);
-                if(offered.Count!=0)StatusChanged?.Invoke();
-            }
-            return Task.CompletedTask;
-        }
-        return QueueImport(all);
-    }
-
-    Task QueueImport(IEnumerable<Season> seasons)
-    {
-        if(!AutoEnabled || !ImportEnabled || CoolingDown)return Task.CompletedTask;
-        foreach(var s in seasons)
-            if(!processing.Contains(s) && Missing(s))queued.Add(s);
+        batches.OnImport(all,invite,CoolingDown);
+        if(invite && OfferImport)StatusChanged?.Invoke();
         return DrainImports();
     }
 
     Task DrainImports()
     {
-        if(job!=null || queued.Count==0)return Task.CompletedTask;
-        if(!AutoEnabled || !ImportEnabled || CoolingDown){queued.Clear();return Task.CompletedTask;}
-        var targets=state.Seasons.Where(queued.Contains).Where(Missing).ToList();
-        queued.Clear();
+        if(disposed || job!=null)return Task.CompletedTask;
+        var targets=batches.TakeImports(CoolingDown);
         if(targets.Count==0)return Task.CompletedTask;
         return RunAsync(ct=>BatchAsync(targets,false,true,ct),automatic:true,imports:targets);
     }
@@ -117,8 +89,8 @@ public sealed partial class MetadataHub
         const string text="本地视频已保留，暂时连不上 Bangumi。";
         if(ImportRetry==null){toast(text);return;}
         ImportRetry(text,()=>{
-            if(!AutoEnabled || !ImportEnabled)return;
-            var remaining=targets.Where(s=>state.Seasons.Contains(s) && Missing(s)).ToList();
+            if(disposed)return;
+            var remaining=batches.Retry(targets);
             if(remaining.Count!=0)_=RunAsync(ct=>BatchAsync(remaining,false,false,ct));
         });
     }

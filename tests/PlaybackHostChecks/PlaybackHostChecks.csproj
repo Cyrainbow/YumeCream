@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <!-- Compile production coordination without WPF, SQLite, either renderer or their settings. -->
+  <ItemGroup>
+    <Compile Include="../../src/Models.cs;../../src/Library/Watch.cs;../../src/Library/CaptureIdentity.cs;../../src/Library/PlaybackSelection.cs" />
+    <Compile Include="../../src/Playback/PlaybackContracts.cs;../../src/MiniContracts.cs" />
+    <Compile Include="../../src/PlaybackHost/**/*.cs" />
+    <Compile Include="../../src/Gallery/GalleryArchive.cs;../../src/Playback/CaptureExport.cs" />
+  </ItemGroup>
+</Project>

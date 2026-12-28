@@ -25,14 +25,9 @@ internal sealed partial class LocalMiSans
 
     internal static HttpClient Connect(Settings settings)
     {
-        if(settings.Offline||settings.ProxyMode is not ("系统" or "自定义" or "直连")||
-            settings.ProxyMode=="自定义"&&!BangumiClient.ValidProxy(settings.ProxyEndpoint))
-            throw new InvalidOperationException();
-        var handler=new SocketsHttpHandler{
-            AllowAutoRedirect=false,UseCookies=false,MaxResponseDrainSize=0,
-            ConnectTimeout=TimeSpan.FromSeconds(10),UseProxy=settings.ProxyMode!="直连"
-        };
-        if(settings.ProxyMode=="自定义")handler.Proxy=new WebProxy(new Uri(settings.ProxyEndpoint),false);
+        if(settings.Offline)throw new InvalidOperationException("当前为完全离线。");
+        var handler=ProxyOptions.From(settings.ProxyMode,settings.ProxyEndpoint).CreateHandler(TimeSpan.FromSeconds(10));
+        handler.MaxResponseDrainSize=0;
         return new HttpClient(handler){Timeout=TimeSpan.FromSeconds(20)};
     }
 

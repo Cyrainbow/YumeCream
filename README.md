@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/Art/YumeCream-A4.png" width="92" alt="YumeCream 柔卷图标">
+  <img src="src/Art/YumeCream-Cloud01.png" width="92" alt="YumeCream 奶油云朵图标">
 </p>
 
 <h1 align="center">YumeCream</h1>
@@ -40,6 +40,8 @@ YumeCream 会记住上次播放的季度、剧集、视频版本和时间。即�
   <tr><td align="center">按系列浏览</td><td align="center">选集与续看</td></tr>
 </table>
 
+在番剧卡片的「更多」菜单里选「用静音小窗播放」，或在播放器中按 `Ctrl + P` 切换。双击小窗即可暂停并隐藏。详见[小窗操作](USAGE.md#摸鱼小窗)。
+
 ## 第一次使用
 
 1. **导入文件夹**　拖入自己的视频目录。文件名如 `风从海岸来 S01E06.mkv` 有助于识别季度与集数。
@@ -48,11 +50,11 @@ YumeCream 会记住上次播放的季度、剧集、视频版本和时间。即�
 
 ## 获取与构建
 
-当前源码对应 Windows x64 的 0.2.18 候选版本。安装包和便携包使用同一个程序，内含项目从源码编译的 mpv 和 FFmpeg。安装微软 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 后，首次打开视频就可以离线播放。
+当前源码对应 Windows x64 的 0.2.19 候选版本。安装包和便携包使用同一个程序，内含项目从源码编译的 mpv 和 FFmpeg。安装微软 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 后，首次打开视频就可以离线播放。
 
 程序内置开源的[思源黑体](licenses/SourceHanSans-OFL.txt)，无需联网。也可在安装向导或「设置 → 关于」同意[小米许可](https://hyperos.mi.com/font/download)后下载 MiSans。网络暂时不可用时先使用思源黑体，下载成功后自动切换。
 
-0.2.18 尚未发布，公开下载见 [GitHub Releases](https://github.com/Cyrainbow/YumeCream/releases)。参与开发请按[开发指南](DEVELOPMENT.md)准备工具，在完整克隆中用 PowerShell 7 执行 `./build/StartDev.ps1 -InstallGuard`。开发副本使用独立片库，首次编译播放库需要时间。
+0.2.19 尚未发布，公开下载见 [GitHub Releases](https://github.com/Cyrainbow/YumeCream/releases)。参与开发请按[开发指南](DEVELOPMENT.md)准备工具，在完整克隆中用 PowerShell 7 执行 `./build/StartDev.ps1 -InstallGuard`。开发副本使用独立片库，首次编译播放库需要时间。
 
 以下命令用于本地制作安装包和便携包。额外工具和源码归档要求见[打包说明](packaging/README.md)。
 

@@ -12,7 +12,7 @@ public sealed partial class MetadataHub
         var help=Hint("");
         void Draw()
         {
-            int mode=P.AutoMetadata?2:P.ImportMetadata==true?1:0;
+            int mode=network.ImportMode;
             row.Children.Clear();
             string[] choices=["仅手动","导入时补全","定期更新"];
             for(int i=0;i<choices.Length;i++){
@@ -21,11 +21,7 @@ public sealed partial class MetadataHub
                     if(ChooseImportMode(selected))Draw();
                 },"",mode==i?"selected":"").Pad(0,4,7,2));
             }
-            help.Text=mode switch{
-                1=>"只补全本次导入缺少的资料。连接失败后暂停，不定时重试。",
-                2=>"导入时补全，启动后还会定期检查片库里的旧资料。",
-                _=>P.ImportMetadata==null?"首次导入时会询问是否开启自动补全。":"在番剧库点「补全资料」时才会更新。"
-            };
+            help.Text=network.ImportDescription;
         }
         Draw();
         return Stack(row,help).Pad(0,4,0,6);
@@ -43,12 +39,12 @@ public sealed partial class MetadataHub
                     Btn("开启自动补全",()=>ChooseImportMode(1),"","primary"));
                 FrameworkElement content=width<740?Stack(intro,buttons.Pad(0,7,0,0)):Pair(intro,buttons.Pad(16,0,0,0));
                 host.Content=Panel(content).Pad(0,0,0,18);
-            }else if(Busy && (importJob || processing.Count>0)){
-                host.Content=Pair(Txt(statusText,13,"Muted",false,true),Btn("停止",Cancel,"","plain")).Pad(0,0,0,12);
+            }else if(Busy && jobs.Publishing){
+                host.Content=Pair(Txt(Activity,13,"Muted",false,true),Btn("停止",Cancel,"","plain")).Pad(0,0,0,12);
             }else host.Content=null;
         }
-        host.Loaded+=(_,_)=>{StatusChanged-=Update;StatusChanged+=Update;Update();};
-        host.Unloaded+=(_,_)=>StatusChanged-=Update;
+        host.Loaded+=(_,_)=>{jobs.StatusChanged-=Update;jobs.StatusChanged+=Update;Update();};
+        host.Unloaded+=(_,_)=>jobs.StatusChanged-=Update;
         Update();
         return host;
     }
@@ -56,9 +52,9 @@ public sealed partial class MetadataHub
     void TestConnection(bool fromLibrary)
     {
         if(fromLibrary)toast("正在测试 Bangumi 连接…");
-        _=RunAsync(async ct=>{
+        _=jobs.RunAsync(async ct=>{
             var data=await api.ProbeAsync(false,ct);
-            if(api.NetworkFailed || RateLimited)return data+"　·　已暂停后续请求";
+            if(api.NetworkFailed || jobs.RateLimited)return data+"　·　已暂停后续请求";
             var image=await api.ProbeAsync(true,ct);
             return data+"　·　"+image;
         },message:fromLibrary?toast:_=>{});
@@ -83,15 +79,15 @@ public sealed partial class MetadataHub
         {
             body.Children.Clear();
             if(Busy){
-                body.Children.Add(Hint(statusText).Pad(12,4,12,10));
+                body.Children.Add(Hint(Activity).Pad(12,4,12,10));
                 RowAction("停止更新","\uE71A",Cancel);
                 return;
             }
             int waiting=state.Seasons.Count(s=>s.NeedsMatch && BgmMerge.BatchEligible(s));
             if(P.Offline)body.Children.Add(Hint("当前为完全离线，仅显示本地资料。").Pad(12,4,12,10));
-            else if(RateLimited)body.Children.Add(Hint($"请求已暂停，请在 {api.RetryAfterUtc.ToLocalTime():MM-dd HH:mm} 后再试。").Pad(12,4,12,10));
+            else if(jobs.RateLimited)body.Children.Add(Hint($"请求已暂停，请在 {api.RetryAfterUtc.ToLocalTime():MM-dd HH:mm} 后再试。").Pad(12,4,12,10));
             else if(CoolingDown)body.Children.Add(Hint("自动补全已暂停。网络恢复后可手动补全。").Pad(12,4,12,10));
-            bool canSend=!P.Offline&&!RateLimited;
+            bool canSend=!P.Offline&&!jobs.RateLimited;
             RowAction("补全缺失资料","\uE896",()=>Bulk(false,true),canSend);
             RowAction("刷新已有资料","\uE72C",()=>Bulk(true,true),canSend);
             RowAction("资料待确认","\uE8A1",ReviewMatches,waiting>0,waiting.ToString());
@@ -99,8 +95,8 @@ public sealed partial class MetadataHub
             if(P.Offline)RowAction("网络设置","\uE713",()=>OpenNetworkSettings?.Invoke());
         }
         Update();
-        StatusChanged+=Update;
-        win.Closed+=(_,_)=>StatusChanged-=Update;
+        jobs.StatusChanged+=Update;
+        win.Closed+=(_,_)=>jobs.StatusChanged-=Update;
         DialogFrame.ShowFlyout(win);
     }
 

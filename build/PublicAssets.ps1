@@ -71,6 +71,7 @@ if (!$CreateChecksums) { Assert-Checksums }
 $docs = 'README.md','USAGE.md','THIRD-PARTY.md','LICENSE','LICENSE-AUDIT.md'
 $docs += @(Get-ChildItem -LiteralPath "$root/licenses" -Filter '*.txt' -File | ForEach-Object { 'licenses/' + $_.Name })
 $payload = @('YumeCream.exe','YumeCream.dll','Microsoft.Data.Sqlite.dll','e_sqlite3.dll',
+    'YumeCream.Mini.exe','YumeCream.Mini.dll','YumeCream.Mini.deps.json','YumeCream.Mini.runtimeconfig.json',
     'SQLitePCLRaw.batteries_v2.dll','SQLitePCLRaw.core.dll','SQLitePCLRaw.provider.e_sqlite3.dll',
     'YumeCream.deps.json','YumeCream.runtimeconfig.json','NSIS-COPYING.txt') + $docs
 $payload += @($native.Keys | ForEach-Object { $_.Replace('\','/') })

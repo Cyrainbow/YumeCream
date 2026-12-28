@@ -3,12 +3,33 @@ using System.Windows;
 
 namespace AnimeDesk;
 
-internal enum CaptureMode { Clean, Subtitles, Both }
-
 public sealed partial class PlayerWindow
 {
     bool _capturing;
-    internal bool CanCaptureSubtitles => _loaded && !_closed && _mpv!=null && Core.Number("sid")>0;
+    readonly Dictionary<string,PlayerCapture> _pendingRegistration=new(StringComparer.OrdinalIgnoreCase);
+    bool NeedsRegistration(PlayerCapture shot)=>_pendingRegistration.ContainsKey(shot.Path);
+
+    // Keep only the failed references for this window's lifetime. A later
+    // screenshot must not remove the user's chance to register a previous PNG.
+    void RetryRegistration()
+    {
+        foreach(var shot in _pendingRegistration.Values.ToArray())
+            if(File.Exists(shot.Path))TryRegister(shot);
+        Notify(_pendingRegistration.Count==0?"截图已登记":$"还有 {_pendingRegistration.Count} 张未登记，请检查文件和存储空间");
+    }
+    bool TryRegister(PlayerCapture shot)
+    {
+        try{
+            Captured?.Invoke(shot);
+            _pendingRegistration.Remove(shot.Path);
+            return true;
+        }catch(Exception){
+            _pendingRegistration[shot.Path]=shot;
+            Notify("图片已保存，点开预览可重试登记");
+            return false;
+        }
+    }
+    internal bool CanCaptureSubtitles => _loaded && !_closed && _mpv!=null && FrameCapture.HasSubtitles(Core);
     internal string CaptureFolder => Path.Combine(_request.ScreenshotDirectory,CaptureName(Current.Title));
     partial void ShowCapturePreview(IReadOnlyList<PlayerCapture> shots);
 
@@ -60,31 +81,17 @@ public sealed partial class PlayerWindow
     {
         // The clipboard carries a single image. A pair is a file-only operation.
         if(clipboard && mode==CaptureMode.Both)mode=CaptureMode.Clean;
-        bool subs=mode!=CaptureMode.Clean && CanCaptureSubtitles;
-        bool clean=mode!=CaptureMode.Subtitles || !subs;
         var folder=clipboard?Path.GetTempPath():CaptureFolder;
         Directory.CreateDirectory(folder);
         var temp=Path.Combine(folder,".capture-"+Guid.NewGuid().ToString("N"));
         var plain=temp+"-0.png";
         var captioned=temp+"-1.png";
         var shots=new List<PlayerCapture>(2);
+        bool incomplete=false;
         try {
-            // Keep the decoder on one frame for a pair, even when the capture
-            // button is used during playback. Do not toggle the user's pause state.
-            bool resume=clean && subs && !Core.Flag("pause");
-            double position;
-            try {
-                if(resume && Core.Command("set","pause","yes")<0)throw new InvalidOperationException();
-                position=Core.Number("time-pos",_current);
-                if(clean)WriteFrame(plain,false);
-                if(subs)WriteFrame(captioned,true);
-            }
-            finally {if(resume)Core.Set("pause",false);}
-            // A track may be selected during a gap between lines. Compare the
-            // encoded images, since bitmap and ASS drawing cues may have no text.
-            if(clean && subs && SamePng(plain,captioned))subs=false;
+            var (position,clean,subs)=FrameCapture.Write(Core,mode,_current,_track.Position,plain,captioned);
             if(clipboard){
-                Clipboard.SetImage(ReadPicture(subs?captioned:plain));
+                Clipboard.SetImage(FrameImage.Read(subs?captioned:plain));
                 Notify(mode!=CaptureMode.Clean && !subs?"没有可用字幕，已复制原画":"已复制画面");
                 return;
             }
@@ -95,7 +102,12 @@ public sealed partial class PlayerWindow
                 shots.Add(new(Current,position,path,subtitles));
             }
             if(clean)Publish(plain,false);
-            if(subs)Publish(captioned,true);
+            if(subs){
+                try{Publish(captioned,true);}
+                catch(Exception ex) when(shots.Count==1&&ex is IOException or UnauthorizedAccessException){
+                    incomplete=true;
+                }
+            }
         }
         finally {
             foreach(var path in new[]{plain,captioned}){
@@ -104,44 +116,11 @@ public sealed partial class PlayerWindow
             }
             // Keep a successfully published first image discoverable even if
             // the second move failed (e.g. another process locked its path).
-            foreach(var shot in shots){
-                try{Captured?.Invoke(shot);}
-                catch(Exception){Notify("图片已保存，但未能写入截图记录");}
-            }
+            foreach(var shot in shots)TryRegister(shot);
         }
         ShowCapturePreview(shots);
-        if(mode!=CaptureMode.Clean && !subs)Notify("这一帧没有可用字幕，已保存原画");
-    }
-
-    void WriteFrame(string path,bool subtitles)
-    {
-        bool reveal=subtitles && !Core.Flag("sub-visibility");
-        double pos=subtitles?Core.Number("sub-pos",_track.Position):_track.Position;
-        try {
-            // Restore the normal subtitle position for the file: the controls
-            // temporarily lift plain-text cues to keep them readable on screen.
-            if(pos!=_track.Position)Core.Set("sub-pos",_track.Position);
-            if(reveal)Core.Set("sub-visibility",true);
-            if(Core.Command("screenshot-to-file",path,subtitles?"subtitles":"video")<0 ||
-               !File.Exists(path) || new FileInfo(path).Length==0)throw new IOException();
-        }
-        finally {
-            if(reveal)Core.Set("sub-visibility",false);
-            if(pos!=_track.Position)Core.Set("sub-pos",pos);
-        }
-    }
-
-    static bool SamePng(string a,string b)
-    {
-        using var first=File.OpenRead(a);
-        using var second=File.OpenRead(b);
-        if(first.Length!=second.Length)return false;
-        Span<byte> left=stackalloc byte[8192];
-        Span<byte> right=stackalloc byte[left.Length];
-        while(first.Read(left) is int n && n>0){
-            second.ReadExactly(right[..n]);
-            if(!left[..n].SequenceEqual(right[..n]))return false;
-        }
-        return true;
+        if(shots.Any(NeedsRegistration))return;
+        if(incomplete)Notify("已保存原画，字幕版未能写入");
+        else if(mode!=CaptureMode.Clean && !shots.Any(s=>s.Subtitles))Notify("这一帧没有可用字幕，已保存原画");
     }
 }

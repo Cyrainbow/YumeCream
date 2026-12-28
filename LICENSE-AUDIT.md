@@ -1,6 +1,6 @@
 # YumeCream 开源与成品核验
 
-## 0.2.18 发行范围
+## 0.2.19 发行范围
 
 项目自有代码采用 [GPL-3.0-only](LICENSE)。应用、播放库及数据库依赖源码分别归档。安装包和便携包使用相同的应用二进制、播放库、数据库文件和声明。用户资料、视频、MiSans、系统运行时和测试工具均不进入程序包。
 
@@ -10,7 +10,7 @@
 
 MiSans 由用户按[小米许可](https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf)从小米获取，或在本机导入。原始文件、字重及使用说明见[字体说明](src/Fonts/README.md)。原版及修改版构建均无需 MiSans 文件，项目许可也不授予字体的再许可权。不要从用户目录收集发行文件。
 
-项目 A4 图标原稿及派生资源见 [Art](src/Art/README.md)。保留制作来源，不主张生成素材具有独占性。[界面截图](docs/screenshots/README.md)使用空库或虚构的离线演示数据。海报为项目绘制的矢量图，横幅为生成插画，不使用真实海报、剧照或视频帧。图标、名称和商标在公开前由维护者确认。见 [OpenAI 使用条款](https://openai.com/policies/terms-of-use/)。
+项目「奶油云朵 01」图标原稿及派生资源见 [Art](src/Art/README.md)。保留制作来源，不主张生成素材具有独占性。[界面截图](docs/screenshots/README.md)使用空库或虚构的离线演示数据。海报为项目绘制的矢量图，横幅为生成插画，不使用真实海报、剧照或视频帧。图标、名称和商标在公开前由维护者确认。见 [OpenAI 使用条款](https://openai.com/policies/terms-of-use/)。
 
 ## 运行时、数据库与安装器
 

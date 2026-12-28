@@ -14,8 +14,8 @@ using var api=new BangumiClient(root,p);
 var catalog = new BangumiCatalog(api,root);
 Check(!p.AutoMetadata && !p.AutoCalendar && !p.AutoDiscovery && !p.NotifyLocal && !p.NotifyAiring &&
       !p.NotifyFinale && p.ProxyMode=="系统","network actions and notifications disabled by default");
-Check(BangumiClient.ValidProxy("socks5://127.0.0.1:7890") && BangumiClient.ValidProxy("http://127.0.0.1:7890") &&
-      !BangumiClient.ValidProxy("http://private:token@example.com:80"),"supported explicit proxies; no embedded credentials");
+Check(ProxyOptions.ValidProxy("socks5://127.0.0.1:7890") && ProxyOptions.ValidProxy("http://127.0.0.1:7890") &&
+      !ProxyOptions.ValidProxy("http://private:token@example.com:80"),"supported explicit proxies; no embedded credentials");
 p.Offline=true;
 try{await catalog.SearchAsync("葬送的芙莉莲",default);throw new Exception("offline request succeeded");}
 catch(OperationCanceledException){Check(true,"offline blocked");}
@@ -31,6 +31,9 @@ Check(BgmMerge.Exact(s,[new(){Id=7,Name=s.Series+" 第二季",Aliases=[s.Series]
 s.Episodes.Add(new(){Number=999,Files=[new(){Pending=true}]});
 Check(BgmMerge.Exact(s,[new(){Id=7,Name=s.Series,Total=12}])==7,"unassigned files not used for episode bound");
 s.Episodes.RemoveAt(1);
+MetadataBatchPlannerChecks.Run(root,Check);
+await SequelMatchChecks.Run(root,Check);
+await MetadataBoundaryChecks.Run(root,Check);
 await MetadataFailures.Run(root,Check);
 await BangumiThrottleChecks.Run(root,Check);
 MetadataExtras.Run(root,Check);
@@ -62,7 +65,7 @@ api.Reset();api.ClearNetworkFailure();
 if(args.Contains("--custom"))
 {
     var endpoint=HttpClient.DefaultProxy.GetProxy(new Uri("https://api.bgm.tv/"));
-    if(endpoint is { IsLoopback:true, UserInfo:"" } && BangumiClient.ValidProxy(endpoint.AbsoluteUri))
+    if(endpoint is { IsLoopback:true, UserInfo:"" } && ProxyOptions.ValidProxy(endpoint.AbsoluteUri))
     {
         p.ProxyEndpoint=endpoint.AbsoluteUri;
         p.ProxyMode="自定义";api.Reset();
@@ -111,4 +114,3 @@ if(args.Contains("--direct")){
     p.Offline=false;p.ProxyMode="直连";api.Reset();
     Console.WriteLine("Explicit direct test   "+string.Join("  /  ",await Task.WhenAll(api.ProbeAsync(false,default),api.ProbeAsync(true,default))));
 }
-namespace AnimeDesk { internal static class App { public static string Root = Path.GetTempPath(); } }

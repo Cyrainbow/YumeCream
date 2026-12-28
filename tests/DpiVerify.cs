@@ -13,12 +13,12 @@ namespace AnimeDesk;
 // desktop DPI change, media decoder, native video surface or network fetch is involved.
 internal static class DpiEntry
 {
+    static string Local(string name)=>Path.Combine(Environment.GetEnvironmentVariable("ANIME_TEST_ROOT")!,name);
     [STAThread]
     public static int Main(string[] args)
     {
         if(!args.Contains("--verify") || Environment.GetEnvironmentVariable("ANIME_TEST_ROOT") is not {Length:>0} path)return 2;
-        App.Test=true;
-        App.Root=Path.GetFullPath(path);
+        var profile=new AppProfile(Path.GetFullPath(path),true,true);
         using var log=new StreamWriter(Local("dpi.log")){AutoFlush=true};
         try {
             var app=new App();
@@ -41,11 +41,11 @@ internal static class DpiEntry
             if(Design.UsesLocalMiSans!=expectLocal||Design.UsesSourceHanSans==expectLocal)
                 throw new InvalidOperationException("Unexpected font source.");
             double scale=args[1] switch {"100"=>1,"125"=>1.25,"150"=>1.50,_=>throw new ArgumentException("Invalid scale")};
-            var shell=new Shell();
+            var shell=new Shell(profile);
             int zoom=int.Parse(args.Skip(2).FirstOrDefault(x=>int.TryParse(x,out _))??"100");
             shell.ApplyTestZoom(zoom);
             int count=shell.TestDpi(log,args.Contains("--images"),scale);
-            if(count!=100)throw new InvalidOperationException($"Only {count}/100 frames passed.");
+            if(count!=104)throw new InvalidOperationException($"Only {count}/104 frames passed.");
             if(args.Contains("--restore-fonts")){
                 VerifyLiveChange(false,LocalMiSans.Current.RestoreSystem,scale);
                 log.WriteLine("PASS live reset to embedded Source Han Sans");
@@ -278,7 +278,7 @@ internal sealed partial class Shell
             state.Seasons.Remove(unavailable);pref.Hero="最近观看";pref.HeroId="";
 
             foreach(string name in new[]{"首页","番剧库","收藏","发现","历史","统计"}){ Navigate(name);Check(name); }
-            foreach(string name in new[]{"常规","外观与首页","媒体库","播放与字幕","网络与资料","数据与备份","关于"}){
+            foreach(string name in new[]{"常规","外观与首页","媒体库","播放与字幕","摸鱼小窗","网络与资料","数据与备份","关于"}){
                 settingsTab=name;Navigate("设置");Check(name);
             }
             OpenDetail(season);

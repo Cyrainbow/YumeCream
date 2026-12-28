@@ -1,5 +1,5 @@
 #requires -Version 7.0
-# Rebuild the native Windows icon from the approved transparent A4 artwork.
+# Rebuild the native Windows icon from the approved transparent Cream Cloud artwork.
 [CmdletBinding()]
 param(
     [string]$Destination=(Join-Path $PSScriptRoot '../src/Art/YumeCream.ico'),
@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName WindowsBase,PresentationCore
-$master=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Art/YumeCream-A4.png')).FullName
+$master=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Art/YumeCream-Cloud01.png')).FullName
 $original=[Windows.Media.Imaging.BitmapFrame]::Create([uri]$master)
 $side=$original.PixelWidth
 if($side -ne $original.PixelHeight -or $side -lt 256){throw 'Expected a square, high-resolution RGBA master.'}
@@ -30,7 +30,7 @@ namespace YumeCream {
             var values=new double[n*width*4];
             var pixels=new byte[n*n*4];
             // Area-scaled Lanczos 3 with a slight reduction in filter width
-            // for the smallest native glyphs so the fork of the Y stays open.
+            // for small taskbar icons to preserve the highlight on the folded edge.
             double radius=Math.Max(1,scale*(n<=32?.91:1.0));
             var weights=new double[n][];
             var starts=new int[n];

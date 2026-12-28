@@ -9,7 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Models.cs" />
-    <Compile Include="../../src/Metadata/BangumiClient.cs" />
+    <Compile Include="../../src/Network/ProxyOptions.cs" />
+    <Compile Include="../../src/Fonts/VerifiedMiSans.cs" />
     <Compile Include="../../src/Fonts/LocalMiSans.cs" />
     <Compile Include="../../src/MiSansDownload.cs" />
     <Compile Include="../../src/FontRetry.cs" />

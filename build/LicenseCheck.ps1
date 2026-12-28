@@ -36,8 +36,8 @@ foreach ($entry in Get-ChildItem -LiteralPath "$root/licenses" -Force) {
     }
 }
 $art = @{
-    'YumeCream-A4.png' = 'a57e0cde60db8be8c7517f8a54bef3b3f79d1aa5b609fb36866ae65eccdd9247'
-    'YumeCream.ico' = '778db258e5394175810c99621a0dc5daa8e4c26d98f8c3544d7d39f2e0e841a4'
+    'YumeCream-Cloud01.png' = '1282941be883c5d5f23b35e2dd33ca6ef46e44f1ef8cbe591fe7be36119ebf7a'
+    'YumeCream.ico' = '361bb66e152a7873a02e88f8ca681530ef0d3a26ccd39ce18a5dbf580bed3a57'
 }
 foreach ($entry in Get-ChildItem -LiteralPath "$root/src/Art" -Force) {
     if ($entry.PSIsContainer -or $entry.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
@@ -74,7 +74,11 @@ if ($PublishDir) {
     }
     # Verify the selected DLLs against the same hashes as DatabaseSources.zip,
     # even if the replacement has a valid PE header and keeps the original name.
-    & python -X utf8 -B "$PSScriptRoot/SourceGuard.py" --database-dir $PublishDir
-    if ($LASTEXITCODE) { throw 'Database files differ from the reviewed package assets.' }
+    & {
+        # Report the same explicit rejection when the caller enables native exceptions.
+        $PSNativeCommandUseErrorActionPreference = $false
+        & python -X utf8 -B "$PSScriptRoot/SourceGuard.py" --database-dir $PublishDir
+        if ($LASTEXITCODE) { throw 'Database files differ from the reviewed package assets.' }
+    }
 }
 Write-Host "Verified $($notices.Count) project and third-party notice files."
