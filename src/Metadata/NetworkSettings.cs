@@ -1,43 +1,13 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using static AnimeDesk.Ui;
+using static AnimeDesk.MetadataVisuals;
 
 namespace AnimeDesk;
 
-public sealed partial class MetadataHub
+internal sealed class NetworkSettingsPage(NetworkSettingsViewModel network,MetadataJobs jobs,
+    MetadataBatchDialog batch,Action<Season> match)
 {
-    static SharpText Hint(string text) => Txt(text,13,"Muted",false,true).Pad(0,5,0,6);
-    static SharpText Title(string text) => Txt(text,19,"Text",true).Pad(0,10,0,12);
-
-    static WrapPanel Options(params UIElement[] buttons)
-    {
-        var p=new WrapPanel();
-        foreach(var b in buttons)
-        {
-            if(b is FrameworkElement f) f.Margin=new Thickness(0,4,8,4);
-            p.Children.Add(b);
-        }
-        return p;
-    }
-
-    Window Dialog(string title,double width=670,double height=570,bool compact=false)
-    {
-        var win=new Window
-        {
-            Owner=owner,Title=title,ShowInTaskbar=false,Background=B("Base"),Foreground=B("Text"),
-            Width=width,Height=height,
-            MinWidth=380,MinHeight=280,WindowStartupLocation=WindowStartupLocation.CenterOwner
-        };
-        if(compact){
-            win.MinHeight=0;
-            win.SizeToContent=SizeToContent.Height;
-            win.ResizeMode=ResizeMode.NoResize;
-        }
-        DialogFrame.Apply(win);
-        return win;
-    }
-
     FrameworkElement Switch(string label,MetadataOption setting)
     {
         var box=Ui.SwitchControl(label,network.Enabled(setting));
@@ -48,48 +18,35 @@ public sealed partial class MetadataHub
         return box;
     }
 
-    void Bulk(bool force,bool fromLibrary=false)
+    FrameworkElement ImportModes()
     {
-        if(P.Offline){toast("当前为完全离线，可在网络设置中切换。");return;}
-        var targets=network.Preview(force);
-        if(targets.Count==0){var note=force?"还没有匹配的季度。":"没有需要补全的番剧。";jobs.SetStatus(note);if(fromLibrary)toast(note);return;}
-        var prompt=Dialog(force?"刷新已有资料":"补全缺失资料",535,450);
-        var list=Stack();
-        int shown=0;
-        void ShowPage(){
-            if(shown>0)list.Children.RemoveAt(list.Children.Count-1);
-            foreach(var s in targets.Skip(shown).Take(50))
-            {
-                var title=s.BangumiId>0?"":BgmMerge.BatchQuery(s);
-                var label=s.BangumiId>0?$"#{s.BangumiId}":title==""?"需手动匹配":"按片名";
-                var item=Stack(Txt(s.Name,15,"Text",false,true));
-                if(title!="" && title!=s.Name)item.Children.Add(Hint($"将搜索「{title}」"));
-                list.Children.Add(Pair(item,Txt(label,13,"Muted").Pad(12,0,0,0)).Pad(0,7,0,7));
+        var row=new WrapPanel();
+        var help=Hint("");
+        void Draw()
+        {
+            int mode=network.ImportMode;
+            row.Children.Clear();
+            string[] choices=["仅手动","导入时补全","定期更新"];
+            for(int i=0;i<choices.Length;i++){
+                int selected=i;
+                row.Children.Add(Btn(choices[i],()=>{
+                    if(jobs.ChooseImportMode(selected))Draw();
+                },"",mode==i?"selected":"").Pad(0,4,7,2));
             }
-            shown+=50;
-            if(shown<targets.Count)list.Children.Add(Btn("查看更多",ShowPage,"","plain"));
+            help.Text=network.ImportDescription;
         }
-        ShowPage();
-        var ok=Btn("开始更新",()=>prompt.DialogResult=true,"","primary");
-        var top=Stack(Title($"将处理 {targets.Count} 季"),Hint("只向 Bangumi 发送片名或条目编号。"+
-            (force?"刷新已有资料，保留手动锁定的内容。":"保留手动修改，无法确定的条目需手动匹配。")));
-        var footer=Options(ok,Btn("取消",()=>prompt.Close()));
-        var outer=new DockPanel{Margin=new Thickness(24,0,24,18)};
-        DockPanel.SetDock(top,Dock.Top);DockPanel.SetDock(footer,Dock.Bottom);
-        outer.Children.Add(top);outer.Children.Add(footer);outer.Children.Add(Scroll(list));
-        prompt.Content=outer;
-        if(prompt.ShowDialog()==true)
-            _=jobs.RunAsync(ct=>jobs.BatchAsync(targets,force,false,ct));
+        Draw();
+        return Stack(row,help).Pad(0,4,0,6);
     }
 
-    public FrameworkElement NetworkSettings()
+    public FrameworkElement Build()
     {
         var mode=new WrapPanel();
         var address=Field(network.ProxyAddress);
         address.MaxLength=255;
         address.ToolTip="HTTP、HTTPS 或 SOCKS5，地址中不含用户名或密码";
-        var message=Hint(Activity);
-        var cancel=Btn("停止",Cancel);
+        var message=Hint(jobs.Activity);
+        var cancel=Btn("停止",jobs.Cancel);
         var actions=new StackPanel();
         var switches=Stack(
             ImportModes(),
@@ -128,12 +85,12 @@ public sealed partial class MetadataHub
                 },"",active?"selected":"").Pad(0,3,7,4));
             }
             proxy.Visibility=network.ShowProxy?Visibility.Visible:Visibility.Collapsed;
-            switches.IsEnabled=!P.Offline;
-            notices.Children[1].IsEnabled=notices.Children[2].IsEnabled=!P.Offline;
+            switches.IsEnabled=!network.Offline;
+            notices.Children[1].IsEnabled=notices.Children[2].IsEnabled=!network.Offline;
         }
-        var test=Btn("测试 Bangumi 连接",()=>{if(ApplyAddress())TestConnection(false);},"\uE774");
-        actions.Children.Add(Options(test,Btn("补全缺失资料",()=>{if(ApplyAddress())Bulk(false);},"","primary"),
-            Btn("刷新已有资料",()=>{if(ApplyAddress())Bulk(true);})));
+        var test=Btn("测试 Bangumi 连接",()=>{if(ApplyAddress())_=jobs.TestConnectionAsync(false);},"\uE774");
+        actions.Children.Add(Options(test,Btn("补全缺失资料",()=>{if(ApplyAddress())batch.Show(false);},"","primary"),
+            Btn("刷新已有资料",()=>{if(ApplyAddress())batch.Show(true);})));
         var body=Stack(
             Panel(Stack(Txt("连接方式",17,"Text",true),Hint("适用于 Bangumi 和已同意的小米字体下载，不影响系统或其他软件。"),mode,proxy,
                 actions.Pad(0,10,0,0),Pair(message,cancel),count,pending),Design.Sheet,18),
@@ -143,16 +100,16 @@ public sealed partial class MetadataHub
         int visible=20;
         void Status()
         {
-            message.Text=Activity;
-            message.Visibility=string.IsNullOrWhiteSpace(Activity)?Visibility.Collapsed:Visibility.Visible;
-            cancel.Visibility=Busy?Visibility.Visible:Visibility.Collapsed;
-            actions.IsEnabled=!P.Offline && !Busy;
-            if(Busy)return;
+            message.Text=jobs.Activity;
+            message.Visibility=string.IsNullOrWhiteSpace(jobs.Activity)?Visibility.Collapsed:Visibility.Visible;
+            cancel.Visibility=jobs.Busy?Visibility.Visible:Visibility.Collapsed;
+            actions.IsEnabled=!network.Offline && !jobs.Busy;
+            if(jobs.Busy)return;
             var page=network.PendingPage(visible);
             count.Text=page.Summary;
             pending.Children.Clear();
             foreach(var s in page.Pending)
-                pending.Children.Add(Pair(Txt(s.Name,14),Btn("手动匹配",()=>Match(s),"","plain")));
+                pending.Children.Add(Pair(Txt(s.Name,14),Btn("手动匹配",()=>match(s),"","plain")));
             if(page.More)pending.Children.Add(Btn("查看更多",()=>{visible+=20;Status();},"","plain"));
         }
         body.Loaded+=(_,_)=>{jobs.StatusChanged-=Status;jobs.StatusChanged+=Status;Status();};

@@ -9,6 +9,7 @@ internal sealed class NetworkSettingsViewModel(
 {
     Settings P=>library.Prefs;
     internal Action? ConnectionChanged {get;set;}
+    internal bool Offline=>P.Offline;
     internal string Mode=>P.Offline?"完全离线":P.ProxyMode;
     internal bool ShowProxy=>Mode=="自定义";
     internal string ProxyAddress=>P.ProxyEndpoint;
@@ -19,12 +20,15 @@ internal sealed class NetworkSettingsViewModel(
         _=>P.ImportMetadata==null?"首次导入时会询问是否开启自动补全。":"在番剧库点「补全资料」时才会更新。"
     };
 
-    internal List<Season> Preview(bool refresh)=>library.Seasons.Where(BgmMerge.BatchEligible)
+    internal List<Season> Preview(bool refresh)=>Eligible()
         .Where(s=>refresh?s.BangumiId>0:BgmMerge.Missing(s,root)).ToList();
+
+    IEnumerable<Season> Eligible()=>library.Seasons.Where(BgmMerge.BatchEligible);
+    internal IEnumerable<Season> Pending()=>Eligible().Where(s=>s.NeedsMatch);
 
     internal (string Summary,List<Season> Pending,bool More) PendingPage(int visible)
     {
-        var eligible=library.Seasons.Where(BgmMerge.BatchEligible).ToList();
+        var eligible=Eligible().ToList();
         var waiting=eligible.Where(x=>x.NeedsMatch).ToList();
         var summary=$"已匹配 {eligible.Count(x=>x.BangumiId>0)} / {eligible.Count} 季　·　待确认 {waiting.Count} 季";
         return (summary,waiting.Take(visible).ToList(),waiting.Count>visible);

@@ -25,7 +25,7 @@
     <Compile Include="../../src/Fonts/LocalMiSans.cs"/>
     <Compile Include="../../src/DialogFrame.cs"/>
     <None Include="../../src/App.xaml" Link="ShellStyles.xaml" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="../../src/Metadata/*.cs"/>
+    <Compile Include="../../src/Metadata/**/*.cs"/>
   </ItemGroup>
   <Import Project="../../src/Fonts/UiFonts.props" />
 </Project>

@@ -9,6 +9,7 @@ internal static class Examples
     internal static void Platforms(string[] references)
     {
         var valid=new Analysis("Allowed",[],references);
+        valid.Add("src/Metadata/Match.cs","class MatchDialog { object Create()=>new System.Windows.Window(); }");
         valid.Add("src/Ui.cs","class Ui { object Create()=>new System.Windows.Window(); }");
         valid.Add("src/Settings/WindowsStartup.cs","namespace AnimeDesk; class WindowsStartup { object Read()=>Microsoft.Win32.Registry.CurrentUser; }");
         valid.Add("src/Gallery/GalleryView.cs","class GalleryView { object Create()=>new System.Windows.Controls.Image(); }");
@@ -41,6 +42,9 @@ internal static class Examples
                 }
             }
             """);
+        invalid.Add("src/Metadata/Matching/Search.cs","class Search { object Show()=>new System.Windows.Window(); }");
+        invalid.Add("src/Metadata/Discovery/Board.cs","class Board { object Db()=>new Microsoft.Data.Sqlite.SqliteConnection(); }");
+        invalid.Add("src/Metadata/Discovery/Poster.cs","class Poster { object Get()=>new System.Net.Http.HttpClient(); }");
         invalid.Add("src/Presentation/ShelfQuery.cs","class Query { object Create()=>new System.Windows.Window(); }");
         invalid.Add("src/Coordination/BackupCoordinator.cs","class BackupCoordinator { object Open()=>new Microsoft.Data.Sqlite.SqliteConnection(); }");
         invalid.Add("src/Settings/Panel.cs","class Panel { object Read()=>Microsoft.Win32.Registry.CurrentUser; }");
@@ -76,7 +80,10 @@ internal static class Examples
             }
             """);
         var blocked=invalid.Check("platform rejection fixture",null);
-        if(blocked.Count!=13||!blocked.Any(x=>x.Contains("native import")&&x.Contains("MiniWindow.Native.cs:3"))||
+        if(blocked.Count!=16||
+            !blocked.Any(x=>x.Contains("metadata-match -> Windows UI")&&x.Contains("Search.cs:1"))||
+            !blocked.Any(x=>x.Contains("metadata-discovery -> SQLite")&&x.Contains("Board.cs:1"))||
+            !blocked.Any(x=>x.Contains("metadata-discovery -> direct HTTP")&&x.Contains("Poster.cs:1"))||!blocked.Any(x=>x.Contains("native import")&&x.Contains("MiniWindow.Native.cs:3"))||
             !blocked.Any(x=>x.Contains("frame-image -> Windows UI")&&x.Contains("FrameImage.cs:1"))||
             !blocked.Any(x=>x.Contains("capture -> Windows UI")&&x.Contains("Publish.cs:2"))||
             !blocked.Any(x=>x.Contains("capture -> SQLite")&&x.Contains("Publish.cs:3"))||
@@ -310,6 +317,24 @@ internal static class Examples
                 scan.Add("src/Models.cs","namespace AnimeDesk; class MediaFile {}");
                 scan.Add("src/Shell.cs","namespace AnimeDesk; class Shell { CaptureExport Export()=>new(); }");
                 scan.Add("src/Playback/PlayerWindow.cs","namespace AnimeDesk; class PlayerWindow { CaptureExport Export()=>new(); }");
+                break;
+            case "metadata":
+                scan.Add("src/Models.cs","namespace AnimeDesk; class Season { public int BangumiId {get;set;} }");
+                scan.Add("src/Metadata/MetadataWriter.cs","namespace AnimeDesk; class MetadataWriter { public void Merge(Season s)=>s.BangumiId=1; }");
+                scan.Add("src/Metadata/Matching/ManualMatch.cs","namespace AnimeDesk; class ManualMatch { void Save(MetadataWriter writer,Season s)=>writer.Merge(s); }");
+                scan.Add("src/Metadata/Discovery/Board.cs","namespace AnimeDesk; class Board { int Id(Season s)=>s.BangumiId; }");
+                scan.Add("src/Metadata/Match.cs","namespace AnimeDesk; class MatchDialog(ManualMatch session) {}");
+                scan.Add("src/Metadata/Discovery.cs","namespace AnimeDesk; class DiscoveryPage(Board board) {}");
+                break;
+            case "metadata-direction":
+                scan.Add("src/Models.cs","namespace AnimeDesk; class Season { public string Name {get;set;} public int BangumiId {get;set;} }");
+                scan.Add("src/Metadata/MetadataWriter.cs","namespace AnimeDesk; class MetadataWriter { public void Merge(){} }");
+                scan.Add("src/Metadata/MetadataJobs.cs","namespace AnimeDesk; class MetadataJobs { public void Cancel(){} }");
+                scan.Add("src/Metadata/Match.cs","namespace AnimeDesk; class MatchDialog { void Bypass(MetadataWriter w,MetadataJobs jobs){w.Merge();jobs.Cancel();} }");
+                scan.Add("src/Metadata/Discovery/Board.cs","namespace AnimeDesk; class Board { void Edit(Season s,MetadataJobs jobs){s.Name=string.Empty;jobs.Cancel();} }");
+                scan.Add("src/Metadata/Matching/Search.cs","namespace AnimeDesk; class Search(MatchDialog ui,Board b) { void Bind(Season s)=>s.BangumiId=1; }");
+                scan.Add("src/Metadata/Other.cs","namespace AnimeDesk; class Other(Search s) {}");
+                scan.Add("src/Metadata/Future/Rule.cs","namespace AnimeDesk; class Rule {}");
                 break;
             case "capture":
                 scan.Add("src/Playback/PlaybackContracts.cs","class PlayerCapture {}");

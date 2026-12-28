@@ -23,7 +23,8 @@ YumeCream 是在 Windows 本地运行的番剧管理器。我们以一个产品�
 | 截图归档与收藏 | [归档](src/Gallery/GalleryArchive.cs)、[详情页视图](src/Gallery/GalleryView.cs) | 仅登记已写出的图片。归档负责查询、去重、收藏和局部回滚，视图持有值快照 |
 | 设置分区 | [表单](src/Settings/SettingsForm.cs)、[设置组装](src/Preferences.cs) | 分区负责显示与请求，各模块继续校验和应用自己的配置 |
 | 档案任务 | [保存](src/Coordination/ProfileWrites.cs)、[备份恢复](src/Coordination/BackupCoordinator.cs)、[目录计划](src/FolderSchedule.cs) | 每份档案独立管理待保存数据、备份互斥和目录订阅，关闭任务后才释放存储 |
-| Bangumi 资料 | [批次计划](src/Metadata/MetadataBatchPlanner.cs)、[任务协调](src/Metadata/MetadataJobs.cs)、[写入](src/Metadata/MetadataWriter.cs)、[资料界面](src/Metadata/MetadataHub.cs)、[客户端](src/Metadata/BangumiClient.cs) | 计划选条目，协调器管理取消和提交，客户端收发数据 |
+| Bangumi 资料 | [批次](src/Metadata/MetadataBatchPlanner.cs)、[协调](src/Metadata/MetadataJobs.cs)、[写入](src/Metadata/MetadataWriter.cs)、[组装](src/Metadata/MetadataHub.cs)、[客户端](src/Metadata/BangumiClient.cs) | 每份档案持有任务队列和传输连接，批次与手动确认共用提交路径 |
+| 匹配和发现 | [手动匹配](src/Metadata/Matching/ManualMatch.cs)、[发现](src/Metadata/Discovery/DiscoverySession.cs)、[请求归属](src/Metadata/MetadataRequest.cs) | 每个窗口或页面单独管理用户选择、请求和迟到结果。见[决策 0014](docs/adr/0014-metadata-sessions.md) |
 | 保存、备份与恢复 | [存储](src/Library/Store.cs)、[备份](src/Library/Backup.cs)、[恢复保护](src/RestoreSafety.cs) | 业务模块决定写什么，存储层负责事务及恢复 |
 | 主题、字体、控件 | [设计参数](src/Design.cs)、[控件入口](src/Ui.cs) | 共享视觉规则不持有片库、播放会话或网络任务 |
 
@@ -57,7 +58,7 @@ YumeCream 是在 Windows 本地运行的番剧管理器。我们以一个产品�
 
 ### 当前实现与迁移
 
-现有 `src` 主工程包含多个逻辑模块，`Shell` 的分部类仍承担部分协调和 UI 工作，`MetadataHub` 仍依赖 WPF。不要假定移动文件就能隔离依赖。修改相关流程时，先用测试固定行为，优先把可独立运行的规则移出界面，再把具体输入输出留在边界。保留 `AnimeDesk` 工程名、命名空间和现有资料兼容性。
+现有 `src` 主工程包含多个逻辑模块，`Shell` 的分部类仍承担部分协调和 UI 工作，`MetadataHub` 只在 WPF 边界组装和转交资料操作。不要假定移动文件就能隔离依赖。修改相关流程时，先用测试固定行为，优先把可独立运行的规则移出界面，再把具体输入输出留在边界。保留 `AnimeDesk` 工程名、命名空间和现有资料兼容性。
 
 需要建立独立工程时，先说明希望编译器拒绝哪种非法依赖。需要独立进程时，另写启动、退出、协议兼容、故障恢复和资源成本。新增项目或源码目录须同步检查构建、隔离测试、源码收录与成品清单。
 

@@ -70,6 +70,14 @@ Test-CheckerExample export-direction 1 @(
     'Forbidden application -> capture-export.*Shell.cs:1',
     'Forbidden player -> capture-export.*PlayerWindow.cs:1'
 )
+Test-CheckerExample metadata 0 'PASS'
+Test-CheckerExample metadata-direction 1 @(
+    'Forbidden metadata-match -> metadata-ui .*Search.cs:1', 'Forbidden metadata-match -> metadata-discovery .*Search.cs:1',
+    'Forbidden metadata -> metadata-match .*Other.cs:1', 'Unclassified module.*Metadata/Future/Rule.cs:1',
+    'Forbidden model write Season.BangumiId .*Search.cs:1', 'Forbidden model write Season.Name .*Board.cs:1',
+    'Forbidden write entry MetadataWriter.Merge .*Match.cs:1', 'Forbidden write entry MetadataJobs.Cancel .*Board.cs:1',
+    'Forbidden write entry MetadataJobs.Cancel .*Match.cs:1'
+)
 Test-CheckerExample capture 0 'PASS'
 Test-CheckerExample player-part 1 @(
     'Cross-module partial AnimeDesk.PlayerWindow.*PlayerCaptureUi.cs:1', 'Unclassified module.*Future/Other.cs:1'

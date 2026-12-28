@@ -19,6 +19,8 @@ $app=Get-ModuleInputs 'src/AnimeDesk.csproj'
 $mini=Get-ModuleInputs 'mini/YumeCream.Mini.csproj'
 $hostTests=Get-ModuleInputs 'tests/PlaybackHostChecks/PlaybackHostChecks.csproj'
 $playerTests=Get-ModuleInputs 'tests/Playback/PlaybackChecks.csproj'
+$metadataTests=Get-ModuleInputs 'tests/MetadataChecks/MetadataChecks.csproj'
+$metadataFiles=@(Get-ModulePaths $metadataTests.Compile)
 $shared=@('src/LocalPlayerCore.cs','src/MiniContracts.cs','src/Playback/SubtitleLanguage.cs','src/SoftBorder.cs',
     'src/SharpText.cs','src/TextRaster.cs','src/Fonts/UiTypeface.cs','src/Fonts/VerifiedMiSans.cs')
 # The companion uses the same pins and only the regular face. It may not link
@@ -40,13 +42,14 @@ $hostFiles=@(Get-ModulePaths $hostTests.Compile)
 $playerFiles=@(Get-ModulePaths ($playerTests.Compile + $playerTests.Page))
 foreach ($path in Get-ModulePaths ($app.Compile + $app.Page)) {
     if ($path.StartsWith('mini/')) { throw "Mini player internals compiled into main app: $path" }
+    if ($path.StartsWith('src/Metadata/') -and $path -notin $metadataFiles) { throw "Missing independent metadata test input: $path" }
     if ($path.StartsWith('src/PlaybackHost/') -and $path -notin $hostFiles) { throw "Missing coordination test input: $path" }
     if (($path.StartsWith('src/Playback/Capture/') -or $path.StartsWith('src/Playback/PlayerState/')) -and $path -notin $hostFiles) {
         throw "Missing independent playback rule test input: $path"
     }
     if ($path.StartsWith('src/Playback/') -and $path -notin $playerFiles) { throw "Missing standalone playback test input: $path" }
 }
-if ($hostTests.ProjectReference.Count -or $playerTests.ProjectReference.Count) {
-    throw 'Keep the playback and coordination checks independent of application projects.'
+if ($hostTests.ProjectReference.Count -or $playerTests.ProjectReference.Count -or $metadataTests.ProjectReference.Count) {
+    throw 'Keep the metadata, playback and coordination checks independent of application projects.'
 }
-Write-Host 'PASS mini process dependency boundary and standalone playback/coordination build coverage.'
+Write-Host 'PASS mini process dependency boundary and standalone metadata/playback/coordination build coverage.'
