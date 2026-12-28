@@ -1,6 +1,6 @@
 # Windows x64 播放内核分发核验
 
-YumeCream 0.2.18 的安装包和便携包使用同一套 Windows x64 内核。项目从源码编译 FFmpeg 与 libmpv，另带锁定版本的 MSYS2 UCRT64 依赖。应用与内核组成的整体按 GPLv3 交付，各上游文件保留各自许可和声明。见[构建输入](lock.json)、[交付清单](payload.json)和[项目许可审查](../../LICENSE-AUDIT.md)。
+YumeCream 0.2.19 的安装包和便携包使用同一套 Windows x64 内核。项目从源码编译 FFmpeg 与 libmpv，另带锁定版本的 MSYS2 UCRT64 依赖。应用与内核组成的整体按 GPLv3 交付，各上游文件保留各自许可和声明。见[构建输入](lock.json)、[交付清单](payload.json)和[项目许可审查](../../LICENSE-AUDIT.md)。
 
 ## 如何对应成品与源码
 

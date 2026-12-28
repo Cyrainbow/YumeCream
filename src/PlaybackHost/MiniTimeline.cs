@@ -1,0 +1,59 @@
+using YumeCream.Mini;
+
+namespace AnimeDesk;
+
+// Converts the child's samples into the same progress contract used by the main player.
+// The child cannot select an arbitrary library file, write history or grant sound.
+internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint initial,bool privacy)
+{
+    internal PlaybackPoint Point {get;private set;}=initial;
+    bool awaitingLoad;
+    long last,flushed;
+
+    internal MiniClip CreateClip(string[] sidecars,string language)
+    {
+        Point=Point with{Sidecars=sidecars};
+        var item=items[Point.Index];
+        return new(Point.Index,item.Path,Point.Position,Point.Playing,Point.Rate,Point.Software,
+            Point.AutoNext&&item.CanAutoNext,Point.Index+1<items.Count,sidecars,Point.Preferred,
+            Point.SubHidden,Point.Delay,language);
+    }
+
+    // A true result asks the coordinator to open the next file. Any progress returned
+    // in the same call still belongs to the previous episode.
+    internal bool Receive(MiniEvent msg,long now,bool hidden,out PlayerProgress? progress)
+    {
+        progress=null;
+        var point=Point;
+        if(msg.Index!=point.Index||msg.Kind=="settings")return false;
+        if(msg.Kind=="loaded")awaitingLoad=false;
+        if(awaitingLoad)return false;
+        if(msg.Duration>0&&msg.Position>=0){
+            var to=msg.Ended?msg.Duration:Math.Min(msg.Position,msg.Duration);
+            var elapsed=(now-last)/1000d;
+            var diff=to-point.Position;
+            bool contiguous=last>0&&diff>0&&elapsed>0&&elapsed<3&&diff<=elapsed*point.Rate+.45;
+            bool flush=msg.Kind is not ("progress" or "loaded")||now-flushed>4700||!msg.Playing;
+            if(!privacy&&(diff!=0||msg.Kind is "ended" or "next" or "return" or "detail" or "hidden" or "exit")){
+                progress=new(items[point.Index],to,msg.Duration,
+                    contiguous?Math.Min(diff/point.Rate,elapsed):0,contiguous?point.Position:to,to,
+                    flush,msg.Ended,point.SessionId);
+            }
+            last=now;
+            if(flush)flushed=now;
+            var selected=msg.Preferred;
+            if(selected.Length>0&&!selected.StartsWith('@')&&!point.Sidecars.Contains(selected,StringComparer.OrdinalIgnoreCase))
+                selected="";
+            Point=point with{Position=to,Playing=msg.Playing,Rate=Math.Clamp(msg.Speed,.25,4),
+                Preferred=selected,SubHidden=msg.SubHidden};
+        }
+        int index=point.Index+1;
+        if(msg.Kind!="next"||index>=items.Count)return false;
+        var item=items[index];
+        Point=Point with{Index=index,Position=item.ResumeSeconds,Preferred="",Sidecars=[],Playing=!hidden,
+            FileId=item.Id,SessionId=Guid.NewGuid().ToString("N")};
+        last=flushed=0;
+        awaitingLoad=true;
+        return true;
+    }
+}

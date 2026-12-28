@@ -11,25 +11,39 @@ using System.IO;
 namespace AnimeDesk;
 partial class PlayerWindow
 {
- [DllImport("user32.dll")] static extern nint WindowFromPoint(long pt);
+ [DllImport("user32.dll")] static extern nint WindowFromPoint(System.Drawing.Point pt);
  [DllImport("user32.dll")] static extern nint GetAncestor(nint w,int flags);
  [DllImport("user32.dll",EntryPoint="GetWindow")] static extern nint WindowInOrder(nint window,uint command);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint hwnd,out uint process);
  [DllImport("user32.dll")] static extern int GetWindowRgn(nint hwnd,nint region);
  [DllImport("gdi32.dll")] static extern nint CreateRectRgn(int left,int top,int right,int bottom);
+ [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
  [DllImport("gdi32.dll")] static extern bool PtInRegion(nint region,int x,int y);
- void CheckShape(bool rounded,string mode)
+ void CheckShape(bool inset,string mode)
  {
-    Check((_ui.Scene.Clip!=null)==rounded,mode+" overlay corners");
+    Check((_ui.Scene.Clip!=null)==inset,mode+" overlay corners");
     var hwnd=new WindowInteropHelper(this).Handle;
+    Check(GetClientRect(hwnd,out var rect),mode+" client bounds");
+    Check(GetWindowRect(new WindowInteropHelper(_ui).Handle,out var controls),mode+" overlay bounds");
+    var origin=PointToScreen(new Point());
+    var pad=inset?Math.Round(5*VisualTreeHelper.GetDpi(this).DpiScaleX):0;
+    Check(controls.Left==origin.X+pad && controls.Top==origin.Y+pad &&
+          controls.Right==origin.X+rect.Right-pad && controls.Bottom==origin.Y+rect.Bottom-pad,
+          mode+" overlay follows client on all four sides");
+    if(!inset){
+        var monitor=new MonitorInfo{cbSize=Marshal.SizeOf<MonitorInfo>()};
+        Check(GetMonitorInfo(MonitorFromWindow(hwnd,2),ref monitor),mode+" display bounds");
+        var area=_full?monitor.Monitor:monitor.Work;
+        Check(controls.Left==area.Left && controls.Top==area.Top &&
+              controls.Right==area.Right && controls.Bottom==area.Bottom,mode+" visible edge to edge");
+    }
+    // DWM owns the outer edge. WPF can install a full rectangle without glass support.
     nint region=CreateRectRgn(0,0,1,1);
+    Check(region!=0,mode+" region probe");
     try {
         var code=GetWindowRgn(hwnd,region);
-        Check(GetClientRect(hwnd,out var rect),mode+" client bounds");
-        foreach(var x in new[]{0,rect.Right-1})foreach(var y in new[]{0,rect.Bottom-1})
-           Check(rounded?code!=0&&!PtInRegion(region,x,y):code==0||PtInRegion(region,x,y),mode+" native corner "+x+","+y);
-        if(rounded)Check(PtInRegion(region,rect.Right/2,rect.Bottom/2)&&PtInRegion(region,rect.Right/2,0)
-            &&PtInRegion(region,rect.Right-1,rect.Bottom/2),mode+" full video bounds");
+        Check(code==0 || (code==2 && PtInRegion(region,0,0) && PtInRegion(region,rect.Right-1,rect.Bottom-1)),
+              mode+" no second clipping region over system frame");
     }
     finally { DeleteObject(region); }
  }
@@ -40,7 +54,7 @@ partial class PlayerWindow
  {
     var bitmap=new RenderTargetBitmap((int)Math.Ceiling(_ui.ActualWidth*scale),(int)Math.Ceiling(_ui.ActualHeight*scale),96*scale,96*scale,PixelFormats.Pbgra32);
     bitmap.Render(_ui);
-    if(scale==1 && name!="pip")Log(name+" "+GlyphAudit.Check(_ui,name));
+    if(scale==1)Log(name+" "+GlyphAudit.Check(_ui,name));
     var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
     using var fs=File.Create(name+".png");encoder.Save(fs);
  }
@@ -141,7 +155,8 @@ partial class PlayerWindow
     var above=new HashSet<nint>();
     for(nint w=WindowInOrder(host,3 /* GW_HWNDPREV */);w!=0 && above.Add(w) && w!=controls;w=WindowInOrder(w,3)){}
     Check(above.Contains(controls),"native control layer above player");
-    var target=GetAncestor(WindowFromPoint(((long)pt.Y<<32)|(uint)pt.X),2);
+    // Preserve negative screen coordinates on monitors left of the primary.
+    var target=GetAncestor(WindowFromPoint(new((int)pt.X,(int)pt.Y)),2);
     GetWindowThreadProcessId(target,out uint owner);
     if(owner!=Environment.ProcessId && !Topmost && !_ui.Topmost){
         const uint noMoveSizeOrFocus=0x13;
@@ -150,7 +165,7 @@ partial class PlayerWindow
             SetWindowPos(controls,-1,0,0,0,0,noMoveSizeOrFocus);
             await Task.Delay(120);
             pt=_ui.SubButton.PointToScreen(new Point(20,20));
-            target=GetAncestor(WindowFromPoint(((long)pt.Y<<32)|(uint)pt.X),2);
+            target=GetAncestor(WindowFromPoint(new((int)pt.X,(int)pt.Y)),2);
             GetWindowThreadProcessId(target,out owner);
             if(owner==Environment.ProcessId)Log("Native hit checked with isolated player pair");
         }finally{
@@ -216,9 +231,20 @@ partial class PlayerWindow
     Click(_ui.Options.Children.OfType<Button>().First());
     await Task.Delay(300);Check(Core.Get("current-tracks/audio/lang")=="chi","switch audio");
     OpenSettings();await Task.Delay(160);Snap("settings");
-    Picture();await Task.Delay(180);Check(_pip && Topmost && _ui.PipBar.IsVisible,"PiP");CheckShape(true,"PiP");Snap("pip");Picture();
-    Fullscreen();await Task.Delay(320);Check(_full && _ui.ActualWidth>=SystemParameters.WorkArea.Width-10,"fullscreen");CheckShape(false,"fullscreen");Fullscreen();
+    var requested=false;
+    MiniRequested+=()=>requested=true;
+    Click(_ui.MiniButton);
+    Check(requested && _ui.MiniButton.IsVisible,"separate silent mini player entry");
+    var monitor=new MonitorInfo{cbSize=Marshal.SizeOf<MonitorInfo>()};
+    var probeHwnd=new WindowInteropHelper(this).Handle;
+    Check(GetMonitorInfo(MonitorFromWindow(probeHwnd,2),ref monitor),"player monitor");
+    Fullscreen();await Task.Delay(320);
+    Check(_full&&GetClientRect(probeHwnd,out var bounds)&&bounds.Right==monitor.Monitor.Right-monitor.Monitor.Left&&
+        bounds.Bottom==monitor.Monitor.Bottom-monitor.Monitor.Top,"fullscreen on current monitor");
+    CheckShape(false,"fullscreen");Fullscreen();
     WindowState=WindowState.Maximized;await Task.Delay(200);CheckShape(false,"maximized");
+    Fullscreen();await Task.Delay(250);CheckShape(false,"fullscreen from maximized");
+    Fullscreen();await Task.Delay(250);CheckShape(false,"return to maximized");
     WindowState=WindowState.Normal;await Task.Delay(200);CheckShape(true,"restored");
     WindowState=WindowState.Minimized;await Task.Delay(200);Check(Core.Flag("pause"),"minimize pauses");WindowState=WindowState.Normal;
     Jump(13.5);await Task.Delay(400);TogglePause();
@@ -244,7 +270,7 @@ partial class PlayerWindow
     _dragSeek=true;
     Log($"stress seek capture={_ui.Seek.CaptureMouse()}");
     _ui.Preview.Visibility=Visibility.Visible;
-    var oldEntry=_entry;
+    var oldEntry=_events.Requested;
     for(int i=0;i<20;i++)
     {
         // The duplicate item shares a path with the first item. The missing
@@ -253,8 +279,8 @@ partial class PlayerWindow
         await Task.Delay(24);
     }
     Check(!_ui.Seek.IsMouseCaptured && !_dragSeek && _ui.Preview.Visibility==Visibility.Collapsed,"episode change clears seek capture and preview");
-    await WaitFor(()=>_loaded && _index==4 && _activeEntry==_entry && Core.Number("time-pos")>=2,"rapid replacement ends on the latest same-path item");
-    Check(_entry!=oldEntry && _ui.Notice.Text.Contains("无法播放")==false,"late missing-file error did not replace active item");
+    await WaitFor(()=>_loaded && _index==4 && _events.Active==_events.Requested && Core.Number("time-pos")>=2,"rapid replacement ends on the latest same-path item");
+    Check(_events.Requested!=oldEntry && _ui.Notice.Text.Contains("无法播放")==false,"late missing-file error did not replace active item");
     TogglePause();
     for(int i=0;i<12;i++) Jump(i%2==0?11:3.25);
     await WaitFor(()=>_seekTarget is null && Math.Abs(Core.Number("time-pos")-3.25)<.1,"rapid paused seeks settle on last target");
@@ -320,6 +346,13 @@ partial class PlayerWindow
         Path.GetFullPath("missing.mkv"),corrupt,AudioFixture()}
         .Select((f,i)=>new PlayerItem(i.ToString(),Path.Combine(root,f),Path.GetFileName(f),"第 "+(i+1)+" 集",0,i==0)).ToArray();
     var w=new PlayerWindow(new PlayerRequest(items,0,Path.GetFullPath("pr"+Guid.NewGuid()),Path.GetFullPath("captures"),Silent:true));
+    static void PositionProbe(Window target)
+    {
+        target.WindowStartupLocation=WindowStartupLocation.Manual;
+        target.Left=SystemParameters.VirtualScreenLeft+30;
+        target.Top=SystemParameters.VirtualScreenTop+30;
+    }
+    PositionProbe(w);
     PlayerProgress? finalProgress=null;
     w.Progress+=data=>finalProgress=data;
     w.Loaded+=async (_,_)=>{int result=0;
@@ -328,6 +361,7 @@ partial class PlayerWindow
         if(result==0)
         {
             var privacy=new PlayerWindow(new PlayerRequest(items,0,Path.GetFullPath("privacy"),Path.GetFullPath("captures"),Private:true,StartSeconds:4,Silent:true));
+            PositionProbe(privacy);
             int reports=0;
             privacy.Progress+=_=>reports++;
             try {

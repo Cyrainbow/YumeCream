@@ -41,6 +41,47 @@ static class BonusChecks
         Keep("partial move",(_,s,_)=>s.Episodes.Add(Clip("[02]")));
         Keep("OVA main",(_,s,_)=>{s.Series=s.Name=show+" OVA";s.Episodes=[Clip("[OVA]","","OVA")];});
 
+        // A seemingly untouched menu is ineligible for cleanup if it shares
+        // its path with the most recently played episode.
+        var collision=Pair();
+        var menu=Card("menu",Clip("[menu][01]","menu"));
+        var copy=Card("Other",Clip("[menu][01]","menu"));
+        var latest=copy.Episodes[0].Files[0];
+        latest.Path=Path.Combine(Path.GetDirectoryName(latest.Path)!,".",Path.GetFileName(latest.Path));
+        latest.Position=84;
+        latest.UpdatedUtc=DateTime.UtcNow;
+        collision.Seasons.AddRange([menu,copy]);
+        void Protected(LibraryState loaded,int passes,int seasons,string label){
+            var owners=loaded.Seasons.Where(x=>x.Id==menu.Id||x.Id==copy.Id).SelectMany(s=>s.Episodes).ToArray();
+            assert(loaded.FullClaimChecks==passes,$"{label} expected {passes} full checks, got {loaded.FullClaimChecks}");
+            assert(loaded.Seasons.Count==seasons&&owners.Length==2&&owners.All(e=>e.Files.Single().Problem==MediaPathClaims.Problem&&
+                PlaybackSelection.Confirmed(e)==null)&&PlaybackSelection.StartupTarget(loaded)==null,
+                label+" blocks both owners before automatic resume");
+        }
+        using(var db=new Store(Path.Combine(tmp,"startup-conflicts"))){
+            collision.Seasons[1].Manual=true;
+            db.Save(collision);
+            var untouched=db.LoadForStartup(out bool deferred);
+            Protected(untouched,1,4,"no eligible repair");
+            assert(!deferred&&untouched.BonusLayoutReviewed,"no-change review succeeds");
+            collision.Seasons[1].Manual=false;
+            db.Save(collision);
+            var backup=Path.Combine(tmp,"before-review.zip");
+            db.Backup(backup);
+            Protected(db.LoadForStartup(out deferred),2,3,"changed ownership rechecked");
+            assert(!deferred,"eligible repair succeeds");
+            Protected(db.LoadForStartup(out deferred),1,3,"already reviewed");
+            Protected(db.Restore(backup),1,4,"restore raw conflicting paths");
+            Protected(db.LoadForStartup(out deferred),2,3,"repair after restore");
+        }
+        string conflictRoot=Path.Combine(tmp,"startup-blocked");
+        using(var db=new Store(conflictRoot)){
+            db.Save(collision);
+            File.WriteAllText(Path.Combine(conflictRoot,"backups"),"blocked");
+            Protected(db.LoadForStartup(out bool deferred),1,4,"fresh snapshot after repair failure");
+            assert(deferred,"failed repair deferred");
+        }
+
         var state=Pair();
         state.Seasons.Add(Card("menu",Clip("[menu][01]","menu")));
         state.Seasons.Add(Card("FLACx2",Clip("[OVA]","","OVA")));

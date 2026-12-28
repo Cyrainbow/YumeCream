@@ -7,7 +7,6 @@ namespace AnimeDesk;
 
 public sealed partial class MetadataHub
 {
-    internal Action? ConnectionChanged {get;set;}
     static SharpText Hint(string text) => Txt(text,13,"Muted",false,true).Pad(0,5,0,6);
     static SharpText Title(string text) => Txt(text,19,"Text",true).Pad(0,10,0,12);
 
@@ -39,17 +38,21 @@ public sealed partial class MetadataHub
         return win;
     }
 
-    FrameworkElement Switch(string label,bool value,Action<bool> set)
+    FrameworkElement Switch(string label,MetadataOption setting)
     {
-        return Ui.SwitchControl(label,value,b=>{set(b);save();});
+        var box=Ui.SwitchControl(label,network.Enabled(setting));
+        box.Click+=(_,_)=>{
+            if(!network.SetOption(setting,box.IsChecked==true,jobs.Automatic))
+                box.IsChecked=network.Enabled(setting);
+        };
+        return box;
     }
 
     void Bulk(bool force,bool fromLibrary=false)
     {
         if(P.Offline){toast("当前为完全离线，可在网络设置中切换。");return;}
-        var targets=state.Seasons.Where(BgmMerge.BatchEligible)
-            .Where(x=>force?x.BangumiId>0:BgmMerge.Missing(x,root)).ToList();
-        if(targets.Count==0){var note=force?"还没有匹配的季度。":"没有需要补全的番剧。";SetStatus(note);if(fromLibrary)toast(note);return;}
+        var targets=network.Preview(force);
+        if(targets.Count==0){var note=force?"还没有匹配的季度。":"没有需要补全的番剧。";jobs.SetStatus(note);if(fromLibrary)toast(note);return;}
         var prompt=Dialog(force?"刷新已有资料":"补全缺失资料",535,450);
         var list=Stack();
         int shown=0;
@@ -76,53 +79,38 @@ public sealed partial class MetadataHub
         outer.Children.Add(top);outer.Children.Add(footer);outer.Children.Add(Scroll(list));
         prompt.Content=outer;
         if(prompt.ShowDialog()==true)
-            _=RunAsync(ct=>BatchAsync(targets,force,false,ct));
+            _=jobs.RunAsync(ct=>jobs.BatchAsync(targets,force,false,ct));
     }
 
     public FrameworkElement NetworkSettings()
     {
         var mode=new WrapPanel();
-        var address=Field(P.ProxyEndpoint);
+        var address=Field(network.ProxyAddress);
         address.MaxLength=255;
         address.ToolTip="HTTP、HTTPS 或 SOCKS5，地址中不含用户名或密码";
-        var message=Hint(statusText);
+        var message=Hint(Activity);
         var cancel=Btn("停止",Cancel);
         var actions=new StackPanel();
-        FrameworkElement AutomaticSwitch(string title,bool enabled,Action<bool> set) =>
-            Switch(title,enabled,b=>{set(b);if(!b && automaticJob)Cancel();});
         var switches=Stack(
             ImportModes(),
-            AutomaticSwitch("自动更新放送日历",P.AutoCalendar,b=>P.AutoCalendar=b),
-            AutomaticSwitch("自动更新当季发现",P.AutoDiscovery,b=>P.AutoDiscovery=b));
+            Switch("自动更新放送日历",MetadataOption.Calendar),
+            Switch("自动更新当季发现",MetadataOption.Discovery));
         var notices=Stack(
-            Switch("本地发现新视频",P.NotifyLocal,b=>P.NotifyLocal=b),
-            Switch("今日有放送安排",P.NotifyAiring,b=>P.NotifyAiring=b),
-            Switch("即将完结",P.NotifyFinale,b=>P.NotifyFinale=b));
+            Switch("本地发现新视频",MetadataOption.NewFile),
+            Switch("今日有放送安排",MetadataOption.Airing),
+            Switch("即将完结",MetadataOption.Finale));
         var pending=new StackPanel();
         var count=Hint("");
         var apply=Btn("保存代理",()=>{
             if(!ApplyAddress())return;
-            SetStatus("代理仅对本应用生效。");
+            jobs.SetStatus("代理仅对本应用生效。");
         });
         var proxy=Stack(Hint("输入代理地址，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"),
             Pair(address,apply.Pad(10,0,0,0)));
         bool ApplyAddress()
         {
-            if(P.Offline || P.ProxyMode!="自定义")return true;
-            string value=address.Text.Trim();
-            if(!value.Contains("://"))value="http://"+value;
-            if(!BangumiClient.ValidProxy(value))
-            {
-                SetStatus("请检查代理地址和端口，不要在地址中填写密码。");return false;
-            }
-            if(P.ProxyEndpoint!=value)
-            {
-                Cancel();
-                P.ProxyEndpoint=value;
-                ConnectionChanged?.Invoke();
-                save();
-            }
-            address.Text=value;
+            if(!network.ApplyProxy(address.Text))return false;
+            if(network.ShowProxy)address.Text=network.ProxyAddress;
             return true;
         }
 
@@ -132,16 +120,14 @@ public sealed partial class MetadataHub
             foreach(var kind in new[]{"系统","直连","自定义","完全离线"})
             {
                 var label=kind switch{"系统"=>"跟随系统","直连"=>"直接连接","自定义"=>"自定义代理",_=>kind};
-                var active=(P.Offline?"完全离线":P.ProxyMode)==kind;
+                var active=network.Mode==kind;
                 mode.Children.Add(Btn(label,()=>{
                     if(active)return;
-                    P.Offline=kind=="完全离线";
-                    if(!P.Offline)P.ProxyMode=kind;
-                    Cancel();ConnectionChanged?.Invoke();save();DrawMode();
-                    SetStatus(P.Offline?"已停止联网任务，仍可查看本地资料。":P.ProxyMode=="自定义"?"保存有效的代理地址后再连接。":"已切换连接方式。");
+                    network.ChooseMode(kind);
+                    DrawMode();
                 },"",active?"selected":"").Pad(0,3,7,4));
             }
-            proxy.Visibility=P.ProxyMode=="自定义"&&!P.Offline?Visibility.Visible:Visibility.Collapsed;
+            proxy.Visibility=network.ShowProxy?Visibility.Visible:Visibility.Collapsed;
             switches.IsEnabled=!P.Offline;
             notices.Children[1].IsEnabled=notices.Children[2].IsEnabled=!P.Offline;
         }
@@ -157,21 +143,20 @@ public sealed partial class MetadataHub
         int visible=20;
         void Status()
         {
-            message.Text=statusText;
-            message.Visibility=string.IsNullOrWhiteSpace(statusText)?Visibility.Collapsed:Visibility.Visible;
-            cancel.Visibility=job!=null?Visibility.Visible:Visibility.Collapsed;
-            actions.IsEnabled=!P.Offline && job==null;
-            if(job!=null)return;
-            var eligible=state.Seasons.Where(BgmMerge.BatchEligible).ToList();
-            count.Text=$"已匹配 {eligible.Count(x=>x.BangumiId>0)} / {eligible.Count} 季　·　待确认 {eligible.Count(x=>x.NeedsMatch)} 季";
+            message.Text=Activity;
+            message.Visibility=string.IsNullOrWhiteSpace(Activity)?Visibility.Collapsed:Visibility.Visible;
+            cancel.Visibility=Busy?Visibility.Visible:Visibility.Collapsed;
+            actions.IsEnabled=!P.Offline && !Busy;
+            if(Busy)return;
+            var page=network.PendingPage(visible);
+            count.Text=page.Summary;
             pending.Children.Clear();
-            var waiting=eligible.Where(x=>x.NeedsMatch).Take(visible+1).ToList();
-            foreach(var s in waiting.Take(visible))
+            foreach(var s in page.Pending)
                 pending.Children.Add(Pair(Txt(s.Name,14),Btn("手动匹配",()=>Match(s),"","plain")));
-            if(waiting.Count>visible)pending.Children.Add(Btn("查看更多",()=>{visible+=20;Status();},"","plain"));
+            if(page.More)pending.Children.Add(Btn("查看更多",()=>{visible+=20;Status();},"","plain"));
         }
-        body.Loaded+=(_,_)=>{StatusChanged-=Status;StatusChanged+=Status;Status();};
-        body.Unloaded+=(_,_)=>StatusChanged-=Status;
+        body.Loaded+=(_,_)=>{jobs.StatusChanged-=Status;jobs.StatusChanged+=Status;Status();};
+        body.Unloaded+=(_,_)=>jobs.StatusChanged-=Status;
         DrawMode();Status();
         return body.Pad(0,0,12,10);
     }

@@ -1,4 +1,3 @@
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,9 +15,9 @@ public sealed partial class PlayerWindow
     readonly DispatcherTimer _mouseTimer=new() { Interval=TimeSpan.FromMilliseconds(260) };
     readonly DispatcherTimer _holdTimer=new() {Interval=TimeSpan.FromMilliseconds(290)};
     SeekPreview? _preview;
-    bool _visible=true,_dragSeek,_dragMoved,_full,_cinema,_pip,_wasTop,_boost,_wasMax;
+    bool _visible=true,_dragSeek,_dragMoved,_full,_cinema,_boost,_wasMax;
     Point? _press;
-    Rect _beforePip,_beforeFull;
+    Rect _beforeFull;
     WindowState _beforeCinema;
     int _previewSecond=-1;
     int _subtitleRoom=-1;
@@ -28,41 +27,38 @@ public sealed partial class PlayerWindow
     struct MonitorRect { public int Left,Top,Right,Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     struct MonitorInfo { public int cbSize; public MonitorRect Monitor,Work; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MinMaxInfo { public System.Drawing.Point Reserved,MaxSize,MaxPosition,MinTrackSize,MaxTrackSize; }
     [DllImport("user32.dll")] static extern nint MonitorFromWindow(nint h, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(nint h, ref MonitorInfo info);
     [DllImport("user32.dll")] static extern bool GetClientRect(nint hwnd, out MonitorRect rect);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint hwnd,nint other,int x,int y,int width,int height,uint flags);
-    [DllImport("gdi32.dll")] static extern nint CreatePolygonRgn(System.Drawing.Point[] points,int count,int mode);
-    [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
-    [DllImport("user32.dll")] static extern int SetWindowRgn(nint hwnd,nint region,bool redraw);
-    (int width,int height,double radius) _shape;
     readonly WindowChrome _chrome = new() {
         CaptionHeight=0, UseAeroCaptionButtons=false, ResizeBorderThickness=new Thickness(10),
-        // Keep WPF from applying its own ordinary round-rect region.
+        // Let Windows own the frame and corners. A second region exposes the glass over mpv.
         GlassFrameThickness=new Thickness(1),CornerRadius=new CornerRadius(0)
     };
 
-    // mpv paints a separate child HWND. Clip its parent to the same outline
-    // used by WPF, in physical pixels, without compositing video in software.
-    void ShapeWindow(nint handle,int width,int height,double radius)
+    static bool ReadMonitor(nint hwnd,out MonitorInfo info)
     {
-        if(_shape==(width,height,radius))return;
-        _shape=(width,height,radius);
-        if(radius<=0){SetWindowRgn(handle,0,true);return;}
-        var path=SoftBorder.Outline(new(width,height),radius)
-            .GetFlattenedPathGeometry(.15,ToleranceType.Absolute).Figures[0];
-        var points=new List<System.Drawing.Point>();
-        void Append(Point p)=>points.Add(new((int)Math.Round(p.X),(int)Math.Round(p.Y)));
-        Append(path.StartPoint);
-        foreach(var segment in path.Segments)
-        {
-            if(segment is LineSegment line) Append(line.Point);
-            if(segment is PolyLineSegment poly)foreach(var p in poly.Points)Append(p);
-        }
-        var region=CreatePolygonRgn(points.ToArray(),points.Count,1);
-        if(region!=0 && SetWindowRgn(handle,region,true)!=0)return; // Windows owns it now.
-        if(region!=0)DeleteObject(region);
-        SetWindowRgn(handle,0,true);
+        info=new MonitorInfo {cbSize=Marshal.SizeOf<MonitorInfo>()};
+        return GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info);
+    }
+    // The video and controls fill the client, including what would normally be
+    // the non-client frame. Keep maximized playback inside the work area.
+    nint MaximizeBounds(nint hwnd,int msg,nint wParam,nint lParam,ref bool handled)
+    {
+        const int WM_GETMINMAXINFO=0x24;
+        if(msg!=WM_GETMINMAXINFO || _full || !ReadMonitor(hwnd,out var info))return 0;
+        var limits=Marshal.PtrToStructure<MinMaxInfo>(lParam);
+        var area=info.Work;
+        limits.MaxPosition=new(area.Left-info.Monitor.Left,area.Top-info.Monitor.Top);
+        limits.MaxSize=new(area.Right-area.Left,area.Bottom-area.Top);
+        var dpi=VisualTreeHelper.GetDpi(this);
+        limits.MinTrackSize=new((int)Math.Ceiling(MinWidth*dpi.DpiScaleX),(int)Math.Ceiling(MinHeight*dpi.DpiScaleY));
+        Marshal.StructureToPtr(limits,lParam,false);
+        handled=true;
+        return 0;
     }
 
     static bool InView(double x,double y)=>x>=SystemParameters.VirtualScreenLeft-50 && y>=SystemParameters.VirtualScreenTop-25 &&
@@ -70,7 +66,7 @@ public sealed partial class PlayerWindow
         y<SystemParameters.VirtualScreenTop+SystemParameters.VirtualScreenHeight-100;
     void SaveBounds()
     {
-        if(_pip || _full || _cinema || WindowState!=WindowState.Normal || !InView(Left,Top))return;
+        if(_full || _cinema || WindowState!=WindowState.Normal || !InView(Left,Top))return;
         _prefs.Width=Width;_prefs.Height=Height;_prefs.Left=Left;_prefs.Top=Top;
     }
     void Align()
@@ -79,27 +75,23 @@ public sealed partial class PlayerWindow
         var handle=new WindowInteropHelper(this).Handle;
         if(!GetClientRect(handle,out var rect) || rect.Right<30 || rect.Bottom<30)return;
         var topLeft=PointToScreen(new Point(0,0));
-        bool rounded=WindowState==WindowState.Normal && !_full;
-        var radius=rounded?(_pip?Design.Group:Design.Sheet):0;
-        var scale=VisualTreeHelper.GetDpi(this).DpiScaleX;
-        ShapeWindow(handle,rect.Right,rect.Bottom,radius*scale);
-        _ui.SetRadius(Math.Max(0,radius-5));
-        int pad=rounded?(int)Math.Round(5*scale):0;
+        // Only the transparent controls are inset, leaving the resize edges accessible.
+        bool inset=WindowState==WindowState.Normal && !_full;
+        _ui.SetRadius(inset?Design.Tile:0);
+        int pad=inset?(int)Math.Round(5*VisualTreeHelper.GetDpi(this).DpiScaleX):0;
         SetWindowPos(new WindowInteropHelper(_ui).Handle,0,(int)topLeft.X+pad,(int)topLeft.Y+pad,rect.Right-2*pad,rect.Bottom-2*pad,0x14);
-        _ui.SetMode(_full,_pip);
+        _ui.SetMode(_full);
         if(_loaded && !_dragSeek) Dispatcher.InvokeAsync(()=>{ if(!_closed) { PaintProgress(); FitSubtitles(); } });
     }
     void Fullscreen()
     {
         ClosePanel();
-        if(_pip) Picture();
         if(_cinema)Cinema();
         if(!_full)
         {
             SaveBounds();_wasMax=WindowState==WindowState.Maximized;
             var hwnd=new WindowInteropHelper(this).Handle;
-            var info=new MonitorInfo {cbSize=Marshal.SizeOf<MonitorInfo>()};
-            if(!GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info))return;
+            if(!ReadMonitor(hwnd,out var info))return;
             WindowState=WindowState.Normal;
             _beforeFull=new(Left,Top,Width,Height);
             _full=true;
@@ -119,7 +111,6 @@ public sealed partial class PlayerWindow
     void Apply(Rect r) {Left=r.Left;Top=r.Top;Width=r.Width;Height=r.Height;}
     void Cinema()
     {
-        if(_pip) Picture();
         if(_full) Fullscreen();
         if(!_cinema)
         {
@@ -130,37 +121,11 @@ public sealed partial class PlayerWindow
         else {_cinema=false;WindowState=_beforeCinema;}
         ShowControls();
     }
-    void Picture()
-    {
-        ClosePanel();
-        if(_full)Fullscreen();
-        if(_cinema) Cinema();
-        if(!_pip)
-        {
-            SaveBounds(); _wasMax=WindowState==WindowState.Maximized;
-            WindowState=WindowState.Normal;
-            _beforePip=new(Left,Top,Width,Height);_pip=true;
-            _wasTop=Topmost;Topmost=true;
-            MinWidth=216;MinHeight=128;
-            var dpi=VisualTreeHelper.GetDpi(this);
-            var info=new MonitorInfo{cbSize=Marshal.SizeOf<MonitorInfo>()};
-            GetMonitorInfo(MonitorFromWindow(new WindowInteropHelper(this).Handle,2),ref info);
-            Apply(new Rect(info.Work.Right/dpi.DpiScaleX-420,info.Work.Bottom/dpi.DpiScaleY-252,400,225));
-        }
-        else
-        {
-            _pip=false;Topmost=_wasTop;
-            MinWidth=480;MinHeight=285;
-            Apply(_beforePip);
-            if(_wasMax)WindowState=WindowState.Maximized;
-        }
-        Align();ShowControls();
-        PictureInPictureChanged?.Invoke(_pip);
-    }
-
     void Wire()
     {
         WindowChrome.SetWindowChrome(this,_chrome);
+        // EnsureHandle can initialize the HWND before the visual is connected.
+        SourceInitialized+=(_,_)=>HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(MaximizeBounds);
         _ui.Scene.SizeChanged+=(_,_)=>{
             if(_menu!="")PositionMenu();
             if(_loaded && !_dragSeek)FitSubtitles();
@@ -186,9 +151,7 @@ public sealed partial class PlayerWindow
         _ui.ListButton.Click+=(_,_)=>Menu("选集");
         _ui.OptionsButton.Click+=(_,_)=>Menu("播放设置");
         _ui.FullButton.Click+=(_,_)=>Fullscreen();
-        _ui.PipPlay.Click+=(_,_)=>TogglePause();
-        _ui.PipBack.Click+=(_,_)=>Picture();
-        _ui.PipClose.Click+=(_,_)=>Close();
+        _ui.MiniButton.Click+=(_,_)=>RequestMini();
         _ui.Seek.MouseLeftButtonDown+=(_,e)=>{
             if(!_loaded || _duration<=0)return;
             ClosePanel();_dragSeek=true;
@@ -222,13 +185,13 @@ public sealed partial class PlayerWindow
         };
         _ui.MouseLeftButtonDown+=(_,e)=>{
             if(_ui.CaptureThumb.IsMouseOver || _ui.ShotViewer.IsVisible)return;
-            if(_ui.Bar.IsMouseOver||_ui.PipBar.IsMouseOver||_ui.Panel.IsMouseOver)return;
+            if(_ui.Bar.IsMouseOver||_ui.Panel.IsMouseOver)return;
             _ui.Activate();
             if(_menu!=""){ClosePanel();return;}
-            if(e.ClickCount==2 && (_prefs.MouseFull || _pip))
+            if(e.ClickCount==2 && _prefs.MouseFull)
             {
                 _mouseTimer.Stop();_press=null;
-                if(_pip)Picture();else Fullscreen();
+                Fullscreen();
                 return;
             }
             _press=_ui.PointToScreen(e.GetPosition(_ui));_dragMoved=false;
@@ -242,7 +205,7 @@ public sealed partial class PlayerWindow
         };
         _ui.Scene.LostMouseCapture+=(_,_)=>_press=null;
         _mouseTimer.Tick+=(_,_)=>{_mouseTimer.Stop();TogglePause();};
-        _ui.MouseRightButtonUp+=(_,_)=>{if(_ui.ShotViewer.IsVisible)return;if(_pip) Picture(); else Menu("播放设置");};
+        _ui.MouseRightButtonUp+=(_,_)=>{if(_ui.ShotViewer.IsVisible)return;Menu("播放设置");};
         _ui.MouseWheel+=(_,e)=>{if(!_ui.ShotViewer.IsVisible && _prefs.WheelVolume && !_ui.Panel.IsMouseOver && _loaded)Volume(_prefs.Volume+Math.Sign(e.Delta)*5);};
         _ui.DragOver+=(_,e)=>e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
         _ui.Drop+=(_,e)=>{
@@ -316,7 +279,6 @@ public sealed partial class PlayerWindow
             if(DismissCaptureUi()){e.Handled=true;return;}
             if(_binding!="") { _binding=""; Notify("已取消快捷键修改"); }
             else if(_menu!="")ClosePanel();
-            else if(_pip)Picture();
             else if(_full)Fullscreen();
             else if(_cinema)Cinema();
             else Close();
@@ -341,7 +303,7 @@ public sealed partial class PlayerWindow
             case "快进": _held=e.Key;_holdTimer.Start(); break;
             case "提高音量":Volume(_prefs.Volume+5);break;
             case "降低音量":Volume(_prefs.Volume-5);break;
-            case "静音":Core.Set("mute",_prefs.Muted=!_prefs.Muted);Notify(_prefs.Muted?"已静音":"已取消静音");break;
+            case "静音":Core.Set("mute",_prefs.Muted=!Core.Flag("mute"));Notify(_prefs.Muted?"已静音":"已取消静音");break;
             case "全屏":Fullscreen();break;
             case "字幕开关":ToggleSub();break;
             case "上一集":Play(_index-1);break;
@@ -352,7 +314,7 @@ public sealed partial class PlayerWindow
             case "降低倍速":SetSpeed(_speed-.1);break;
             case "提高倍速":SetSpeed(_speed+.1);break;
             case "正常速度":SetSpeed(1);break;
-            case "画中画":Picture();break;
+            case "画中画":RequestMini();break;
         }
     }
     static string KeyText(KeyEventArgs e) =>
@@ -375,7 +337,7 @@ public sealed partial class PlayerWindow
     void Fade(bool on)
     {
         FitSubtitles();
-        foreach(var view in new UIElement[]{_ui.Bar,_ui.Header,_ui.PipBar})
+        foreach(var view in new UIElement[]{_ui.Bar,_ui.Header})
         {
             view.IsHitTestVisible=on;
             view.BeginAnimation(OpacityProperty,new DoubleAnimation(on?1:0,TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation?170:0)));
@@ -387,7 +349,7 @@ public sealed partial class PlayerWindow
         if(!_loaded || _closed || _mpv==null) return;
         var codec=Core.Get("current-tracks/sub/codec");
         var pos=(int)_track.Position;
-        if(codec is "subrip" or "srt" or "webvtt" or "mov_text" or "text" && _track.Position==100 && _visible && !_pip)
+        if(codec is "subrip" or "srt" or "webvtt" or "mov_text" or "text" && _track.Position==100 && _visible )
             pos-=Math.Min(48,(int)Math.Ceiling((_ui.MenuBottom-8)*100/Math.Max(1,_ui.Scene.ActualHeight)));
         if(_subtitleRoom==pos && (int)Core.Number("sub-pos")==pos)return;
         Core.Set("sub-pos",_subtitleRoom=pos);

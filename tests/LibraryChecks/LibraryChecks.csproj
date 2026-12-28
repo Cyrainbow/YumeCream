@@ -4,10 +4,15 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);LIBRARY_CHECKS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Models.cs" Link="Models.cs"/>
+    <Compile Include="../../src/Network/ProxyOptions.cs"/>
+    <Compile Include="../../src/Coordination/*.cs" LinkBase="Coordination"/>
+    <Compile Include="../../src/Presentation/*.cs" LinkBase="Presentation"/>
     <Compile Include="../../src/Library/*.cs" LinkBase="Library"/>
+    <Compile Include="../../src/Playback/PlaybackContracts.cs;../../src/PlaybackHost/PlaybackQueue.cs;../../src/PlaybackHost/WatchRecorder.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
   </ItemGroup>
 </Project>

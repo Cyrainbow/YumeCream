@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace AnimeDesk;
@@ -14,7 +13,7 @@ public sealed partial class PlayerWindow : Window
 {
     public event Action<PlayerProgress>? Progress;
     public event Action<PlayerCapture>? Captured;
-    public event Action<bool>? PictureInPictureChanged;
+    internal event Action? MediaReady;
     readonly PlayerRequest _request;
     readonly PlayerPrefs _prefs;
     readonly SeasonTrack _track;
@@ -28,16 +27,23 @@ public sealed partial class PlayerWindow : Window
     int _index;
     PlayerItem Current => _request.Items[_index];
     string _session = "";
-    long _entry, _activeEntry;
+    readonly PlaybackEvents _events=new();
     bool _opening, _loaded, _closed, _ended, _recovery, _paused=true, _discontinuity, _hasSample, _hasVideo;
     double? _seekTarget;
     double _duration, _current, _start, _speed=1, _reportedAt, _flushedAt, _readyAt;
     double Now => _time.Elapsed.TotalSeconds;
 
-    public PlayerWindow(PlayerRequest request)
+    readonly Func<PlayerItem,CancellationToken,Task<IDisposable>>? _acquire;
+    IDisposable? _mediaLease;
+
+    public PlayerWindow(PlayerRequest request):this(request,null){}
+    internal PlayerWindow(PlayerRequest request,Func<PlayerItem,CancellationToken,Task<IDisposable>>? acquire)
     {
+        _acquire=acquire;
         if(request.Index<0 || request.Index>=request.Items.Count) throw new ArgumentException("无可播放剧集");
         _request=request;
+        _holdForReturn=request.Hold;
+        _speed=Math.Clamp(request.Rate,.25,4);
         _prefs=PlayerPrefs.Read(request.DataRoot);
         _index=request.Index;
         string key=string.IsNullOrEmpty(request.SeasonKey)?Current.Title:request.SeasonKey;
@@ -72,25 +78,37 @@ public sealed partial class PlayerWindow : Window
         WireCaptureUi();
     }
 
+    internal bool StartFailed {get;private set;}
     void Start(object sender,RoutedEventArgs e)
     {
-        if(_mpv!=null || _closed) return;
-        _ui.Owner=this;
-        Design.ZoomChanged+=ZoomControls;
-        _ui.Show();
-        Align();
+        if(_mpv!=null || _closed || StartFailed) return;
         try
         {
+            _ui.Owner=this;
+            Design.ZoomChanged+=ZoomControls;
+            _ui.Show();
+            if(_closed)return;
+            Align();
             _mpv=new MpvClient(new WindowInteropHelper(this).Handle,_prefs.Software,_request.Silent);
             Core.Set("volume",_prefs.Volume);
-            Core.Set("mute",_prefs.Muted);
+            Core.Set("mute",_request.StartMuted||_prefs.Muted);
+            if(_request.StartMuted&&!Core.Flag("mute"))
+                throw new InvalidOperationException("未能确认静音，已停止播放。");
             _tick.Start();
             Play(_index,_request.StartSeconds);
         }
         catch(Exception ex)
         {
-            DialogFrame.Alert(this,"无法启动内置播放器。\n"+ex.Message,"无法播放");
-            Close();
+            StartFailed=true;
+            _tick.Stop();
+            var old=_mpv;_mpv=null;
+            old?.Dispose();
+            // Let WPF finish attaching the native frame before closing it.
+            _=Dispatcher.InvokeAsync(()=>{
+                if(_closed)return;
+                try{DialogFrame.Alert(this,"无法启动内置播放器。\n"+ex.Message,"无法播放");}
+                finally{if(!_closed)Close();}
+            });
         }
     }
 
@@ -105,14 +123,17 @@ public sealed partial class PlayerWindow : Window
         if(_closed || e.Cancel) return;
         _closed=true;
         Design.ZoomChanged-=ZoomControls;
-        _tick.Stop();_mouseTimer.Stop();_holdTimer.Stop();_load.Cancel();_load.Dispose();
-        _preview?.Dispose();
-        if(_loaded && !_ended) Sample(true);
-        SaveBounds();
-        SavePreferences();
-        if(_ui.IsLoaded) _ui.Close();
-        var old=_mpv;_mpv=null;
-        old?.Dispose();
+        try{
+            _tick.Stop();_mouseTimer.Stop();_holdTimer.Stop();_load.Cancel();_load.Dispose();
+            _preview?.Dispose();
+            if(_loaded && !_ended) Sample(true);
+            if(_mpv!=null&&!StartFailed){SaveBounds();SavePreferences();}
+        }
+        finally{
+            var old=_mpv;_mpv=null;
+            try{_ui.Close();}
+            finally{try{old?.Dispose();}finally{_mediaLease?.Dispose();_mediaLease=null;}}
+        }
     }
     void SavePreferences()
     {
@@ -138,7 +159,8 @@ public sealed partial class PlayerWindow : Window
         _load.Cancel();_load.Dispose();_load=new();
         _preview?.Dispose();_preview=null;
         _index=index;
-        _session=Guid.NewGuid().ToString("N");
+        if(_handoff?.FileId!=Current.Id)_handoff=null;
+        _session=_handoff?.SessionId??Guid.NewGuid().ToString("N");
         _start=Math.Max(0,start??_resume.GetValueOrDefault(index,Current.ResumeSeconds));
         _duration=_current=0;
         _loaded=_ended=_recovery=_hasSample=_discontinuity=_choosingFrame=false;_paused=true;
@@ -149,7 +171,7 @@ public sealed partial class PlayerWindow : Window
         _ui.NextButton.IsEnabled=index+1<_request.Items.Count;
         _ui.Elapsed.Text="正在打开…";
         _ui.Seek.IsEnabled=false;
-        _ui.PlayButton.Content=_ui.PipPlay.Content="\uE768";
+        _ui.PlayButton.Content="\uE768";
         DrawLine(0);
         _ui.Frame.Source=null;
         _manualSubtitle=false;
@@ -157,28 +179,41 @@ public sealed partial class PlayerWindow : Window
         ShowControls();
         BeginLoad();
     }
-    void BeginLoad()
+    async void BeginLoad()
     {
-        _entry=0;
+        _events.Expect(null);
         _opening=true;
+        var token=_load.Token;
         try
         {
             Core.Set("pause",true);
+            if(_mediaLease!=null){
+                Core.Command("stop");
+                _mediaLease.Dispose();_mediaLease=null;
+            }
+            if(_acquire!=null){
+                var lease=await _acquire(Current,token);
+                if(_closed||token.IsCancellationRequested){lease.Dispose();return;}
+                _mediaLease=lease;
+            }
             Core.Set("hwdec",_prefs.Software || _recovery?"no":"auto");
-            Core.Set("sid","auto");Core.Set("aid","auto");
+            Core.Set("sid","auto");Core.Set("aid",_holdForReturn?"no":"auto");
+            if(_holdForReturn&&(!Core.Flag("pause")||Core.Get("aid")!="no"))
+                throw new InvalidOperationException("无法安全恢复暂停状态。");
             Core.Set("sub-visibility",!_track.SubtitleHidden);
             Core.Set("speed",_speed);
             Core.Set("sub-scale",_track.Scale);
             Core.Set("sub-delay",_track.Delay);
             Core.Set("sub-pos",_track.Position);
-            _entry=Core.Load(Current.Path);
+            _events.Expect(Core.Load(Current.Path));
         }
-        catch(Exception ex){ Failed(ex.Message); }
+        catch(Exception ex){if(!_closed&&!token.IsCancellationRequested)Failed(ex.Message);}
     }
     void Failed(string message)
     {
         if(_loaded) Sample(true);
         _opening=_loaded=_choosingFrame=false;
+        _mediaLease?.Dispose();_mediaLease=null;
         _load.Cancel();
         _preview?.Dispose();_preview=null;
         CancelSeekDrag();
@@ -186,7 +221,7 @@ public sealed partial class PlayerWindow : Window
         _ui.Elapsed.Text="无法播放";
         _paused=true;
         RefreshCaptureUi();
-        _ui.PlayButton.Content=_ui.PipPlay.Content="\uE768";
+        _ui.PlayButton.Content="\uE768";
         ShowControls();
         Notify(message,12);
     }
@@ -197,62 +232,62 @@ public sealed partial class PlayerWindow : Window
         _duration=Core.Number("duration");
         _hasVideo=Enumerable.Range(0,(int)Core.Number("track-list/count"))
             .Any(i=>Core.Get($"track-list/{i}/type")=="video");
-        SelectPreferred(true);
+        if(!_holdForReturn)SelectPreferred(true);
         SelectPreferred(false);
         _readyAt=_reportedAt=_flushedAt=Now;
         _current=0;
         if(_start>0 && (_duration<=0 || _start<_duration)) Seek(_start);
-        _paused=WindowState==WindowState.Minimized && _prefs.PauseMin;
+        _paused=_holdForReturn || (WindowState==WindowState.Minimized && _prefs.PauseMin);
         Core.Set("pause",_paused);
         _ui.Seek.IsEnabled=_duration>0;
         PaintProgress();
         if(_menu is "字幕" or "音轨") Menu(_menu,true);
         _=LoadSubtitles(Current.Path,_load.Token);
+        if(!_paused)MediaReady?.Invoke();
     }
 
-    void Tick()
+    void DispatchEvents()
     {
-        if(_closed || _mpv==null) return;
         for(int i=0;i<64;i++)
         {
             var evt=Core.Next();
-            if(evt.Id==MpvClient.Event.None) break;
-            if(evt.Id==MpvClient.Event.StartFile) _activeEntry=evt.Entry;
-            if(evt.Id==MpvClient.Event.FileLoaded && _opening && _activeEntry==_entry) Ready();
-            if(evt.Id==MpvClient.Event.EndFile && evt.Entry==_entry && evt.Reason==MpvClient.EndReason.Error)
+            if(evt.Id==MpvClient.Event.None)return;
+            switch(_events.Route(evt,_opening,_loaded,!_recovery&&!_prefs.Software))
             {
-                if(_opening && !_recovery && !_prefs.Software && evt.Error is -15 or -16)
-                {
+                case PlaybackEvents.Step.Ready: Ready();break;
+                case PlaybackEvents.Step.RetrySoftware:
                     _recovery=true;
                     BeginLoad();
-                    if(_opening) Notify("正在尝试软件解码");
-                }
-                else Failed("无法播放此视频。"+(evt.Error switch
-                {
-                    -13 => "请确认文件仍在原处且可以访问",
-                    -14 => "无法初始化音频输出",
-                    -15 => "无法初始化视频输出",
-                    -16 => "没有可播放的音频或视频轨道",
-                    -17 => "无法识别文件格式",
-                    _ => MpvClient.ErrorText(evt.Error)
-                }));
-                break;
-            }
-            if(!_loaded || _activeEntry!=_entry) continue;
-            if(evt.Id==MpvClient.Event.Seek) _discontinuity=true;
-            if(evt.Id==MpvClient.Event.Restart && _discontinuity && !Core.Flag("seeking"))
-            {
-                var pos=Core.Number("time-pos",-1);
-                if(pos>=0)
-                {
+                    if(_opening)Notify("正在尝试软件解码");
+                    return;
+                case PlaybackEvents.Step.Failed:
+                    Failed("无法播放此视频。"+(evt.Error switch
+                    {
+                        -13 => "请确认文件仍在原处且可以访问",
+                        -14 => "无法初始化音频输出",
+                        -15 => "无法初始化视频输出",
+                        -16 => "没有可播放的音频或视频轨道",
+                        -17 => "无法识别文件格式",
+                        _ => MpvClient.ErrorText(evt.Error)
+                    }));
+                    return;
+                case PlaybackEvents.Step.Seek: _discontinuity=true;break;
+                case PlaybackEvents.Step.Restart when _discontinuity&&!Core.Flag("seeking"):
+                    var pos=Core.Number("time-pos",-1);
+                    if(pos<0||!double.IsFinite(pos))break;
                     _current=pos;
                     _hasSample=true;
                     _seekTarget=null;
                     _reportedAt=Now;
                     _discontinuity=false;
-                }
+                    break;
             }
         }
+    }
+    void Tick()
+    {
+        if(_closed || _mpv==null) return;
+        DispatchEvents();
         if(_loaded)
         {
             double pos=Core.Number("time-pos",-1);
@@ -286,7 +321,7 @@ public sealed partial class PlayerWindow : Window
             PaintProgress();
         }
         if(Now>_hideNotice) _ui.Toast.Visibility=Visibility.Collapsed;
-        if(_loaded && _visible && !_ui.ShotViewer.IsVisible && Now-_moved>3 && !_dragSeek && _menu=="" && !_ui.Bar.IsMouseOver && !_ui.PipBar.IsMouseOver && !_ui.Header.IsMouseOver && _ui.Preview.Visibility!=Visibility.Visible)
+        if(_loaded && _visible && !_ui.ShotViewer.IsVisible && Now-_moved>3 && !_dragSeek && _menu=="" && !_ui.Bar.IsMouseOver && !_ui.Header.IsMouseOver && _ui.Preview.Visibility!=Visibility.Visible)
             HideControls();
 
         bool TryVideoRecovery()
@@ -340,6 +375,7 @@ public sealed partial class PlayerWindow : Window
         if(_opening)return;
         if(!_loaded){Play(_index);return;}
         if(_choosingFrame){ResumeFrameChoice();return;}
+        ResumeSoundIfRequested();
         if(_ended){Play(_index,0);return;}
         _paused=!Core.Flag("pause");
         Core.Set("pause",_paused);
@@ -365,8 +401,8 @@ public sealed partial class PlayerWindow : Window
             DrawLine(_duration>0?t/_duration:0);
             _ui.Elapsed.Text=ProgressText(t);
         }
-        _ui.PlayButton.Content=_ui.PipPlay.Content=_paused?"\uE768":"\uE769";
-        _ui.VolumeButton.Content=_prefs.Muted||_prefs.Volume==0?"\uE74F":"\uE767";
+        _ui.PlayButton.Content=_paused?"\uE768":"\uE769";
+        _ui.VolumeButton.Content=Core.Flag("mute")||_prefs.Volume==0?"\uE74F":"\uE767";
         _ui.SpeedButton.Content=_speed==1?"倍速":$"{_speed:0.##}×";
     }
     void DrawLine(double ratio)
@@ -412,16 +448,5 @@ public sealed partial class PlayerWindow : Window
         Core.Set("volume",_prefs.Volume);
         if(_menu!="音量")Notify($"音量   {_prefs.Volume:0}%");
         PaintProgress();
-    }
-    internal static BitmapImage ReadPicture(string path,int width=0)
-    {
-        using var stream=File.OpenRead(path);
-        var img=new BitmapImage();
-        img.BeginInit();img.CacheOption=BitmapCacheOption.OnLoad;
-        img.StreamSource=stream;
-        if(width>0)img.DecodePixelWidth=width;
-        img.EndInit();
-        img.Freeze();
-        return img;
     }
 }

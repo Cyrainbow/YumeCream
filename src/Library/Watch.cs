@@ -27,7 +27,10 @@ public partial class MediaFile
     public string Problem {get;set;} = "";
     public string Reason {get;set;} = "";
     public bool Pending {get;set;}
-    public string Fingerprint {get;set;} = "";
+    // Old JSON may omit the sample or explicitly store null / whitespace.
+    // Treat them alike. Missing evidence must never act as a wildcard.
+    [System.Diagnostics.CodeAnalysis.AllowNull]
+    public string Fingerprint {get;set=>field=string.IsNullOrWhiteSpace(value)?"":value;} = "";
     public long ModifiedTicks {get;set;}
 }
 
@@ -37,7 +40,7 @@ public sealed record Coverage(double Start,double End);
 /// media intervals for ONE cut. Statistics count elapsed wall time instead.</summary>
 public static class Watch
 {
-    const double AutoStartThreshold = 60;
+    internal const double AutoStartThreshold = 60;
 
     public static void Update(LibraryState state, Season season, Episode episode, MediaFile file,
         WatchSession session,double from,double to,double duration,double elapsedSeconds,bool privacy=false)
@@ -79,13 +82,20 @@ public static class Watch
 
     static double PriorRegularTime(LibraryState state,Season season)
     {
-        var eligible=season.Episodes.Where(episode=>episode.Kind=="正片")
-            .SelectMany(episode=>episode.Files.Where(file=>!file.Pending).Select(file=>(episode.Id,file.Id)))
+        var eligible=season.Episodes.Where(episode=>episode.Kind=="正片"&&!string.IsNullOrWhiteSpace(episode.Id))
+            .SelectMany(episode=>episode.Files.Where(file=>!file.Pending&&!string.IsNullOrWhiteSpace(file.Id))
+                .Select(file=>(Episode:episode.Id,File:file.Id)))
             .ToHashSet();
+        HashSet<string>? legacy=null;
         double elapsed=0;
         foreach(var entry in state.History){
             if(entry.SeasonId!=season.Id||entry.Round!=season.Round||entry.Seconds<=0||
-                !double.IsFinite(entry.Seconds)||!eligible.Contains((entry.EpisodeId,entry.FileId)))continue;
+                !double.IsFinite(entry.Seconds))continue;
+            if(string.IsNullOrEmpty(entry.EpisodeId)){
+                // Pending or detached copies also make an old file-only row ambiguous.
+                legacy??=eligible.Select(x=>x.File).Except(DuplicateVersionIds(season)).ToHashSet();
+                if(!legacy.Contains(entry.FileId))continue;
+            }else if(!eligible.Contains((entry.EpisodeId,entry.FileId)))continue;
             elapsed+=entry.Seconds;
             if(elapsed>=AutoStartThreshold)return AutoStartThreshold;
         }
@@ -105,8 +115,11 @@ public static class Watch
         intervals.RemoveRange(i,j-i);
         intervals.Insert(i,new(from,to));
     }
-    static IEnumerable<MediaFile> AllVersions(Episode episode) =>
+    internal static IEnumerable<MediaFile> AllVersions(Episode episode) =>
         episode.DetachedVersions is { } list ? episode.Files.Concat(list.Select(v=>v.File)) : episode.Files;
+
+    internal static HashSet<string> DuplicateVersionIds(Season season)=>season.Episodes.SelectMany(AllVersions)
+        .GroupBy(f=>f.Id).Where(g=>g.Skip(1).Any()).Select(g=>g.Key).ToHashSet();
 
     public static void MarkUnwatched(Episode episode)
     {

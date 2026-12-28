@@ -1,4 +1,4 @@
-# YumeCream 0.2.18 第三方声明
+# YumeCream 0.2.19 第三方声明
 
 自有代码采用 [GPL-3.0-only](LICENSE)，第三方材料保留原有版权和许可。
 

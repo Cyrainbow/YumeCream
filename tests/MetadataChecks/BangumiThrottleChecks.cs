@@ -20,7 +20,16 @@ internal static class BangumiThrottleChecks
             => ValueTask.FromException<int>(new IOException("simulated body read failure"));
     }
 
+    sealed class Clock : TimeProvider
+    {
+        long ticks;
+        public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+        public override long GetTimestamp()=>ticks;
+        internal void Advance(TimeSpan delta)=>ticks+=delta.Ticks;
+    }
+
     static HttpResponseMessage Ok() => new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+    static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
 
     static async Task<T> Failure<T>(Task request) where T : Exception
     {
@@ -152,5 +161,133 @@ internal static class BangumiThrottleChecks
             check(activeTask.IsCanceled && queued.IsCanceled && !client.NetworkFailed && client.RetryAfterUtc == default,
                 (reset ? "proxy reset" : "user cancellation") + " cancels work without triggering a cooldown");
         }
+        await Task.WhenAll(SearchCache(root,check),SubjectCache(root,check),CancelledLookup(root,check),FailedSearch(root,check));
+    }
+
+    static async Task SearchCache(string root,Action<bool,string> check)
+    {
+        int hits=0;
+        var settings=new Settings();
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client=new BangumiClient(root,settings,()=>new Fake(async (_,ct)=>{
+            Interlocked.Increment(ref hits);
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return Json("""{"data":[{"id":73,"name":"Orbit S","type":2}]}""");
+        }));
+        var time=new Clock();
+        var catalog=new BangumiCatalog(client,root){Clock=time};
+        using var stop=new CancellationTokenSource();
+        var first=catalog.SearchAsync("Orbit S",stop.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var second=catalog.SearchAsync("  ＯＲＢＩＴ　 s  ",default);
+        stop.Cancel();
+        await Failure<OperationCanceledException>(first);
+        release.SetResult();
+        var result=await second;
+        result[0].Name="changed";
+        result[0].Aliases.Clear();
+        result.Clear();
+        var again=await catalog.SearchAsync("Orbit S",default);
+        check(hits==1&&again is [{Name:"Orbit S",Aliases:["Orbit S"]}],
+            "equivalent searches share one request, cancel independently and return isolated copies");
+        await catalog.SearchAsync("Orbit S!",default);
+        await catalog.SearchAsync("Orbit S",default,offset:24);
+        await catalog.SearchAsync("Orbit S",default,tag:"music");
+        await catalog.SearchAsync("Orbit S",default,sort:"rank");
+        await catalog.SearchAsync("Orbit S",default,year:2025,quarter:1);
+        await catalog.SearchAsync("Orbit S",default,year:2025,quarter:2);
+        check(hits==7,"search keys distinguish punctuation, pages, tags, ordering and date ranges");
+        settings.Offline=true;
+        await Failure<OperationCanceledException>(catalog.SearchAsync("Orbit S",default));
+        await Failure<OperationCanceledException>(catalog.SearchAsync("different",default));
+        settings.Offline=false;
+        await Failure<ArgumentException>(catalog.SearchAsync("Ｃ：＼private＼video",default));
+        check(hits==7,"offline and private terms blocked before any cache or transport access");
+        client.Reset();
+        await catalog.SearchAsync("Orbit S",default);
+        await catalog.BoardAsync("cache-check",default);
+        await catalog.BoardAsync("cache-check",default);
+        check(hits==10,"proxy reset invalidates search cache and explicit board refresh stays fresh");
+        time.Advance(TimeSpan.FromMinutes(6));
+        await catalog.SearchAsync("Orbit S",default);
+        check(hits==11,"successful lookup expires on a monotonic clock");
+    }
+
+    static async Task SubjectCache(string root,Action<bool,string> check)
+    {
+        int subjects=0,requests=0;
+        using var client=new BangumiClient(root,new(),()=>new Fake((req,_)=>{
+            Interlocked.Increment(ref requests);
+            var response=req.RequestUri!.AbsolutePath switch{
+                "/v0/subjects/73"=>"""{"id":73,"name":"Orbit S","type":2}""",
+                "/v0/episodes"=>"""{"data":[{"type":0,"ep":1,"name":"Orbit"}]}""",
+                "/v0/subjects/73/characters"=>"[]",
+                "/v0/subjects/73/subjects"=>subjects==2?"{}":"""[{"id":72,"name":"Orbit","relation":"前传","type":2}]""",
+                _=>throw new InvalidOperationException("unexpected request")
+            };
+            if(req.RequestUri.AbsolutePath=="/v0/subjects/73")subjects++;
+            return Task.FromResult(Json(response));
+        }));
+        var time=new Clock();
+        var catalog=new BangumiCatalog(client,root){Clock=time};
+        var copies=await Task.WhenAll(catalog.LoadAsync(73,default),catalog.LoadAsync(73,default));
+        copies[0].Chapters.Clear();
+        copies[0].Related.Clear();
+        var cached=await catalog.LoadAsync(73,default);
+        check(requests==4&&copies[1].Related.Count==1&&cached.Chapters.Count==1&&cached.Related.Count==1,
+            "same ID shares a complete subject request without sharing mutable lists");
+        var partial=await catalog.LoadAsync(73,default,true);
+        var fresh=await catalog.LoadAsync(73,default);
+        check(subjects==3&&partial.Incomplete&&!fresh.Incomplete&&fresh.Related.Count==1,
+            "forced subject refresh bypasses completed requests and incomplete details never become sticky");
+        time.Advance(TimeSpan.FromMinutes(6));
+        await catalog.LoadAsync(73,default);
+        check(subjects==4,"cached details expire independently of persisted library metadata");
+    }
+
+    static async Task CancelledLookup(string root,Action<bool,string> check)
+    {
+        int hits=0;
+        var aborted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client=new BangumiClient(root,new(),()=>new Fake(async (_,ct)=>{
+            if(Interlocked.Increment(ref hits)==1){
+                using var reg=ct.Register(()=>aborted.TrySetResult());
+                await Task.Delay(Timeout.Infinite,ct);
+            }
+            return Json("""{"data":[]}""");
+        }));
+        var time=new Clock();
+        var catalog=new BangumiCatalog(client,root){Clock=time};
+        using var stop=new CancellationTokenSource();
+        var first=catalog.SearchAsync("Orbit",stop.Token);
+        stop.Cancel();
+        await Failure<OperationCanceledException>(first);
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await catalog.SearchAsync("Orbit",default);
+        await catalog.SearchAsync("Orbit",default);
+        check(hits==2&&!client.NetworkFailed,"last cancellation aborts transport, explicit retry reuses real empty response");
+        time.Advance(TimeSpan.FromSeconds(31));
+        await catalog.SearchAsync("Orbit",default);
+        check(hits==3,"confirmed empty response has a shorter lifetime");
+    }
+
+    static async Task FailedSearch(string root,Action<bool,string> check)
+    {
+        int hits=0;
+        using var client=new BangumiClient(root,new(),()=>new Fake((_,_)=>Task.FromResult(
+            Interlocked.Increment(ref hits) switch{
+                1=>throw new HttpRequestException(),
+                2=>Json("{}"),
+                _=>Json("""{"data":[{"id":9,"name":"Orbit","type":2}]}""")
+            })));
+        var catalog=new BangumiCatalog(client,root);
+        await Failure<HttpRequestException>(catalog.SearchAsync("Orbit",default));
+        await Failure<HttpRequestException>(catalog.SearchAsync("Orbit",default));
+        client.ClearNetworkFailure();
+        await Failure<InvalidDataException>(catalog.SearchAsync("Orbit",default));
+        var fresh=await catalog.SearchAsync("Orbit",default);
+        check(hits==3&&fresh is [{Id:9}],"disconnect and malformed response never become cached empty searches");
     }
 }

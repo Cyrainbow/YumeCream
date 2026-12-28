@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 
 namespace AnimeDesk;
@@ -87,11 +88,37 @@ public sealed partial class Store : IDisposable
         while(reader.Read())rows.Add((reader.GetString(0),reader.GetString(1)),reader.GetString(2));
         return rows;
     }
+    static bool ValidArchive(DetachedVersion? version)
+    {
+        if(version?.File is not {Id.Length:>0,Path:not null,Fingerprint:not null,Played:not null} file)return false;
+        if(file.ExcludedDuplicate)return file.Path!=""&&file.Overwritten==null;
+        if(file.Overwritten is not {} old)return file.Fingerprint!="";
+        if(file.Path!=""||string.IsNullOrWhiteSpace(old.Path)||old.Fingerprint!=file.Fingerprint)return false;
+        // An unverified original is history only. Never let an empty proof
+        // represent a live claim or authorize reattachment.
+        return file.Fingerprint!=""||file.ConfirmedReplacementPath==null&&file.PendingReplacement==null;
+    }
+
+    static LibraryState ReadHeader(string payload)
+    {
+        try{return Parse<LibraryState>(payload);}
+        catch(JsonException error)when(error.Path?.StartsWith("$.Prefs.Filters",StringComparison.Ordinal)==true){
+            // Recover only malformed filter values. All other fields must still
+            // pass normal deserialization and the existing structural checks.
+            if(JsonNode.Parse(payload) is not JsonObject root||root["Prefs"] is not JsonObject prefs)throw;
+            if(prefs["Filters"] is JsonObject filters){
+                foreach(var (key,value) in filters.ToArray())
+                    if(value?.GetValueKind()!=JsonValueKind.String)filters.Remove(key);
+            }else prefs.Remove("Filters");
+            return Parse<LibraryState>(root.ToJsonString());
+        }
+    }
+
     static LibraryState Decode(Dictionary<(string Kind,string Id),string> rows)
     {
         if(rows.Count==0)return new();
         if(!rows.TryGetValue(("library","main"),out var payload))throw new InvalidDataException("找不到有效的媒体库设置。");
-        var state=Parse<LibraryState>(payload);
+        var state=ReadHeader(payload);
         if(state.Prefs==null||state.Roots==null||state.Seasons==null||state.History==null||state.Captures==null||
             state.FolderRules==null||state.IgnoredPaths==null)throw new InvalidDataException("媒体库资料不完整。");
         foreach(var (key,json) in rows){
@@ -103,8 +130,8 @@ public sealed partial class Store : IDisposable
                     season.Aliases??=[];
                     season.Aliases.RemoveAll(string.IsNullOrWhiteSpace);
                     if(season.Name==null||season.Series==null||season.Tags==null||season.Collections==null||
-                       season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null)||
-                           e.DetachedVersions?.Any(v=>v?.File is not {Id.Length:>0,Path:not null,Fingerprint.Length:>0,Played:not null})==true))
+                       season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null||f.ExcludedDuplicate||f.Overwritten!=null)||
+                           e.DetachedVersions?.Any(v=>!ValidArchive(v))==true))
                         throw new InvalidDataException("季度资料不完整。");
                     state.Seasons.Add(season);break;
                 case "session":
@@ -115,6 +142,8 @@ public sealed partial class Store : IDisposable
                 default:throw new InvalidDataException("存在无法识别的数据类型，请检查应用版本。");
             }
         }
+        CaptureIdentity.FoldDuplicates(state.Captures);
+        MediaPathClaims.MarkConflicts(state);
         return state;
     }
     public LibraryState Load()

@@ -1,83 +1,37 @@
-using System.IO;
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
-using Microsoft.Win32;
 using static AnimeDesk.Ui;
 
 namespace AnimeDesk;
 internal sealed partial class Shell
 {
 
-    static readonly string[] Statuses=["未标记","想看","在看","看完","搁置","弃番"];
-    static readonly string[] Kinds=["正片","OVA","SP","剧场版","附加","特典","MMR","NCOP","NCED","OVA NCOP","OVA NCED","菜单","OVA 菜单","CD"];
-    static string EpisodeGroup(string type)=>type is "附加" or "特典" or "MMR" or "NCOP" or "NCED" or "OVA NCOP" or "OVA NCED" or "菜单" or "OVA 菜单" or "CD"?"附加内容":type;
-    static string ExtraHeading(string type)=>type switch{
-        "附加"=>"其他附加视频","MMR"=>"MMR 特典","NCOP"=>"无字幕片头","NCED"=>"无字幕片尾",
-        "OVA NCOP"=>"OVA 无字幕片头","OVA NCED"=>"OVA 无字幕片尾",_=>type
-    };
-    static string Label(Episode e)=>e.Kind=="正片"?$"第 {e.Number:0.##} 集":$"{e.Kind} {e.Number:0.##}";
-    static MediaFile? Best(Episode? e)=>e?.Files.OrderBy(f=>f.Problem!="").ThenBy(f=>f.Pending).ThenByDescending(f=>f.Id==e.PreferredFileId).ThenByDescending(f=>f.UpdatedUtc).FirstOrDefault();
-    static IEnumerable<MediaFile> Files(Season s)=>s.Episodes.SelectMany(e=>e.Files);
-    static bool Available(Season s){
-        foreach(var episode in s.Episodes)foreach(var file in episode.Files)if(file.Problem==""&&!file.Pending)return true;
-        return false;
-    }
-    static DateTime Latest(Season s){
-        var latest=DateTime.MinValue;
-        foreach(var episode in s.Episodes)foreach(var file in episode.Files)
-            if(!file.Pending&&file.Problem==""&&file.UpdatedUtc>latest)latest=file.UpdatedUtc;
-        return latest;
-    }
-    // Continue uses the cut actually watched. Explicit episode selection
-    // still honors the user's preferred version.
-    static MediaFile? ResumeCut(Episode? ep)
-    {
-        var last=ep?.Files.Where(f=>!f.Pending&&f.Problem=="").MaxBy(f=>f.UpdatedUtc);
-        return last is {Position:>0} && last.UpdatedUtc!=default?last:Confirmed(ep);
-    }
-    static MediaFile? Confirmed(Episode? e)=>Best(e) is {Pending:false,Problem:""} f?f:null;
-    static bool AtEnd(MediaFile file)=>file.Duration>0 && file.Position>0 && file.Position>=file.Duration-.7;
-    static string SeasonKey(Season s)=>string.IsNullOrWhiteSpace(s.Series)?s.Name:s.Series;
-    static int CountLocal(Season s)=>s.Episodes.Count(e=>e.Kind=="正片"&&Confirmed(e)!=null);
-    static Episode? Next(Season s)
-    {
-        var eps=s.Episodes.Where(e=>Confirmed(e)!=null).OrderBy(e=>e.Kind!="正片").ThenBy(e=>e.Number).ToList();
-        var primary=eps.Where(e=>e.Kind=="正片").ToList();
-        if(primary.Count==0)primary=eps;
-        var recent=eps.MaxBy(e=>ResumeCut(e)!.UpdatedUtc);
-        if(recent!=null&&ResumeCut(recent) is {Position:>0} f && f.UpdatedUtc>DateTime.MinValue){
-            if(!AtEnd(f))return recent;
-            return eps.FirstOrDefault(e=>e.Kind==recent.Kind && e.Number==recent.Number+1)??primary.FirstOrDefault(e=>!e.Watched)??primary.FirstOrDefault();
-        }
-        return primary.FirstOrDefault(e=>!e.Watched)??primary.FirstOrDefault();
-    }
-    IEnumerable<Season> Recent()=>state.Seasons.Select(s=>(s,stamp:Latest(s))).Where(x=>x.stamp>DateTime.MinValue).OrderByDescending(x=>x.stamp).Select(x=>x.s);
-    static double Percent(MediaFile? f)=>f==null||f.Duration<=0?0:Math.Clamp(f.Position/f.Duration,0,1);
+    static IReadOnlyList<string> Statuses=>ShelfQuery.Statuses;
+    static IReadOnlyList<string> Kinds=>EpisodeQuery.Categories;
+    static string Label(Episode e)=>EpisodeQuery.Label(e);
+    static IEnumerable<MediaFile> Files(Season s)=>SeasonQuery.Files(s);
+    static string SeasonKey(Season s)=>SeasonQuery.Series(s);
+#if VERIFY
+    static bool Available(Season s)=>SeasonQuery.Available(s);
+    static int CountLocal(Season s)=>SeasonQuery.CountLocal(s);
+#endif
     // The window only paints its theme color. Artwork always belongs to the
     // current work and lives inside its own layout, moving with the page.
     BitmapImage? FeatureImage(Season s,bool home)
     {
-        if(home&&pref.Hero=="指定图片"&&Picture(pref.HeroImage,1440) is {} chosen)return chosen;
-        if(Picture(s.Background,1440) is {} background)return background;
-        if(!pref.Private){
-            var favorite=state.Captures.Where(c=>c.SeasonId==s.Id&&c.Favorite).MaxBy(c=>c.CreatedUtc);
-            if(favorite!=null&&Picture(favorite.Path,1440) is {} shot)return shot;
-        }
-        return home?Picture(s.Cover,480):null;
+        foreach(var (path,width) in HomeQuery.Artwork(s,home,pref,gallery.LatestFavorite))
+            if(Picture(path,width) is {} image)return image;
+        return null;
     }
 
     static Image ApplicationLogo(double size)
     {
-        var mark=new Image{Source=App.Mark,Width=size,Height=size,IsHitTestVisible=false};
+        var mark=new Image{Source=AppProfile.Mark,Width=size,Height=size,IsHitTestVisible=false};
         RenderOptions.SetBitmapScalingMode(mark,BitmapScalingMode.HighQuality);
-        AutomationProperties.SetName(mark,App.ProductName);
+        AutomationProperties.SetName(mark,AppProfile.ProductName);
         return mark;
     }
 
@@ -104,9 +58,11 @@ internal sealed partial class Shell
 
     bool Compact => viewHeight<680;
     int HomeColumns=>bodyWidth<500?2:Compact?Math.Max(columnCount,(int)Math.Ceiling((bodyWidth-16)/162)):columnCount;
+    int WideColumns=>Math.Max(2,columnCount*2/3);
     FrameworkElement Feature(Season s)
     {
-        var ep=Next(s);var file=ResumeCut(ep);
+        var playback=PlaybackSummary.For(s);
+        var (ep,file)=playback;
         var image=FeatureImage(s,true);
         bool portrait=image!=null&&image.PixelWidth<image.PixelHeight*1.24;
         double height=Compact?viewHeight*.30:image==null?Math.Clamp(viewHeight*.32,204,292):Math.Clamp(viewHeight*.39,218,376);
@@ -133,14 +89,14 @@ internal sealed partial class Shell
         else subtitle.Add(Files(s).Any(f=>f.Pending)?"视频归属待确认":Files(s).Any()?"本地视频不可用":"已加入个人档案");
         if(file?.Position>0)subtitle.Add(Time(file.Position)+(file.Duration>0&&(image==null||bodyWidth>=590)?" / "+Time(file.Duration):""));
         info.Children.Add(Txt(string.Join("   ·   ",subtitle),15,"Muted").Pad(0,8,0,0));
-        double ratio=Percent(file);
+        double ratio=playback.Ratio;
         if(ratio>0&&ratio<1){
             var progress=new SoftBorder{Height=3,Width=224,CornerRadius=new(1.5),Background=B("Selected"),
                 Child=new SoftBorder{Width=224*ratio,CornerRadius=new(1.5),Background=B("Accent")}.LeftAlign()};
             info.Children.Add(progress.LeftAlign().Pad(0,12,0,0));
         }
         var actions=Row();
-        if(ep!=null)actions.Children.Add(Btn(file?.Position>0?"继续观看":"开始播放",()=>Play(s),"\uE768","primary").Pad(0,0,10,0));
+        if(ep!=null)actions.Children.Add(Btn(playback.Continuing?"继续观看":"开始播放",()=>Play(s),"\uE768","primary").Pad(0,0,10,0));
         actions.Children.Add(Btn("查看详情",()=>OpenDetail(s),"",ep==null?"primary":""));
         foreach(Button c in actions.Children){c.Padding=new(18,11,18,11);c.Resources["ControlRadius"]=new CornerRadius(Design.Action);}
         info.Children.Add(actions.Pad(0,Compact?15:22,0,0));
@@ -153,36 +109,20 @@ internal sealed partial class Shell
     {
         if(state.Seasons.Count==0)return Welcome();
         var list=Stack();
-        Season? hero=null;
-        var recent=Recent().ToList();
-        if(pref.Hero!="关闭"){
-            var pool=state.Seasons.Where(s=>pref.Hero=="正在观看"?s.Status=="在看":s.Favorite).ToList();
-            hero=pref.Hero switch{
-                "指定作品"=>state.Seasons.Find(s=>s.Id==pref.HeroId),
-                "正在观看" or "我的收藏" when pool.Count>0=>pool[heroSeed%pool.Count],
-                _=>null};
-            hero??=recent.FirstOrDefault()??state.Seasons.OrderByDescending(Available).ThenByDescending(x=>x.AddedUtc).First();
-            list.Children.Add(Feature(hero));
-        }
-        foreach(var name in pref.HomeRows){
-            var rows=(name switch{
-                "继续观看"=>recent.Where(s=>s!=hero && (s.Status!="看完"||Percent(ResumeCut(Next(s)))>0)),
-                "我的收藏"=>state.Seasons.Where(s=>s.Favorite),
-                "正在追番"=>state.Seasons.Where(s=>s.Status=="在看"),
-                _=>state.Seasons.OrderByDescending(s=>s.AddedUtc)
-            }).DistinctBy(SeasonKey).Take(name=="继续观看"?Math.Max(2,columnCount*2/3):HomeColumns).ToList();
-            if(rows.Count==0)continue;
+        var home=HomeQuery.Read(state.Seasons,pref,heroSeed,HomeColumns,WideColumns);
+        if(home.Hero!=null)list.Children.Add(Feature(home.Hero));
+        foreach(var (name,rows,wide) in home.Rows){
             list.Children.Add(Pair(Txt(name,Design.SectionTitle,"Text",true),Btn("",()=>Navigate(name switch{"我的收藏"=>"收藏","继续观看"=>"历史",_=>Library}),"\uE76C","plain","查看全部")).Pad(0,2,8,Compact?6:10));
-            list.Children.Add(Cards(rows,name=="继续观看"));
+            list.Children.Add(Cards(rows,wide));
         }
         if(list.Children.Count==0)list.Children.Add(Btn("打开番剧库",()=>Navigate(Library)).LeftAlign());
         return list;
     }
     readonly int heroSeed=Random.Shared.Next();
-    int shelfLimit;
+    int shelfLimit {get=>navigation.ShelfLimit;set=>navigation.ShelfLimit=value;}
     FrameworkElement Cards(IEnumerable<Season> items,bool wide=false)
     {
-        int cols=wide?Math.Max(2,columnCount*2/3):page=="首页"?HomeColumns:columnCount;
+        int cols=wide?WideColumns:page=="首页"?HomeColumns:columnCount;
         double width=Math.Floor((bodyWidth-16)/cols)-14;
         var panel=new WrapPanel();
         var more=Btn("显示更多",()=>{}).LeftAlign();
@@ -207,10 +147,7 @@ internal sealed partial class Shell
         if(pic==null){
             // A typographic placeholder stays legible offline and never
             // invents a scene or presents generic artwork as a real cover.
-            var title=s.Name.Trim();
-            var elements=new System.Globalization.StringInfo(title);
-            var initials=title.Length==0?"":elements.SubstringByTextElements(0,Math.Min(elements.LengthInTextElements,2));
-            var mark=Txt(initials,26,"CoverInk").Center();
+            var mark=Txt(SeasonDetail.Initials(s.Name),26,"CoverInk").Center();
             tile.Child=Stack(mark,Txt($"第 {s.Number} 季",12,"Muted").Center().Pad(0,4,0,0));
             ((FrameworkElement)tile.Child).VerticalAlignment=VerticalAlignment.Center;
         }else RenderOptions.SetBitmapScalingMode(tile,BitmapScalingMode.HighQuality);
@@ -228,12 +165,13 @@ internal sealed partial class Shell
             face.Loaded+=(_,_)=>Fade(face,1,210);
         }
         tile.Children.Add(face);
-        var ep=Next(s);var f=ResumeCut(ep);
-        var card=Btn("",()=>OpenDetail(s),"","plain",s.Name+"  ·  第 "+s.Number+" 季");
+        var playback=PlaybackSummary.For(s);
+        var ep=playback.Episode;
+        var card=Btn("",()=>OpenDetail(s),"","plain",SeasonLabel(s));
         card.Padding=new(0);card.BorderThickness=new(0);card.Content=null;
         card.Height=h;tile.Children.Add(card);
         card.Resources["ControlRadius"]=face.CornerRadius;
-        double ratio=Percent(f);
+        double ratio=playback.Ratio;
         if(ratio>0&&ratio<.999){
             var line=new SoftBorder{Height=3,Background=pic==null?B("Accent"):Brushes.White,CornerRadius=new(2),Width=(w-30)*ratio,HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false}.Pad(15,0,0,11);tile.Children.Add(line);
         }
@@ -265,14 +203,13 @@ internal sealed partial class Shell
         }
         tile.MouseEnter+=(_,_)=>ShowActions();tile.MouseLeave+=(_,_)=>ShowActions();tile.IsKeyboardFocusWithinChanged+=(_,_)=>ShowActions();
         tile.MouseRightButtonUp+=(_,e)=>{e.Handled=true;Options(s);};
-        var caption=Txt(s.Name+(!pref.Group&&s.Number>1?$" · S{s.Number}":""),15,"Text");
+        var caption=Txt(SeasonDetail.Caption(s,pref.Group),15,"Text");
         caption.ToolTip=s.Name;caption.TextAlignment=TextAlignment.Left;
         var item=Stack(tile,caption.Pad(2,8,2,0));item.Width=w;
         return item.Pad(0,0,14,page=="首页"&&Compact?12:20);
     }
     void Favorite(Season s){
-        s.Favorite=!s.Favorite;
-        try{FlushEdits(s);}catch{s.Favorite=!s.Favorite;throw;}
+        edits.Favorite(s);
         Render(true);Toast(s.Favorite?"已加入收藏":"已取消收藏");
     }
     static string SeasonLabel(Season s)=>s.Name+"  ·  第 "+s.Number+" 季";
@@ -280,20 +217,19 @@ internal sealed partial class Shell
     {
         var cover=Picture(s.Cover);
         var scene=FeatureImage(s,false);
-        var ep=Next(s);var file=ResumeCut(ep);
+        var view=new SeasonDetail(s,s.Metadata.Cast.Count>0,s.Metadata.Related.Any(x=>x.Animation),
+            gallery.HasCaptures(s.Id));
+        var ep=view.Playback.Episode;
         var actions=Row();
-        if(ep!=null)actions.Children.Add(Btn((file?.Position>0?"继续观看  ":"播放  ")+Label(ep),()=>Play(s),"\uE768","primary"));
+        if(ep!=null)actions.Children.Add(Btn((view.Playback.Continuing?"继续观看  ":"播放  ")+Label(ep),()=>Play(s),"\uE768","primary"));
         else if(Files(s).Any(f=>f.Pending))actions.Children.Add(Btn("确认视频归属",()=>ManageFiles(s),"\uE946","primary"));
         else actions.Children.Add(Btn("关联本地视频",()=>LinkFile(s),"\uE8B7","primary"));
         actions.Children.Add(Btn("",()=>Favorite(s),s.Favorite?"\uEB52":"\uEB51","",s.Favorite?"取消收藏":"收藏").Pad(10,0,10,0));
         actions.Children.Add(Btn("",()=>Options(s),"\uE712","","更多操作"));
-        var meta=new List<string>{$"第 {s.Number} 季"};
-        if(s.Year>0)meta.Add(s.Year.ToString());meta.Add(s.Total>0?$"全 {s.Total} 集":$"本地 {CountLocal(s)} 集");
-        if(s.Score>0)meta.Add($"Bangumi {s.Score:0.0}");if(s.Rating>0)meta.Add($"我的评分 {s.Rating}");
-        var intro=Txt(string.IsNullOrWhiteSpace(s.Summary)?s.Series==s.Name?"":s.Series:s.Summary.ReplaceLineEndings(" "),14,"Muted");
+        var intro=Txt(view.Summary,14,"Muted");
         if(string.IsNullOrWhiteSpace(intro.Text))intro.Visibility=Visibility.Collapsed;
         var heading=Txt(s.Name,bodyWidth<780?27:31,"Text",true);heading.ToolTip=s.Name;
-        var info=Stack(heading,Txt(string.Join("   ·   ",meta),14,"Muted").Pad(0,8,0,8),intro,actions.Pad(0,18,0,0));
+        var info=Stack(heading,Txt(view.Metadata,14,"Muted").Pad(0,8,0,8),intro,actions.Pad(0,18,0,0));
         info.VerticalAlignment=VerticalAlignment.Center;
         var top=new DockPanel{MinHeight=Compact?140:166};
         if(cover!=null){
@@ -309,25 +245,23 @@ internal sealed partial class Shell
         }
         top.Children.Add(info);
         var list=Stack(top.Pad(0,Compact?2:10,18,Compact?14:24));
-        var hasShot=state.Captures.Any(c=>c.SeasonId==s.Id);
-        var tabs=new List<string>{"剧集","资料","我的评价"};
-        if(s.Metadata.Cast.Count>0)tabs.Add("角色与声优");if(s.Metadata.Related.Any(x=>x.Animation))tabs.Add("关联作品");if(hasShot)tabs.Add("我的截图");
-        if(!tabs.Contains(tab))tab="剧集";
+        tab=view.SelectTab(tab);
         var switches=new WrapPanel();
-        foreach(var label in tabs)switches.Children.Add(Btn(label,()=>{if(tab!=label){tab=label;Render();}},"",tab==label?"selected":"plain"));
+        foreach(var label in view.Tabs)switches.Children.Add(Btn(label,()=>{if(tab!=label){tab=label;Render();}},"",tab==label?"selected":"plain"));
         list.Children.Add(switches.Pad(0,0,12,Compact?12:18));
         section=tab switch{
             "我的截图"=>Gallery(s),
             "我的评价"=>Review(s),
-            "剧集"=>Episodes(s),
+            "剧集"=>Episodes(s,ep),
             _=>Panel(Stack(Row(Btn(s.BangumiId>0?"重新匹配":"匹配 Bangumi",()=>hub.Match(s)),Btn("编辑资料",()=>Edit(s)).Pad(8,0,0,0)).Pad(0,0,0,12),hub.Info(s,tab)),Design.Sheet,18,"Raised")
         };
         list.Children.Add(section);
         return list;
     }
-    FrameworkElement Episodes(Season s)
+    FrameworkElement Episodes(Season s,Episode? next)
     {
-        var seasons=state.Seasons.Where(x=>SeasonKey(x)==SeasonKey(s)).OrderBy(x=>x.Number).ToArray();
+        var episodes=new EpisodeQuery(state.Seasons,s,kind,BgmMerge.Aired);
+        var seasons=episodes.Seasons;
         var tabs=new WrapPanel();
         Button DropButton(string label,Action open,string? tip=null){
             var b=Btn(label,open,tip:tip);
@@ -336,48 +270,32 @@ internal sealed partial class Shell
         }
         if(seasons.Length>1)tabs.Children.Add(DropButton($"第 {s.Number} 季",()=>Choose("切换季度",seasons.Select(x=>(SeasonLabel(x),(Action)(()=>OpenDetail(x)))))).Pad(0,0,9,5));
         tabs.Children.Add(DropButton(s.Status,()=>Status(s),s.Manual?"手动指定，点击可恢复自动管理":"观看状态").Pad(0,0,12,5));
-        var types=s.Episodes.Select(x=>EpisodeGroup(x.Kind)).Distinct()
-            .OrderBy(k=>k=="正片"?0:k=="附加内容"?2:1).ToArray();
-        if(!types.Contains(kind))kind=types.FirstOrDefault()??"正片";
-        if(types.Length>1)foreach(var k in types)tabs.Children.Add(Btn(k,()=>{kind=k;Render(true);},"",k==kind?"selected":"plain"));
+        kind=episodes.Kind;
+        if(episodes.Kinds.Length>1)foreach(var k in episodes.Kinds)tabs.Children.Add(Btn(k,()=>{kind=k;Render(true);},"",k==kind?"selected":"plain"));
         var list=Stack(Pair(tabs,Btn("文件与版本",()=>ManageFiles(s),"\uE8B7","plain")).Pad(0,0,10,10));
-        var group=s.Episodes.Where(x=>EpisodeGroup(x.Kind)==kind)
-            .OrderBy(x=>Array.IndexOf(Kinds,x.Kind)).ThenBy(x=>x.Number).ToList();
-        if(group.Count==0){list.Children.Add(Txt("还没有本地剧集，可以先收藏或关联视频。",15,"Muted"));return list;}
-        var next=Next(s);
+        if(episodes.Items.Length==0){list.Children.Add(Txt("还没有本地剧集，可以先收藏或关联视频。",15,"Muted"));return list;}
         var grid=new WrapPanel();
-        if(Files(s).Any(f=>f.Pending))list.Children.Add(Btn("有待确认的文件，查看识别结果",()=>ManageFiles(s),"\uE946").LeftAlign().Pad(0,0,0,12));
-        if(kind=="正片" && s.Total is >0 and <5001 && s.Finished){
-            var local=group.Where(e=>Confirmed(e)!=null).Select(e=>e.Number).ToHashSet();
-            var missing=Enumerable.Range(1,s.Total).Where(i=>!local.Contains(i)).ToArray();
-            if(missing.Length>0)list.Children.Add(Txt("本地缺少   "+string.Join("、",missing.Take(16))+(missing.Length>16?" …":"")+"  集",14,"Muted").Pad(2,0,0,12));
-        }
-        string? lastKind=null;
-        foreach(var e in group){
-            if(kind=="附加内容"&&lastKind!=e.Kind){
+        if(episodes.HasPending)list.Children.Add(Btn("有待确认的文件，查看识别结果",()=>ManageFiles(s),"\uE946").LeftAlign().Pad(0,0,0,12));
+        var missing=episodes.Missing;
+        if(missing.Length>0)list.Children.Add(Txt("本地缺少   "+string.Join("、",missing.Take(16))+(missing.Length>16?" …":"")+"  集",14,"Muted").Pad(2,0,0,12));
+        foreach(var (e,f,heading,subtitle) in episodes.Items){
+            if(heading!=null){
                 if(grid.Children.Count>0){list.Children.Add(grid);grid=new WrapPanel();}
-                list.Children.Add(Txt(ExtraHeading(e.Kind),14,"Muted").Pad(2,4,0,9));
-                lastKind=e.Kind;
+                list.Children.Add(Txt(heading,14,"Muted").Pad(2,4,0,9));
             }
-            var f=Best(e);var pct=Percent(f);
+            var pct=PlaybackSummary.RatioOf(f);
             var btn=Btn("",()=>{if(f==null||f.Problem!="")ManageFiles(s,e);else Play(s,e);},"","",e.Name!=""?e.Name:Label(e));
             btn.HorizontalContentAlignment=HorizontalAlignment.Stretch;btn.Padding=new(16,12,16,12);
             btn.Resources["ControlRadius"]=new CornerRadius(Design.Tile);
             btn.Width=Math.Max(125,Math.Floor((bodyWidth-18)/Math.Max(2,columnCount))-10);btn.Margin=new(0,0,10,12);
             if(e==next)btn.BorderBrush=B("Focus");
             var icon=e.Watched?"\uE73E":e==next?"\uE768":"";
-            var box=Stack(Pair(Txt(e.Number.ToString("00.##"),17,"Text",true),Glyph(icon,15)),Txt(f==null?"未关联":f.Problem!=""?f.Problem:f.Pending?"待确认":e.Files.Count>1?$"{e.Files.Count} 个版本":e.Name!=""?e.Name:f.Resolution!=""?f.Resolution:Label(e),12,"Muted").Pad(0,5,0,0));
+            var box=Stack(Pair(Txt(e.Number.ToString("00.##"),17,"Text",true),Glyph(icon,15)),Txt(subtitle,12,"Muted").Pad(0,5,0,0));
             box.Children.Add(new SoftBorder{CornerRadius=new(2),Background=B("Text"),Width=pct>0&&pct<1?(btn.Width-36)*pct:0,Height=3}.LeftAlign().Pad(0,4,0,0));
             btn.Content=box;
-            btn.MouseRightButtonUp+=(_,a)=>{a.Handled=true;Choose(Label(e),[(e.Watched?"标为未看":"标为已看",()=>{if(e.Watched)Watch.MarkUnwatched(e);else e.Watched=true;FlushEdits(s);Render(true);}),("从头播放",()=>Play(s,e,null,0)),("文件与版本",()=>ManageFiles(s,e))]);};
+            btn.MouseRightButtonUp+=(_,a)=>{a.Handled=true;Choose(Label(e),[(e.Watched?"标为未看":"标为已看",()=>{edits.ToggleWatched(s,e);Render(true);}),("从头播放",()=>Play(s,e,null,0)),("用静音小窗播放",()=>Play(s,e,miniOnly:true)),("文件与版本",()=>ManageFiles(s,e))]);};
             grid.Children.Add(btn);
         }
         list.Children.Add(grid);return list;
     }
-}
-internal static class LayoutExtensions
-{
-    internal static T AtTop<T>(this T element) where T: FrameworkElement{element.VerticalAlignment=VerticalAlignment.Top;return element;}
-    internal static T Center<T>(this T element) where T: FrameworkElement{element.HorizontalAlignment=HorizontalAlignment.Center;return element;}
-    internal static T AtBottom<T>(this T element) where T: FrameworkElement{element.VerticalAlignment=VerticalAlignment.Bottom;return element;}
 }

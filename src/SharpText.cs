@@ -16,9 +16,9 @@ public sealed class SharpText : Decorator
     const FrameworkPropertyMetadataOptions Paint = FrameworkPropertyMetadataOptions.AffectsRender;
     const FrameworkPropertyMetadataOptions Inherit = FrameworkPropertyMetadataOptions.Inherits | Paint;
     public static readonly DependencyProperty FontFamilyProperty=TextElement.FontFamilyProperty.AddOwner(typeof(SharpText),
-        new FrameworkPropertyMetadata(Design.Font,Inherit|FrameworkPropertyMetadataOptions.AffectsMeasure));
+        new FrameworkPropertyMetadata(UiTypeface.Font,Inherit|FrameworkPropertyMetadataOptions.AffectsMeasure));
     public static readonly DependencyProperty FontWeightProperty=TextElement.FontWeightProperty.AddOwner(typeof(SharpText),
-        new FrameworkPropertyMetadata(Design.Regular,Inherit|FrameworkPropertyMetadataOptions.AffectsMeasure));
+        new FrameworkPropertyMetadata(UiTypeface.Regular,Inherit|FrameworkPropertyMetadataOptions.AffectsMeasure));
     public static readonly DependencyProperty FontSizeProperty=TextElement.FontSizeProperty.AddOwner(typeof(SharpText),
         new FrameworkPropertyMetadata(14d,Inherit|FrameworkPropertyMetadataOptions.AffectsMeasure));
     public static readonly DependencyProperty ForegroundProperty=TextElement.ForegroundProperty.AddOwner(typeof(SharpText),
@@ -83,8 +83,8 @@ public sealed class SharpText : Decorator
         base.OnRender(dc);
         RenderedSamples=0;
         var dpi=VisualTreeHelper.GetDpi(this);
-        RenderedScale=dpi.DpiScaleX*Design.GetZoom(this);
-        int n=FontSize>=Design.PageTitle ? 4 : 2;
+        RenderedScale=dpi.DpiScaleX*UiTypeface.GetZoom(this);
+        int n=FontSize>=UiTypeface.PageTitle ? 4 : 2;
         if(Text.Length>0 && dpi.DpiScaleX==dpi.DpiScaleY && FlowDirection==FlowDirection.LeftToRight &&
            VisualTreeHelper.GetDrawing(layout) is {} drawing &&
            TextRaster.TryRender(drawing,RenderedScale,n,out var ink)){

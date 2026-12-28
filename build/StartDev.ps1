@@ -104,6 +104,10 @@ try {
     Assert-DevPaths
     . "$PSScriptRoot/MiSans.Resources.ps1"
     Assert-YumeCreamFontResources -Directory $app -Embedded $false
+    Assert-YumeCreamFontResources -Directory $app -Embedded $false -Mini
+    foreach ($name in 'YumeCream.Mini.exe','YumeCream.Mini.deps.json','YumeCream.Mini.runtimeconfig.json') {
+        if (![IO.File]::Exists((Join-Path $app $name))) { throw "Missing development component: $name" }
+    }
     & python.exe -I -B build/SourceGuard.py --database-dir $app
     if ($LASTEXITCODE) { throw 'Unexpected database components.' }
     $manifest = Get-Content -LiteralPath "$core/manifest.json" -Raw | ConvertFrom-Json -AsHashtable

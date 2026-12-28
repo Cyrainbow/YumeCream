@@ -20,6 +20,26 @@ static class SeasonLinkChecks
         var b=Local("青空列车R");
         var c=Local("青空列车Z");
         var state=Library(a,b,c);
+        var review=new Season{Name=b.Name,Series=b.Series,FolderReviewSource=new("Unknown",1),Favorite=true};
+        check(SeasonLinks.Find(Library(a,review)).Count==0&&SeasonLinks.Find(Library(a,b,review)).Single().Next==b&&
+            !SeasonLinks.Occupied(Library(a,review),a,b.Series,1),"empty review neither suggests a sequel nor masks the real title");
+        var reviews=Library(review);
+        reviews.Prefs.AutoMetadata=true;
+        var planner=new MetadataBatchPlanner(reviews,root);
+        check(!BgmMerge.BatchEligible(review)&&BgmMerge.BatchQuery(review)==""&&planner.Scheduled(DateTime.UtcNow).Count==0&&
+            !SeasonLinks.AllowsAutomatic(reviews,review,new(){Id=100}),"empty renamed review never becomes a metadata search");
+        bool blocked=false;
+        try{BgmMerge.Apply(review,new(){Id=100,Name="Other"},root,true);}
+        catch(InvalidOperationException){blocked=true;}
+        check(blocked&&review.BangumiId==0&&review.Name==b.Name&&review.IsReviewOwner,"direct merge cannot convert a review");
+        review.BangumiId=100;
+        check(!BgmMerge.BatchEligible(review)&&planner.BeginBatch([review]).Count==0,
+            "a review with a stale remote ID cannot reenter a refresh batch");
+        var writer=new MetadataWriter(reviews,root,Save);
+        var genuine=writer.AddWish(new(){Id=100,Name=b.Name});
+        check(genuine is {BangumiId:100,IsReviewOwner:false}&&review.IsReviewOwner&&
+            reviews.Seasons.Count==2&&writer.AddWish(new(){Id=100,Name=b.Name})==null,
+            "a stale review ID cannot block adding a real wish, but a genuine duplicate still does");
         var saved=JsonSerializer.Serialize(state);
         var offline=SeasonLinks.Find(state);
         check(offline.Count==2 && offline.All(x=>!x.FromBangumi && x.ProposedNumber==null)

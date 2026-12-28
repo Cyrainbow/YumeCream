@@ -124,33 +124,26 @@ internal static class Ui
     public static ScrollViewer Scroll(UIElement e)=>new(){Content=e,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,PanningMode=PanningMode.VerticalOnly};
     public static void Fade(UIElement el,double to,int ms=145)=>Design.Fade(el,to,ms);
     public static string Time(double s) => s>=3600?TimeSpan.FromSeconds(s).ToString(@"h\:mm\:ss"):TimeSpan.FromSeconds(Math.Max(0,s)).ToString(@"mm\:ss");
-    public static string Local(string path) => System.IO.Path.Combine(App.Root,path);
-    static readonly Dictionary<string,(long Size,long Stamp,WeakReference<BitmapImage> Image)> bitmaps = new();
-    public static BitmapImage? Picture(string? path,int width=480)
-    {
-        if(string.IsNullOrWhiteSpace(path))return null;
-        var k=path+":"+width;
-        try
-        {
-            var real=System.IO.Path.GetFullPath(Local(path));
-            if(!real.StartsWith(App.Root+System.IO.Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return null;
-            var file=new FileInfo(real);
-            if(!file.Exists){bitmaps.Remove(k);return null;}
-            var stamp=file.LastWriteTimeUtc.Ticks;
-            if(bitmaps.TryGetValue(k,out var entry)&&entry.Size==file.Length&&entry.Stamp==stamp
-                &&entry.Image.TryGetTarget(out var pic))return pic;
-            var img=new BitmapImage();
-            img.BeginInit();img.CacheOption=BitmapCacheOption.OnLoad;img.DecodePixelWidth=width;
-            using var stream=new FileStream(real,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
-            img.StreamSource=stream;img.EndInit();
-            img.Freeze();
-            if(bitmaps.Count>=320){
-                foreach(var key in bitmaps.Keys.Where(n=>!bitmaps[n].Image.TryGetTarget(out _)).ToArray())bitmaps.Remove(key);
-                if(bitmaps.Count>=320)bitmaps.Remove(bitmaps.Keys.First());
-            }
-            bitmaps[k]=(file.Length,stamp,new(img));return img;
-        }catch{return null;}
-    }
     public static ImageBrush Fill(ImageSource src)=>new(src){Stretch=Stretch.UniformToFill,AlignmentY=AlignmentY.Center};
     public static string[] Split(string value)=>value.Split([',','，','、',';','；','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries).Distinct().ToArray();
+    internal static CheckBox Check(string title,bool value,Action<bool>? changed=null)=>SwitchControl(title,value,changed);
+    internal static ComboBox Choice(IEnumerable<string> choices,string selected,Action<string>? changed=null)
+    {
+        var list=choices.Distinct().ToArray();
+        var b=new ComboBox{Style=(Style)Application.Current.FindResource("Picker"),ItemsSource=list,SelectedItem=list.Contains(selected)?selected:list.FirstOrDefault(),MinWidth=132,MinHeight=36,
+            Padding=new(10,7,7,7),VerticalContentAlignment=VerticalAlignment.Center,Foreground=B("Text"),FontSize=14};
+        b.SelectionChanged+=(_,_)=>{if(b.SelectedItem is string s)changed?.Invoke(s);};
+        return b;
+    }
+    internal static FrameworkElement Line(string label,FrameworkElement box)
+    {
+        var p=new DockPanel();var name=Txt(label,14,"Muted");name.Width=115;p.Children.Add(name);p.Children.Add(box);return p.Pad(0,5,0,5);
+    }
+}
+
+internal static class LayoutExtensions
+{
+    internal static T AtTop<T>(this T element) where T: FrameworkElement{element.VerticalAlignment=VerticalAlignment.Top;return element;}
+    internal static T Center<T>(this T element) where T: FrameworkElement{element.HorizontalAlignment=HorizontalAlignment.Center;return element;}
+    internal static T AtBottom<T>(this T element) where T: FrameworkElement{element.VerticalAlignment=VerticalAlignment.Bottom;return element;}
 }

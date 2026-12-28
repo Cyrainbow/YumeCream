@@ -46,6 +46,19 @@ try {
         Test-Rejection "changed $name" 'Wrong native|database|Mismatched notice' { Test-Publish }
         [IO.File]::Move("$stage/clean","$publish/$name",$true)
     }
+    foreach ($part in 'exe','dll','deps.json','runtimeconfig.json') {
+        $name = "YumeCream.Mini.$part"
+        [IO.File]::Move("$publish/$name","$stage/clean")
+        try {
+            Test-Rejection "missing $name" 'Missing required' { Test-Publish }
+            if ($part -in 'exe','deps.json') {
+                [IO.File]::Copy("$publish/YumeCream.$part","$publish/$name")
+                Test-Rejection "main application substituted for $name" 'Unexpected application host|Wrong application version' { Test-Publish }
+            }
+        } finally {
+            [IO.File]::Move("$stage/clean","$publish/$name",$true)
+        }
+    }
     # The ZIP remains structurally valid but one of the two package payloads changed.
     $changed = Join-Path $stage 'changed.zip'
     [IO.File]::Copy($portable,$changed)

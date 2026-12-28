@@ -18,7 +18,7 @@ internal sealed class GlyphAudit
     public double Scale { get; private init; }
 
     public override string ToString() =>
-        $"dpi={96*Scale:0.#} {Design.Font.Source} runs={TextRuns} (Regular={Regular} Emphasis={Emphasis} Heading={Heading}) icons={Icons} glyphs={Glyphs} sampled2={DoubleLabels} sampled4={QuadLabels}";
+        $"dpi={96*Scale:0.#} {UiTypeface.Font.Source} runs={TextRuns} (Regular={Regular} Emphasis={Emphasis} Heading={Heading}) icons={Icons} glyphs={Glyphs} sampled2={DoubleLabels} sampled4={QuadLabels}";
 
     public static GlyphAudit Check(Visual root, string context, double? scale=null)
     {
@@ -31,9 +31,9 @@ internal sealed class GlyphAudit
             if(visual is SharpText label && !string.IsNullOrWhiteSpace(label.Text) &&
                label.RenderSize.Width>0 && label.RenderSize.Height>0 &&
                VisualTreeHelper.GetDrawing(label.Child)?.Bounds is {IsEmpty:false} raw && raw.Width>0){
-                int expected=label.FontSize>=Design.PageTitle?4:2;
+                int expected=label.FontSize>=UiTypeface.PageTitle?4:2;
                 var painted=VisualTreeHelper.GetDrawing(label);
-                if(label.RenderedSamples!=expected || Math.Abs(label.RenderedScale-audit.Scale*Design.GetZoom(label))>.001 ||
+                if(label.RenderedSamples!=expected || Math.Abs(label.RenderedScale-audit.Scale*UiTypeface.GetZoom(label))>.001 ||
                     label.Child.Opacity!=0 || painted==null||painted.Bounds.IsEmpty)
                     throw new InvalidOperationException($"{context} ‘{label.Text}’ expected {expected}x; actual {label.RenderedSamples}x at {label.RenderedScale}, child opacity {label.Child.Opacity}, foreground {label.Foreground}");
                 if(expected==4)audit.QuadLabels++;else audit.DoubleLabels++;
@@ -62,20 +62,20 @@ internal sealed class GlyphAudit
                 return;
             }
             if(face.StyleSimulations!=StyleSimulations.None)throw Error("Simulated face");
-            if(Design.UsesLocalMiSans){
+            if(UiTypeface.UsesMiSans){
                 string file=weight switch {330=>"Regular",450=>"Demibold",520=>"Semibold",_=>throw Error("Unexpected local weight")};
-                if(!Design.IsUiFace(face)||!face.FamilyNames.Values.Contains("MiSans")||
+                if(!UiTypeface.IsUiFace(face)||!face.FamilyNames.Values.Contains("MiSans")||
                    !System.IO.Path.GetFileName(face.FontUri.LocalPath).Equals($"MiSans-{file}.ttf",StringComparison.OrdinalIgnoreCase))
                     throw Error("Unexpected local font");
-            }else if(Design.UsesSourceHanSans){
+            }else{
                 string file=weight switch {400=>"Regular",500=>"Medium",700=>"Bold",_=>throw Error("Unexpected Source Han weight")};
-                if(!Design.IsUiFace(face) ||
+                if(!UiTypeface.IsUiFace(face) ||
                    !face.FontUri.AbsoluteUri.Equals($"pack://application:,,,/Fonts/SourceHanSansCN-{file}.otf",StringComparison.OrdinalIgnoreCase))
                     throw Error("Expected the approved embedded Source Han face");
-            }else throw Error("Unexpected installed font");
-            if(face.Weight==Design.Regular)audit.Regular++;
-            else if(face.Weight==Design.Emphasis)audit.Emphasis++;
-            else if(face.Weight==Design.Heading)audit.Heading++;
+            }
+            if(face.Weight==UiTypeface.Regular)audit.Regular++;
+            else if(face.Weight==UiTypeface.Emphasis)audit.Emphasis++;
+            else if(face.Weight==UiTypeface.Heading)audit.Heading++;
             else throw Error("Unexpected weight");
         }
         Visit(root);

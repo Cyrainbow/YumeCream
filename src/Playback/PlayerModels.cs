@@ -4,13 +4,6 @@ using System.Windows.Input;
 
 namespace AnimeDesk;
 
-public sealed record PlayerItem(string Id, string Path, string Title, string EpisodeLabel, double ResumeSeconds = 0, bool CanAutoNext = false);
-public sealed record PlayerRequest(IReadOnlyList<PlayerItem> Items, int Index, string DataRoot, string ScreenshotDirectory,
-    bool Private = false, double? StartSeconds = null, string SeasonKey = "", bool Silent = false);
-public sealed record PlayerProgress(PlayerItem Item, double Position, double Duration, double Elapsed,
-    double From, double To, bool Flush, bool Ended, string SessionId);
-public sealed record PlayerCapture(PlayerItem Item, double Position, string Path, bool Subtitles);
-
 internal sealed class SeasonTrack
 {
     public string Subtitle { get; set; } = "";

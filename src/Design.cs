@@ -8,33 +8,17 @@ namespace AnimeDesk;
 /// <summary>All measurements are device-independent units. Only icon glyphs use a symbol font.</summary>
 public static class Design
 {
-    // Keep private font files out of the application resources. Every package
-    // has the same offline baseline, independent of the Windows font catalog.
-    static readonly FontFamily bundled=new(new Uri("pack://application:,,,/"),"./Fonts/#Source Han Sans CN");
-    static FontFamily? imported=LocalMiSans.Current.Load();
-    public static FontFamily Font => imported??bundled;
-    internal static bool UsesLocalMiSans => imported!=null;
-    internal static bool UsesMiSans => UsesLocalMiSans;
-    internal static bool UsesSourceHanSans => imported==null;
+    public static FontFamily Font=>UiTypeface.Font;
+    internal static bool UsesLocalMiSans=>UiTypeface.UsesMiSans;
+    internal static bool UsesMiSans=>UiTypeface.UsesMiSans;
+    internal static bool UsesSourceHanSans=>!UsesMiSans;
     internal static string FontNotice => UsesMiSans ? "界面使用小米 MiSans 4.009 字体。" :
         "界面使用内置思源黑体（Source Han Sans CN）。";
 
-    internal static bool IsUiFace(GlyphTypeface face)
-    {
-        if(UsesMiSans)return LocalMiSans.Current.IsFace(face);
-        if(face.StyleSimulations!=StyleSimulations.None || face.FontUri.Scheme!="pack")return false;
-        string path=face.FontUri.AbsolutePath;
-        return face.Weight.ToOpenTypeWeight() switch{
-            400=>path.Equals("/Fonts/SourceHanSansCN-Regular.otf",StringComparison.OrdinalIgnoreCase),
-            500=>path.Equals("/Fonts/SourceHanSansCN-Medium.otf",StringComparison.OrdinalIgnoreCase),
-            700=>path.Equals("/Fonts/SourceHanSansCN-Bold.otf",StringComparison.OrdinalIgnoreCase),
-            _=>false
-        };
-    }
     public static FontFamily Icons {get;} = new("Segoe Fluent Icons, Segoe MDL2 Assets");
-    public static FontWeight Regular => UsesMiSans ? FontWeight.FromOpenTypeWeight(330) : FontWeights.Normal;
-    public static FontWeight Emphasis => UsesMiSans ? FontWeight.FromOpenTypeWeight(450) : FontWeights.Medium;
-    public static FontWeight Heading => UsesMiSans ? FontWeight.FromOpenTypeWeight(520) : FontWeights.Bold;
+    public static FontWeight Regular => UiTypeface.Regular;
+    public static FontWeight Emphasis => UiTypeface.Emphasis;
+    public static FontWeight Heading => UiTypeface.Heading;
 
     // Update dynamic resources on the UI thread. Do not reconstruct a page,
     // interrupt playback, or lose focus and unsaved edits in an open form.
@@ -50,9 +34,7 @@ public static class Design
     internal static bool ReloadFont()
     {
         Application.Current?.Dispatcher.VerifyAccess();
-        var next=LocalMiSans.Current.Load();
-        if((next!=null)!=UsesMiSans){
-            imported=next;
+        if(UiTypeface.Reload()){
             TextRaster.Clear();
             PublishFonts();
         }
@@ -68,7 +50,7 @@ public static class Design
     public const double Small = 8, Standard = 10, Field = 11, Action = 12,
         Tile = 13, Group = 14, Poster = 15, Card = 16, Rail = 20,
         Sheet = 18, Dialog = 22, Window = 26;
-    public const double PageTitle = 26, SectionTitle = 19;
+    public const double PageTitle = UiTypeface.PageTitle, SectionTitle = 19;
 
     // Scale the client surface, never the window bounds or the video surface.
     // The inherited factor also invalidates existing text when only zoom changes.
@@ -83,10 +65,8 @@ public static class Design
             ZoomChanged?.Invoke();
         }
     }
-    public static readonly DependencyProperty ZoomFactorProperty=DependencyProperty.RegisterAttached(
-        "ZoomFactor",typeof(double),typeof(Design),new FrameworkPropertyMetadata(1d,
-            FrameworkPropertyMetadataOptions.Inherits|FrameworkPropertyMetadataOptions.AffectsRender));
-    public static double GetZoom(DependencyObject obj)=>(double)obj.GetValue(ZoomFactorProperty);
+    public static readonly DependencyProperty ZoomFactorProperty=UiTypeface.ZoomFactorProperty;
+    public static double GetZoom(DependencyObject obj)=>UiTypeface.GetZoom(obj);
     public static void ApplyZoom(FrameworkElement root,double? zoom=null)
     {
         double factor=zoom??Zoom;

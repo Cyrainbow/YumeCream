@@ -41,6 +41,7 @@ internal sealed partial class Shell {
        Assert(ActiveFlyout==null && before==stage.Children.Count,"input shield leak "+name);
     }
     void Test(string name,Action show,Key key=Key.Escape,string focus=""){
+       var existing=Application.Current.Windows.OfType<Window>().Where(w=>w.IsVisible).ToHashSet();
        Window? target=null;
        bool seen=false;
        Exception? error=null;
@@ -49,7 +50,7 @@ internal sealed partial class Shell {
          if(seen){timer.Stop();if(target?.IsVisible==true){target.Close();error=new Exception("keyboard action timed out");}return;}
          seen=true;
          try{
-           target=Application.Current.Windows.OfType<Window>().First(w=>w!=this&&w.IsVisible);
+           target=Application.Current.Windows.OfType<Window>().First(w=>!existing.Contains(w)&&w.IsVisible);
            bool outsideDismiss=name is "search" or "searchClose" or "choose" or "filter" or "add" or "files" or "versions" or "subject" or "status";
            Assert(outsideDismiss ? ActiveFlyout==target : ActiveFlyout==null,"wrong dismissal behavior "+name);
            target.UpdateLayout();
@@ -62,6 +63,16 @@ internal sealed partial class Shell {
              Assert(frame.Opacity>.99,"search frame stayed transparent");
              var search=All<TextBox>(frame).Single();
              Assert(search.IsKeyboardFocusWithin,"search did not accept immediate keyboard input");
+           }
+           if(name=="match"){
+             var query=All<TextBox>(frame).Single();
+             var hint=All<Button>(frame).Single(b=>AutomationProperties.GetName(b).StartsWith("查看前作关联的续集"));
+             var initial=query.Text;
+             Assert(hint.IsVisible,"missing sequel shortcut");
+             query.Text="其他番剧";target.UpdateLayout();
+             Assert(!hint.IsVisible,"old sequel suggested for unrelated manual search");
+             query.Text=initial;target.UpdateLayout();
+             Assert(hint.IsVisible,"restoring the original title should restore the shortcut");
            }
            if(name=="crop") {
              var slide=All<Slider>(target).Single();
@@ -83,6 +94,48 @@ internal sealed partial class Shell {
              using var dest=File.Create(Local($"{skin}-{name}-{scale}.png")); enc.Save(dest);
            }
            if(focus!="")Assert(focused==focus&&selected!.IsDefault,"unsafe focus");
+           if(name is "correctBatch" or "correctLarge"){
+             timer.Stop();
+             All<TextBox>(target).Last().Text=name=="correctBatch"?"5":"2";
+             All<CheckBox>(target).Last().IsChecked=true;
+             Test(name=="correctBatch"?"correctPreview":"fullPreview",()=>Click(target,"预览并确认"),Key.Enter,"取消");
+             Assert(target.IsVisible,"cancel closed the editor");
+             Click(target,"关闭");
+             return;
+           }
+           if(name=="correctReview"){
+             timer.Stop();
+             var input=All<TextBox>(target).First();
+             Assert(input.Text==""&&All<CheckBox>(target).Count()==1,"placeholder cannot be the initial target");
+             All<CheckBox>(target).Single().IsChecked=true;
+             Test("blankReview",()=>Click(target,"预览并确认"),Key.Enter,"知道了");
+             input.Text="混放样例";
+             Test("reviewConfirm",()=>Click(target,"预览并确认"),Key.Enter,"取消");
+             Assert(target.IsVisible,"cancel closed the review form");
+             Click(target,"关闭");
+             return;
+           }
+           void Contains(string text)=>Assert(All<SharpText>(frame).Any(t=>t.Text.Contains(text)),name+" missing "+text);
+           if(name=="linkPreview"){
+             Contains("2 个视频关联到 混放样例 · 第 2 季");Contains("不会用于本次编号");
+             Contains("S02E01.mkv → 正片 1");Contains("S02E13.mkv → 正片 13 · 合并为 2 个版本 · 已看");
+           }
+           if(name=="unverifiedLink"){
+             Contains("旧档案没有足够的内容记录");Contains("作为新版本添加");Contains("旧版归属");
+           }
+           if(name=="fullPreview"){
+             Contains("把 72 个文件");Contains("混放样例 S01E72.mkv → 正片 73");
+             Assert(!All<SharpText>(frame).Any(t=>t.Text.Contains("S02E")||t.Text.Contains("其他作品")),"foreign seasons leaked");
+             var view=All<ScrollViewer>(frame).First(v=>v.ScrollableHeight>0);
+             view.ScrollToEnd();target.UpdateLayout();
+             Assert(view.VerticalOffset>0&&Math.Abs(view.ScrollableHeight-view.VerticalOffset)<1,"end of preview unreachable");
+           }
+           if(name=="blankReview")Contains("请先填写目标系列名");
+           if(name=="reviewConfirm"){Contains("待确认 · 混放样例");Contains("合并版本");Contains("替换此目录");}
+           if(name=="ignoredRoot")Contains("解除关联");
+           if(name=="correctPreview"){Contains("把 2 个文件");Contains("正片 5");Contains("正片 6");}
+           if(name=="rootPreview")Contains("重映射 3 个视频");
+           if(name=="rootConflict")Contains("识别规则冲突");
            if(key==Key.None){Click(target,"关闭");timer.Stop();return;}
            var hwnd=new WindowInteropHelper(target).Handle;
            PostMessageW(hwnd,0x100,KeyInterop.VirtualKeyFromKey(key),1);
@@ -209,6 +262,60 @@ internal sealed partial class Shell {
     Log("OK menu outside click, nested status, filters and shield release "+skin);
     Test("status",()=>Status(demo));
     Test("correct",()=>Correct(demo,ep,f));
+    const string sourceRoot=@"E:\番剧示例",targetRoot=@"E:\迁移示例";
+    var next=new Episode{Number=5,Watched=true,Files=[new(){Path=sourceRoot+@"\片名 S02E05.mkv"}]};
+    var pending=new Episode{Number=6,Files=[new(){Path=sourceRoot+@"\片名 S02E06.mkv",Pending=true}]};
+    demo.Episodes.AddRange([next,pending]);
+    state.Seasons.Add(demo);
+    state.Roots.Add(sourceRoot);
+    var first=new FolderBinding(sourceRoot,demo.Id,0);
+    var second=new FolderBinding(targetRoot,demo.Id,5);
+    state.FolderRules.Add(first);
+    Test("correctBatch",()=>Correct(demo,ep,f));
+    Test("rootPreview",()=>ConfirmRootMove(sourceRoot,targetRoot),Key.Enter,"取消");
+    string reserved=targetRoot+@"\片名 S02E04.mkv";
+    state.IgnoredPaths.Add(reserved);
+    Test("ignoredRoot",()=>ConfirmRootMove(sourceRoot,targetRoot),Key.Enter,"知道了");
+    Assert(state.IgnoredPaths.Remove(reserved),"migration dropped ignored path");
+    state.FolderRules.Add(second);
+    Test("rootConflict",()=>ConfirmRootMove(sourceRoot,targetRoot),Key.Enter,"知道了");
+    Assert(ep.Number==4&&ep.Files.Single()==f&&f.Pending&&next.Watched&&next.Number==5&&pending.Files.Single().Pending&&
+        state.Roots.Contains(sourceRoot)&&f.Path.StartsWith(sourceRoot)&&state.FolderRules.Contains(first)&&state.FolderRules.Contains(second),
+        "canceled correction or conflicted migration changed library");
+    state.FolderRules.Remove(second);state.FolderRules.Remove(first);state.Roots.Remove(sourceRoot);
+    state.Seasons.Remove(demo);demo.Episodes.Remove(next);demo.Episodes.Remove(pending);
+    var mixed=new Season{Series="混放样例",Name="混放样例"};
+    for(int i=1;i<=72;i++)mixed.Episodes.Add(new(){Number=i,Files=[new(){Path=$@"{sourceRoot}\混放样例 S01E{i:00}.mkv"}]});
+    var later=new Season{Series=mixed.Series,Name=mixed.Name,Number=2,Episodes=[new(){Number=1,
+        Files=[new(){Path=sourceRoot+@"\混放样例 S02E01.mkv"}]}]};
+    var other=new Season{Series="其他作品",Name="其他作品",Episodes=[new(){Number=1,Files=[new(){Path=sourceRoot+@"\其他作品 S01E01.mkv"}]}]};
+    var unassigned=new MediaFile{Path=sourceRoot+@"\原始片名 S01E01.mkv",Pending=true,Reason=Season.FolderConflict};
+    var held=new Episode{Number=1,Files=[unassigned]};
+    var review=new Season{Name="待确认 · 混放样例",Series="待确认 · 混放样例",Episodes=[held],FolderReviewSource=new("混放样例",1)};
+    state.Seasons.AddRange([mixed,later,other,review]);
+    Test("correctLarge",()=>Correct(mixed,mixed.Episodes[0],mixed.Episodes[0].Files.Single()));
+    Test("correctReview",()=>Correct(review,held,unassigned));
+    Assert(unassigned.Pending&&held.Files.Single()==unassigned&&mixed.Episodes.Count==72&&later.Episodes.Single().Files.Count==1&&
+        !state.FolderRules.Any(r=>r.Folder==sourceRoot),"preview or cancellation changed mixed folder");
+    foreach(var season in new[]{mixed,later,other,review})state.Seasons.Remove(season);
+    var linkRoot=Directory.CreateDirectory(Local("link-"+skin)).FullName;
+    string[] links=[Path.Combine(linkRoot,"混放样例 S02E01.mkv"),Path.Combine(linkRoot,"混放样例 S02E13.mkv")];
+    foreach(var path in links)File.WriteAllText(path,Path.GetFileName(path));
+    var prior=new MediaFile{Path=Path.Combine(linkRoot,"旧版.mkv"),Position=84};
+    var watched=new Episode{Number=13,Files=[prior],PreferredFileId=prior.Id,Watched=true};
+    var targetSeason=new Season{Name=mixed.Name,Series=mixed.Series,Number=2,Episodes=[watched]};
+    var offset=new FolderBinding(linkRoot,mixed.Id,12);
+    state.Seasons.AddRange([mixed,targetSeason]);state.FolderRules.Add(offset);
+    var linkPreview=await imports.PreviewLink(links,targetSeason);
+    Test("linkPreview",()=>result=ConfirmLink(linkPreview),Key.Enter,"取消");
+    Assert(!result&&targetSeason.Episodes.Single()==watched&&watched.Files.Single()==prior&&watched.Watched&&
+        prior.Position==84&&watched.PreferredFileId==prior.Id,"link preview changed library");
+    prior.Path=links[1];prior.Size=104857600;
+    var unknownPreview=await imports.PreviewLink([prior.Path],targetSeason);
+    Test("unverifiedLink",()=>result=ConfirmLink(unknownPreview),Key.Enter,"取消");
+    Assert(!result&&watched.Files.Single()==prior&&prior.Position==84&&prior.Fingerprint==""&&
+        watched.PreferredFileId==prior.Id&&watched.DetachedVersions==null,"cancel changed the unverified version");
+    state.FolderRules.Remove(offset);state.Seasons.Remove(mixed);state.Seasons.Remove(targetSeason);
     Test("versions",()=>ManageFiles(demo));
     Test("collection",EditCollection);
     Test("add",AddMenu);
@@ -223,7 +330,13 @@ internal sealed partial class Shell {
     Test("filter",Filter);
     Test("edit",()=>Edit(new Season{Name="我的番剧测试"}));
     Test("files",()=>ManageFiles(null),Key.None);
-    Test("match",()=>hub.Match(new Season{Name="我的番剧测试",Number=1}));
+    var anchor=new Season{Name="星之路",Series="Hoshi no Michi",BangumiId=101,Metadata=new(){
+        Id=101,Name="星之路",Platform="TV",Related=[new(202,"星之路R","续集",true)]}};
+    var sequel=new Season{Name="Hoshi no Michi R",Series="Hoshi no Michi R"};
+    state.Seasons.AddRange([anchor,sequel]);
+    Test("match",()=>hub.Match(sequel));
+    Assert(sequel.BangumiId==0&&sequel.SeasonDecision==null,"cancelled match changed the release");
+    state.Seasons.Remove(anchor);state.Seasons.Remove(sequel);
    }
    Log("PASS");Close();
   }catch(Exception ex){Log("FAIL "+ex);Application.Current.Shutdown(4);}

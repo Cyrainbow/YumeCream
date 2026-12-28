@@ -91,10 +91,7 @@ try {
     foreach ($dir in @('src','tests','media','profile')) {
         New-Item -ItemType Directory -Path (Join-Path $run $dir) | Out-Null
     }
-    Get-ChildItem -LiteralPath (Join-Path $root 'src') |
-        Where-Object Name -NotIn @('bin','obj','Data','native','Fonts') |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $run 'src') -Recurse }
-    & "$PSScriptRoot/CopyTestFonts.ps1" -Root $root -Work $run
+    & "$PSScriptRoot/CopyTestSources.ps1" -Root $root -Work $run
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     $entry=if($DialogsOnly){'DialogVerify.cs'}elseif($PerformanceOnly){'PerfVerify.cs'}else{'ShellVerify.cs'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination (Join-Path $run 'tests/ShellVerify.cs')
@@ -119,7 +116,11 @@ try {
         Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify','--quiet-left') $TimeoutSeconds
         $lines=[IO.File]::ReadAllLines($log)
         Write-Host ($lines -join [Environment]::NewLine)
-        if ($lines[-1] -ne 'PASS' -or @($lines -match '^(浅灰|深灰) ').Count -ne 38 -or
+        if ($lines[-1] -ne 'PASS' -or @($lines -match '^(浅灰|深灰) ').Count -ne 62 -or
+            @($lines -match '^(浅灰|深灰) unverifiedLink: ').Count -ne 2 -or
+            @($lines -match '^(浅灰|深灰) linkPreview: ').Count -ne 2 -or
+            @($lines -match '^(浅灰|深灰) (correctLarge|fullPreview|correctReview|blankReview|reviewConfirm|ignoredRoot): ').Count -ne 12 -or
+            @($lines -match '^(浅灰|深灰) (correctBatch|correctPreview|rootPreview|rootConflict): ').Count -ne 8 -or
             @($lines -match '^OK search inside / outside click and cleanup ').Count -ne 2 -or
             @($lines -match '^OK search selection after fade ').Count -ne 2) { throw 'Incomplete dialog checks.' }
         return

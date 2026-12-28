@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <YumeCreamOverlay>true</YumeCreamOverlay>
+    <DefineConstants>$(DefineConstants);SILENT_MINI</DefineConstants>
+    <DefineConstants Condition="'$(Verification)' == 'true'">$(DefineConstants);VERIFY</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.2.19</Version>
+    <Copyright>Copyright (c) 2026 YumeCream contributors</Copyright>
+    <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\local-core</NativeCoreDir>
+    <AssemblyName>YumeCream.Mini</AssemblyName>
+    <RootNamespace>YumeCream.Mini</RootNamespace>
+    <Company>YumeCream</Company>
+    <Product>YumeCream</Product>
+    <AssemblyTitle>YumeCream.Mini</AssemblyTitle>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>../src/app.manifest</ApplicationManifest>
+    <ApplicationIcon>../src/Art/YumeCream.ico</ApplicationIcon>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PathMap>$(MSBuildProjectDirectory)=/_/mini</PathMap>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <Compile Include="../src/LocalPlayerCore.cs;../src/MiniContracts.cs;../src/SoftBorder.cs;../src/Playback/SubtitleLanguage.cs" />
+    <Compile Include="../src/SharpText.cs;../src/TextRaster.cs;../src/Fonts/UiTypeface.cs;../src/Fonts/VerifiedMiSans.cs" />
+    <Resource Include="$(ApplicationIcon)" Link="Art/YumeCream.ico" />
+    <EmbeddedResource Include="$(NativeCoreDir)/manifest.json" LogicalName="YumeCream.PlaybackManifest"
+                      Condition="Exists('$(NativeCoreDir)/manifest.json')" />
+    <Content Include="$(NativeCoreDir)/bin/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="../src/Fonts/UiFonts.props" />
+  <Target Name="GetMiniOutput" Returns="@(CompanionFile)">
+    <ItemGroup>
+      <CompanionFile Include="$(TargetPath);$(TargetDir)$(TargetName).exe" />
+      <CompanionFile Include="$(TargetDir)$(TargetName).deps.json;$(TargetDir)$(TargetName).runtimeconfig.json" />
+    </ItemGroup>
+  </Target>
+</Project>

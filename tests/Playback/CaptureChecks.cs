@@ -18,6 +18,9 @@ partial class PlayerWindow
         var video=Path.Combine(media,"frame-check.mkv");
         var items=new[]{new PlayerItem("1",video,"逐帧测试","第 1 集",0,true),new PlayerItem("2",video,"逐帧测试","第 2 集")};
         var player=new PlayerWindow(new(items,0,Path.GetFullPath("profile"),Path.GetFullPath("shots"),Silent:true));
+        player.WindowStartupLocation=WindowStartupLocation.Manual;
+        player.Left=SystemParameters.VirtualScreenLeft+30;
+        player.Top=SystemParameters.VirtualScreenTop+30;
         player.Loaded+=async (_,_)=>{
             int result=0;
             try{
@@ -164,12 +167,59 @@ partial class PlayerWindow
         Press(Key.Escape);
         Check(!_ui.ShotViewer.IsVisible && _ui.ShotImage.Source==null && _ui.Bar.IsEnabled && Core.Flag("pause"),
             "closing preview releases the picture and preserves pause");
+
+        // Publish both PNGs. Simulate a failed second library write, then retry
+        // through the same preview button without capturing another frame.
+        int attempts=0;
+        PlayerCapture? rejected=null;
+        void WritePair(PlayerCapture shot){
+            if(shot.Subtitles&&++attempts==1){rejected=shot;throw new IOException("test write");}
+            shots.Add(shot);
+        }
+        Captured-=shots.Add;
+        Captured+=WritePair;
+        var previousCount=shots.Count;
+        Capture(false,CaptureMode.Both);
+        await WaitFor(()=>rejected!=null&&_ui.CaptureThumb.IsVisible,"failed second registration shows preview");
+        Click(_ui.CaptureThumb);
+        await Task.Delay(200);
+        Check(_ui.ShotFavorite.Content.ToString()=="重试登记"&&shots.Count==previousCount+1&&
+            File.Exists(rejected!.Path),"failed registration keeps both files and first row");
+        Click(_ui.ShotFavorite);
+        Check(ReferenceEquals(shots.Last(),rejected)&&attempts==2&&shots.Count==previousCount+2&&
+            _ui.ShotFavorite.Content.ToString()=="收藏","retry reuses published image");
+        Click(_ui.ShotFavorite);
+        Check(favorite==rejected&&Core.Flag("pause"),"favorite recovered screenshot without resuming");
+        Press(Key.Escape);
+        attempts=0;
+        rejected=null;
+        Capture(false,CaptureMode.Both);
+        await WaitFor(()=>rejected!=null&&_ui.CaptureThumb.IsVisible,"retry menu fixture");
+        await Save(()=>Capture(false),1);
+        ShowControls();
+        Click(_ui.CaptureOptionsButton);
+        await Task.Delay(160);
+        Click(Option("重试登记截图"));
+        Check(attempts==2&&shots.Last()==rejected&&_pendingRegistration.Count==0,"menu retries earlier failure after another capture");
+        Captured-=WritePair;
+        Captured+=shots.Add;
         ToggleSub();
         Check(!Core.Flag("sub-visibility") && CanCaptureSubtitles,"hidden track remains selectable");
         var withText=(await Save(()=>Capture(false,CaptureMode.Subtitles),1)).Single();
         SamePicture(CheckPng(withText,48,true));
         Check(!Core.Flag("sub-visibility") && _track.SubtitleHidden && !_prefs.ScreenshotSubs,
             "explicit captioned capture preserved hidden track and default");
+        CheckInterruptedPair();
+        var countBeforePreview=shots.Count;
+        var thumbnail=new TaskCompletionSource<BitmapImage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using(var preview=new SeekPreview(Current.Path,(_,image)=>thumbnail.TrySetResult(image))){
+            preview.At(4);
+            var image=await thumbnail.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Check(image.IsFrozen&&image.PixelWidth==240,"preview image independent of the worker and temporary file");
+        }
+        Check(Core.Flag("pause")&&!Core.Flag("sub-visibility")&&_track.SubtitleHidden&&
+            Math.Abs(Position-2)<.005&&shots.Count==countBeforePreview,
+            "preview leaves paused position, subtitle choice and captures untouched");
         ToggleSub();
         var progress=new List<PlayerProgress>();
         Progress+=progress.Add;
@@ -222,6 +272,7 @@ partial class PlayerWindow
         CheckPng(live[0],expected,false);
         CheckPng(live[1],expected,true,640,810);
         Check(!Core.Flag("pause") && live[0].Position==live[1].Position,"live pair has same timestamp and playback continues");
+        CheckInterruptedPair();
         await WaitFor(()=>_ui.CaptureThumb.IsVisible,"thumbnail during playback");
         Click(_ui.CaptureThumb);
         await WaitFor(()=>Core.Flag("pause") && _ui.ShotViewer.IsVisible,"preview pauses live playback");
@@ -243,5 +294,25 @@ partial class PlayerWindow
         await WaitFor(()=>_loaded && _index==1 && Position>.25,"second episode started");
         Check(shots.Count==beforeSwitch && !_ui.CaptureThumb.IsVisible && !_ui.ShotViewer.IsVisible,
             "episode change discards pending capture and any stale previews");
+    }
+
+    void CheckInterruptedPair()
+    {
+        // The first PNG is a file, so Windows must reject the second write underneath it.
+        var plain=Path.GetFullPath("interrupted.png");
+        var pause=Core.Flag("pause");
+        var visible=Core.Flag("sub-visibility");
+        var position=Core.Number("sub-pos");
+        var selected=Core.Get("sid");
+        try{
+            FrameCapture.Write(Core,CaptureMode.Both,Position,_track.Position,plain,Path.Combine(plain,"second.png"));
+            throw new InvalidOperationException("expected the second screenshot to fail");
+        }
+        catch(IOException){
+            Check(File.Exists(plain)&&Core.Flag("pause")==pause&&Core.Flag("sub-visibility")==visible&&
+                Core.Number("sub-pos")==position&&Core.Get("sid")==selected,
+                $"failed second write restores playback (paused={pause}), subtitle visibility and position");
+        }
+        finally {File.Delete(plain);}
     }
 }

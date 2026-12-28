@@ -14,6 +14,10 @@
     <Compile Include="../../src/Library/SeasonSource.cs"/>
     <Compile Include="../../src/Library/MediaNames.cs"/>
     <Compile Include="../../src/Ui.cs"/>
+    <Compile Include="../../src/ProfileImages.cs"/>
+    <Compile Include="../../src/Network/*.cs"/>
+    <Compile Include="../../src/Fonts/VerifiedMiSans.cs"/>
+    <Compile Include="../../src/Fonts/UiTypeface.cs"/>
     <Compile Include="../../src/SharpText.cs"/>
     <Compile Include="../../src/TextRaster.cs"/>
     <Compile Include="../../src/SoftBorder.cs"/>

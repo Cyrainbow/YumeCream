@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.2.18</Version>
+    <Version>0.2.19</Version>
     <Copyright>Copyright (c) 2026 YumeCream contributors</Copyright>
     <NativeCoreDir Condition="'$(NativeCoreDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\local-core</NativeCoreDir>
     <AssemblyName>YumeCream</AssemblyName>
@@ -46,4 +46,28 @@
            Text="Run python -B build/native/core.py --output artifacts/local-core before publishing." />
   </Target>
   <Import Project="Fonts/UiFonts.props" />
+  <!-- Keep the companion out of the main runtime dependency graph. Isolated
+       UI tests can compile a copy of src/ without the companion project. -->
+  <PropertyGroup Condition="'$(BuildMiniPlayer)' != 'false' and Exists('$(MSBuildThisFileDirectory)..\mini\YumeCream.Mini.csproj')">
+    <MiniProject>$(MSBuildThisFileDirectory)..\mini\YumeCream.Mini.csproj</MiniProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MiniProject)' != ''">
+    <ProjectReference Include="$(MiniProject)" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+  <Target Name="CollectMini" Condition="'$(MiniProject)' != ''">
+    <MSBuild Projects="$(MiniProject)" Targets="GetMiniOutput">
+      <Output TaskParameter="TargetOutputs" ItemName="MiniOutput" />
+    </MSBuild>
+  </Target>
+  <Target Name="CopyMini" AfterTargets="Build" DependsOnTargets="CollectMini" Condition="'$(MiniProject)' != ''">
+    <Copy SourceFiles="@(MiniOutput)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
+  <Target Name="PublishMini" BeforeTargets="ComputeFilesToPublish" DependsOnTargets="CollectMini">
+    <Error Condition="'$(MiniProject)' == ''" Text="Missing YumeCream.Mini project for distribution." />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(MiniOutput)" RelativePath="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

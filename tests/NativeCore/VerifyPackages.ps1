@@ -89,6 +89,7 @@ try {
 }
 . "$root/build/MiSans.Resources.ps1"
 Assert-YumeCreamFontResources -Directory $portable -Embedded $false
-Write-Host "PASS $($a.Count) identical files plus empty portable.flag. Verified 35 native DLLs, notices, embedded Source Han Sans, no MiSans and external .NET 10 Desktop Runtime."
+Assert-YumeCreamFontResources -Directory $portable -Embedded $false -Mini
+Write-Host "PASS $($a.Count) identical files plus empty portable.flag. Verified mini player, 35 native DLLs, notices, embedded Source Han Sans, no MiSans and external .NET 10 Desktop Runtime."
 Write-Host "libmpv SHA256 $($a['libmpv-2.dll'])"
 & "$PSScriptRoot/Run.ps1" -Gpu:$Gpu -Dll @("$installed/libmpv-2.dll","$portable/libmpv-2.dll")

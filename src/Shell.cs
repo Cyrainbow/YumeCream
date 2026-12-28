@@ -39,10 +39,22 @@ internal sealed partial class Shell : Window
     static readonly string[] Pages=["首页","番剧库","收藏","发现","历史","统计","设置"];
     static readonly string[] Icons=["\uE80F","\uE714","\uEB51","\uE774","\uE81C","\uE9D9","\uE713"];
     const string Library="番剧库";
-    string page="首页",settingsTab="常规",tab="剧集",kind="正片",query="",collection="";
-    Season? detail;
-    double backOffset;
-    bool ending,restore,scanning,initialized,forceQuit;
+    readonly NavigationState navigation=new();
+    readonly SeasonEdits edits;
+    readonly ArchiveEdits archive;
+    readonly GalleryArchive gallery;
+    readonly MediaEdits mediaEdits;
+    readonly ProfilePreferences preferences;
+    string page=>navigation.Page;
+    Season? detail=>navigation.Detail;
+    string tab {get=>navigation.Tab;set=>navigation.Tab=value;}
+    string kind {get=>navigation.Kind;set=>navigation.Kind=value;}
+    string query {get=>navigation.Query;set=>navigation.Query=value;}
+    string settingsTab="常规",collection="";
+    bool ending,initialized,forceQuit,draining;
+    readonly BackupCoordinator backups;
+    readonly ProfileWrites writes;
+    bool restore=>backups.Restored;
     double viewWidth=>ActualWidth/Design.Zoom;
     double viewHeight=>ActualHeight/Design.Zoom;
     bool shortRail=>viewHeight<425;
@@ -50,13 +62,35 @@ internal sealed partial class Shell : Window
     double bodyWidth=>Math.Max(320,viewWidth-railWidth-86);
     int columnCount=>Math.Clamp((int)((bodyWidth+14)/182),bodyWidth<500?2:3,10);
     PlayerWindow? player;
-    Forms.NotifyIcon? tray;
-    public Shell()
+    readonly TrayIcon trayIcon;
+    Forms.NotifyIcon? tray=>trayIcon.Icon;
+    readonly AppProfile profile;
+    readonly ProfileImages images;
+    string Local(string path)=>images.Local(path);
+    System.Windows.Media.Imaging.BitmapImage? Picture(string? path,int width=480)=>images.Picture(path,width);
+
+    public Shell(AppProfile profile)
     {
-        db=new Store(App.Root);state=db.LoadForStartup(out bool deferred);
+        this.profile=profile;
+        trayIcon=new(this,RestoreWindow,()=>{forceQuit=true;Close();},
+            ()=>{if(!pref.ToTray&&IsVisible)RemoveTray();},()=>mini!=null,()=>bossHidden,cmd=>mini?.Send(new(cmd)));
+        edits=new(FlushEdits);
+        images=new(profile.Root);
+        db=new Store(profile.Root);state=db.LoadForStartup(out bool deferred);
+        writes=new(db,state);
+        backups=new(db,BackupDirectory,Save,()=>FlushEdits());
+        archive=new(state,Save);
+        gallery=new(state.Captures,Save);
+        mediaEdits=new(state,Save);
+        preferences=new(pref,()=>FlushEdits());
+        imports=new(state,Save,()=>!ending&&!restore&&player==null&&mini==null&&!switchingPlayer,SaveManualImport);
+        folders=new(pref,()=>state.Roots,()=>scanning||preparingChange,()=>IsVisible,
+            paths=>_=Import(paths,true),()=>_=RunAutoBackup());
         if(deferred)Loaded+=(_,_)=>Toast("这次未能安全整理附加内容，已保留原有片单，下次启动再试。");
+        miniPreferences=new(profile.Root);
+        miniOptions=miniPreferences.Read();
         Palette(pref.Theme);
-        Title=App.ProductName;
+        Title=AppProfile.ProductName;
         Width=pref.Width>=800?pref.Width:Math.Min(1370,SystemParameters.WorkArea.Width*.87);
         Height=pref.Height>=540?pref.Height:Math.Min(900,SystemParameters.WorkArea.Height*.86);
         MinWidth=790; MinHeight=540;
@@ -74,7 +108,7 @@ internal sealed partial class Shell : Window
         ApplyZoom(pref.UiZoomPercent);
         StateChanged+=(_,_)=>{if(maximizeIcon!=null)maximizeIcon.Text=WindowState==WindowState.Maximized?"\uE923":"\uE922";};
         Content=stage;
-        hub=new(this,state,App.Root,Save,()=>{if(initialized&&!ending)Render(true);},OpenDetail,Toast);
+        hub=new(this,state,profile.Root,Save,()=>{if(initialized&&!ending)Render(true);},OpenDetail,Toast);
         fontRetry=new(LocalMiSans.Current,pref,()=>{
             if(ending||restore)return;
             if(LocalMiSans.Current.Selected)Design.ReloadFont();
@@ -100,15 +134,15 @@ internal sealed partial class Shell : Window
         delayedSave.Tick+=(_,_)=>SaveDelayedEdits();
         resizer.Tick+=(_,_)=>{
             resizer.Stop();
-            if(!initialized||!IsVisible)return;
+            if(ending||!initialized||!IsVisible)return;
             // Reflow the frame without discarding discovery results or a settings edit.
             if(detail==null&&page is "发现" or "设置")RenderChrome();
             else Render(true);
         };
-        SizeChanged+=(_,_)=>{if(initialized&&WindowState!=WindowState.Minimized){resizer.Stop();resizer.Start();}};
+        SizeChanged+=(_,_)=>{if(!ending&&initialized&&WindowState!=WindowState.Minimized){resizer.Stop();resizer.Start();}};
         Loaded+=OnReady;
-        PreviewKeyDown+=(_,e)=>{playbackIntent++;OnKey(this,e);};
-        PreviewMouseDown+=(_,_)=>playbackIntent++;
+        PreviewKeyDown+=(_,e)=>{navigation.NextIntent();OnKey(this,e);};
+        PreviewMouseDown+=(_,_)=>navigation.NextIntent();
         PreviewMouseWheel+=(_,e)=>{
             if(ActiveFlyout!=null){e.Handled=true;return;}
             if(Keyboard.Modifiers!=ModifierKeys.Control || e.Delta==0)return;
@@ -122,34 +156,58 @@ internal sealed partial class Shell : Window
         AllowDrop=true;
         DragOver+=(_,e)=>{if(ActiveFlyout!=null){e.Effects=DragDropEffects.None;e.Handled=true;return;}if(e.Data.GetDataPresent(DataFormats.FileDrop)){e.Effects=DragDropEffects.Copy;e.Handled=true;}};
         Drop+=async(_,e)=>{if(ActiveFlyout==null && e.Data.GetData(DataFormats.FileDrop) is string[] paths)await Import(paths);};
-        Closing+=(_,e)=>{
-            if(!forceQuit&&!App.Test&&pref.ToTray){EnsureTray();Hide();e.Cancel=true;return;}
-            ending=true;
-            try{
-                player?.Close();
-                pref.Maximized=WindowState==WindowState.Maximized;
-                var r=RestoreBounds;
-                if(!r.IsEmpty){pref.Left=r.Left;pref.Top=r.Top;pref.Width=r.Width;pref.Height=r.Height;}
-                if(!restore)Save();
-            }catch(Exception ex){
-                e.Cancel=true;ending=false;forceQuit=false;
-                if(!IsVisible)Show();
-                if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
-                Activate();Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+ex.GetBaseException().Message);
-                return;
-            }
-            fontRetry.Dispose();
-            pendingChange?.Cancel();cancelWarmup?.Cancel();cancelScan?.Cancel();DisposeWatchers();hub.Cancel();
-            watchDelay.Stop();daily.Stop();resizer.Stop();delayedSave.Stop();toastTimer.Stop();
-        };
-        Closed+=(_,_)=>{RemoveTray();hub.Dispose();db.Dispose();};
+        Closing+=OnClosing;
+        Closed+=(_,_)=>{RemoveMiniKeys();RemoveTray();db.Dispose();};
         DpiChanged+=(_,_)=>RefreshTrayIcon();
     }
+    void OnClosing(object? sender,System.ComponentModel.CancelEventArgs e)
+    {
+        if(ending){e.Cancel=draining;return;}
+        if(!forceQuit&&!profile.Test&&pref.ToTray){EnsureTray();Hide();e.Cancel=true;return;}
+        ending=true;
+        try{
+            mini?.Dispose();
+            player?.Close();
+            pref.Maximized=WindowState==WindowState.Maximized;
+            var r=RestoreBounds;
+            if(!r.IsEmpty){pref.Left=r.Left;pref.Top=r.Top;pref.Width=r.Width;pref.Height=r.Height;}
+            if(!restore)Save();
+        }catch(Exception ex){
+            e.Cancel=true;ending=false;forceQuit=false;
+            if(quietExit||bossHidden){EnsureTray();return;}
+            if(!IsVisible)Show();
+            if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+            Activate();Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+ex.GetBaseException().Message);
+            return;
+        }
+        // Keep the profile usable if the last save failed. Stop subscriptions
+        // only after a successful save, before waiting for the last disk task.
+        ContentRendered-=Reveal;
+        pendingChange?.Cancel();
+        imports.Cancel();folders.Dispose();warmup.Dispose();
+        fontRetry.Dispose();hub.Dispose();
+        resizer.Stop();delayedSave.Stop();toastTimer.Stop();
+        var stop=backups.StopAsync();
+        if(stop.IsCompletedSuccessfully)return;
+        e.Cancel=draining=true;
+        IsEnabled=false;
+        _=FinishClose(stop);
+    }
+
+    async Task FinishClose(Task stop)
+    {
+        await stop;
+        // Never recursively close inside the first Closing notification.
+        await Dispatcher.Yield(DispatcherPriority.Normal);
+        draining=false;
+        if(!Dispatcher.HasShutdownStarted)Close();
+    }
+
     async void OnReady(object sender,RoutedEventArgs args)
     {
         if(initialized)return;
         var target=pref.StartupPage=="上次页面"?pref.LastPage:pref.StartupPage;
-        if(Pages.Contains(target))page=target;
+        if(Pages.Contains(target))navigation.Initialize(target);
         initialized=true;
         try{Render();}catch{stage.Opacity=1;throw;}
         if(SystemParameters.ClientAreaAnimation){
@@ -159,17 +217,18 @@ internal sealed partial class Shell : Window
             ContentRendered+=Reveal;
         }else stage.Opacity=1;
 #if VERIFY
-        if(App.Test){await Verify();return;}
+        if(profile.Test){await Verify();return;}
 #endif
-        SetupTimers();
+        SetupMiniKeys();
+        folders.Start();
         if(pref.ToTray)EnsureTray();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if(ending)return;
         fontRetry.Refresh();
-        WarmSearch(state.Seasons);
+        _=warmup.Prepare(state.Seasons.Count,state.Seasons);
         _=RunAutoBackup();
         _=RefreshPaths();
-        if(pref.Resume&&!pref.Private)_=ResumeOnStartup();
+        if(pref.Resume&&!pref.Private&&!File.Exists(GuardFile))_=ResumeOnStartup();
         if(pref.WatchFolders&&state.Roots.Count>0) _=Import(state.Roots.ToArray(),true);
         else ResetWatchers();
         await hub.OnStartupAsync();
@@ -180,110 +239,63 @@ internal sealed partial class Shell : Window
         stage.Opacity=1;
         if(IsVisible&&!ending)Design.RevealWindow(stage,245,.01,WindowState==WindowState.Normal?6:0);
     }
-    CancellationTokenSource? cancelWarmup;
-    void WarmSearch(List<Season> items)
-    {
-        if(state.Seasons.Count<350||items.Count==0||ending)return;
-        cancelWarmup??=new();
-        var token=cancelWarmup.Token;
-        // Never enumerate mutable library objects from a worker thread.
-        var titles=items.SelectMany(s=>s.Aliases.Append(s.Name).Append(s.Series))
-            .Where(t=>!string.IsNullOrWhiteSpace(t)).Distinct().ToArray();
-        _=Task.Run(()=>{
-            foreach(var title in titles){
-                if(token.IsCancellationRequested)return;
-                SearchIndex.Prepare(title);
-            }
-        });
-    }
-    int playbackIntent;
-    // Auto-resume must never substitute an unrelated season, a different cut
-    // or episode one when the last file ends or disappears.
-    static (Season Season,Episode Episode,MediaFile File)? StartupTarget(LibraryState library,bool allowNext=true)
-    {
-        (Season Season,Episode Episode,MediaFile File)? last=null;
-        foreach(var s in library.Seasons)foreach(var e in s.Episodes)foreach(var f in e.Files)
-            if(f.UpdatedUtc>(last?.File.UpdatedUtc??DateTime.MinValue))last=(s,e,f);
-        if(last is not {} current)return null;
-        var (season,episode,file)=current;
-        if(file.Pending||file.Problem!="")return null;
-        if(!AtEnd(file))return last;
-        if(!allowNext||!file.EndedNaturally||episode.Kind!="正片" || season.Status=="看完")return null;
-        var next=season.Episodes.FirstOrDefault(e=>e.Kind=="正片" && e.Number==episode.Number+1 &&
-            !e.Watched && Confirmed(e)!=null);
-        return next!=null && ResumeCut(next) is {} cut && !AtEnd(cut)?(season,next,cut):null;
-    }
-    async Task ResumeOnStartup()
-    {
-        if(playbackIntent!=0 || !IsActive)return;
-        var allowNext=PlayerPrefs.Read(App.Root).AutoNext;
-        if(StartupTarget(state,allowNext) is not {} target)return;
-        var (season,ep,file)=target;
-        var (intent,path,signature)=(playbackIntent,file.Path,file.Fingerprint);
-        var safe=await LibraryScanner.CanResumeAsync(file);
-        if(ending||restore||!IsVisible||!IsActive||!IsEnabled||!pref.Resume||pref.Private||player!=null||intent!=playbackIntent||
-           !state.Seasons.Contains(season)||!season.Episodes.Contains(ep)||!ep.Files.Contains(file)||
-           StartupTarget(state,allowNext)!=target)return;
-        if(!safe||path!=file.Path||signature!=file.Fingerprint||file.Problem!=""||file.Pending){
-            Toast("上次的视频已变化或暂时不可用，已保留观看进度。");return;
-        }
-        try{Play(season,ep,file);}catch(Exception ex){Toast("暂时无法续播。"+ex.GetBaseException().Message);}
-    }
+    readonly SearchWarmup warmup=new();
     async Task RefreshPaths()
     {
         try {
-            if(await LibraryScanner.RefreshFilesAsync(state)==0||ending)return;
-            Save();
+            if(await mediaEdits.RefreshAsync(()=>ending||restore)==0||ending)return;
             if(player==null && page!="发现" && page!="设置" && tab!="我的评价" && Keyboard.FocusedElement is not TextBox)Render(true);
         } catch(Exception) { Toast("暂时无法检查部分本地文件，片单和进度已保留。"); }
     }
-    readonly HashSet<Season> pendingEdits=[];
-    void Save(){
-        delayedSave.Stop();
-        if(restore)return;
-        db.Save(state);
-        DraftWritten();
+    // The command owns rollback. Navigation and other UI side effects are
+    // deliberately outside this failure boundary.
+    bool TryCommit(Action command,bool dialog=false)
+    {
+        if(ending||restore)return false;
+        try{command();return true;}
+        catch(Exception error){
+            var hint=error is InvalidOperationException or ArgumentException?error.Message:
+                "未能保存，本次修改未生效。请检查存储空间和权限后重试。";
+            if(dialog)Warn(hint);else Toast(hint);
+            return false;
+        }
     }
-    void FlushEdits(Season? season=null){
+    void Save()=>WriteChanges(null,full:true);
+    void FlushEdits(Season? season=null)=>WriteChanges(season,full:false);
+    void WriteChanges(Season? season,bool full)
+    {
         if(restore)return;
-        if(season!=null)pendingEdits.Add(season);
         delayedSave.Stop();
-        db.SaveEdits(state,pendingEdits);
-        DraftWritten();
+        var draft=currentReview is {} view&&view.Season.DraftActive&&
+            (view.Season==season||writes.Pending(view.Season))?view.Status:null;
+        if(full)writes.Save();else writes.Flush(season);
+        if(draft!=null)draft.Text="草稿已保存到本机";
     }
     void SaveDelayedEdits(){
         try{FlushEdits();}
         catch(Exception){
-            if(currentReview is {} view && pendingEdits.Contains(view.Season))
+            if(currentReview is {} view && writes.Pending(view.Season))
                 view.Status.Text="草稿尚未写入，请重试";
             Toast("暂时未能保存，修改仍在窗口中。请检查磁盘空间和权限。");
         }
     }
     void SaveSoon(Season? season=null){
-        if(season!=null)pendingEdits.Add(season);
+        if(ending||restore)return;
+        writes.Queue(season);
         delayedSave.Stop();delayedSave.Start();
     }
     CancellationTokenSource? pendingChange;
     bool preparingChange=>pendingChange!=null;
-    async Task SnapshotAsync(bool automatic,CancellationToken token)
+    string BackupDirectory()=>string.IsNullOrWhiteSpace(pref.BackupFolder)?Local("backups"):pref.BackupFolder;
+    async Task RunAutoBackup()
     {
-        var previous=backupTask;
-        if(previous?.IsCompleted==false){
-            try{await previous;}
-            catch(Exception){/* The previous caller reports its own failure. */}
-        }
-        token.ThrowIfCancellationRequested();
-        if(ending || restore)throw new OperationCanceledException();
-        // Persist pending edits on the dispatcher. The worker only sees the
-        // database snapshot, never the mutable objects backing the UI.
-        if(automatic)FlushEdits();else Save();
-        var folder=pref.BackupFolder.Length>0?pref.BackupFolder:Local("backups");
-        await db.BackupBeforeChangeAsync(folder,automatic,token);
+        try{await backups.Automatic(state.Seasons.Count!=0);}
+        catch(Exception ex){Toast("自动备份未完成，原档案仍在。"+ex.Message);}
     }
     Task PrepareBatchBackupAsync(bool automatic,CancellationToken token)
     {
         if(preparingChange)throw new IOException("正在保护当前资料。");
-        return backupTask=SnapshotAsync(automatic,token);
+        return backups.Protect(automatic,token);
     }
     async void WithSnapshot(Action change,Panel? form=null)
     {
@@ -291,7 +303,7 @@ internal sealed partial class Shell : Window
         if(scanning){Toast("请等本轮扫描结束。");return;}
         using var stop=new CancellationTokenSource();
         pendingChange=stop;
-        playbackIntent++;
+        navigation.NextIntent();
         hub.Cancel();
         var dialog=form==null?null:Window.GetWindow(form);
         void CancelOnClose(object? sender,EventArgs e)=>stop.Cancel();
@@ -303,15 +315,14 @@ internal sealed partial class Shell : Window
         StackPanel? progress=null;
         bool failed=false;
         try{
-            var work=backupTask=SnapshotAsync(false,stop.Token);
+            var work=backups.Protect(false,stop.Token);
             if(await Task.WhenAny(work,Task.Delay(300))!=work && !ending && !stop.IsCancellationRequested){
                 progress=Row(Txt("正在保存修改前的备份…",14,form==null?"#FFFFFF":"Text"),
                     Btn("取消",stop.Cancel,"",form==null?"ghost":"plain").Pad(8,0,0,0));
                 if(form!=null){form.Children.Add(progress);progress.BringIntoView();}
                 else{toastTimer.Stop();message.Child=progress;message.Visibility=Visibility.Visible;}
             }
-            // Keep backupTask pointing to the actual worker so a restore can
-            // never overtake an in-flight archive or the preceding backup.
+            // The coordinator retains the writer even if this dialog stops waiting.
             await work.WaitAsync(stop.Token);
         }catch(OperationCanceledException)when(stop.IsCancellationRequested||ending||restore){
             return;
@@ -341,26 +352,11 @@ internal sealed partial class Shell : Window
         toastTimer.Interval=TimeSpan.FromMilliseconds(duration);
         toastTimer.Start();
     }
-    void EnsureTray()
-    {
-        if(tray!=null)return;
-        tray=new Forms.NotifyIcon{Text=Title};
-        RefreshTrayIcon();
-        tray.Visible=true;
-        var menu=new ContextMenu{Placement=PlacementMode.MousePoint};
-        var show=new MenuItem{Header=new SharpText{Text="打开 "+App.ProductName}};
-        var quit=new MenuItem{Header=new SharpText{Text="退出"}};
-        AutomationProperties.SetName(show,"打开番剧库");
-        AutomationProperties.SetName(quit,"退出");
-        show.Click+=(_,_)=>RestoreWindow();
-        quit.Click+=(_,_)=>{forceQuit=true;Close();};
-        menu.Items.Add(show);menu.Items.Add(quit);
-        tray.MouseUp+=(_,e)=>{if(e.Button==Forms.MouseButtons.Right)menu.IsOpen=true;};
-        tray.DoubleClick+=(_,_)=>RestoreWindow();
-        tray.BalloonTipClosed+=(_,_)=>{if(!pref.ToTray && IsVisible)RemoveTray();};
-    }
-    void RestoreWindow(){Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();if(pref.WatchFolders&&watchDirty)QueueScan();}
-    void Notify(string note){if(ending||pref.Private||App.Test)return;EnsureTray();tray!.ShowBalloonTip(4200,Title,note,Forms.ToolTipIcon.None);}
+    void EnsureTray()=>trayIcon.Show();
+    void RemoveTray()=>trayIcon.Dispose();
+    void RefreshTrayIcon()=>trayIcon.RefreshTrayIcon();
+    void RestoreWindow(){if(ending)return;if(mini!=null||bossHidden||resumeWindow!=null){RestorePrivacy();return;}Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();folders.Resume();}
+    void Notify(string note){if(ending||pref.Private||profile.Test||bossHidden||mini!=null)return;EnsureTray();tray!.ShowBalloonTip(4200,Title,note,Forms.ToolTipIcon.None);}
     const int ZoomStep=5;
     int wheelRemainder;
     TextBox? pageSearch;
@@ -410,18 +406,22 @@ internal sealed partial class Shell : Window
     }
     void Navigate(string name)
     {
-        playbackIntent++;
-        if(page!=name){query="";historyQuery="";historyLimit=40;shelfLimit=0;}
-        page=name;detail=null;backOffset=0;pref.LastPage=page;Render();
+        navigation.Navigate(name);
+        pref.LastPage=page;
+        Render();
     }
     void OpenDetail(Season s)=>OpenDetail(s,"剧集");
     void OpenDetail(Season s,string selectedTab)
     {
-        playbackIntent++;
-        if(detail==null)backOffset=(pageHost.Content as ScrollViewer)?.VerticalOffset??0;
-        detail=s;tab=selectedTab;kind="正片"; Render();
+        navigation.Open(s,selectedTab,(pageHost.Content as ScrollViewer)?.VerticalOffset??0);
+        Render();
     }
-    void Back(){detail=null;Render();(pageHost.Content as ScrollViewer)?.ScrollToVerticalOffset(backOffset);}
+    void Back()
+    {
+        var offset=navigation.Back();
+        Render();
+        (pageHost.Content as ScrollViewer)?.ScrollToVerticalOffset(offset);
+    }
     (string page,string? id,string section)? displayed;
     void Render(bool keep=false)
     {
@@ -460,7 +460,7 @@ internal sealed partial class Shell : Window
         if(oldSearch!=null && pageSearch is {} search){
             int start=oldSearch.SelectionStart,length=oldSearch.SelectionLength;
             search.Loaded+=(_,_)=>{
-                if(!IsActive||pageSearch!=search)return;
+                if(ending||!IsActive||pageSearch!=search)return;
                 search.Focus();
                 search.Select(start,length);
             };
@@ -469,7 +469,7 @@ internal sealed partial class Shell : Window
             int start=prior.Editor.SelectionStart,length=prior.Editor.SelectionLength;
             double offset=prior.Editor.VerticalOffset;
             fresh.Editor.Loaded+=(_,_)=>{
-                if(currentReview?.Editor!=fresh.Editor || !IsActive)return;
+                if(ending||currentReview?.Editor!=fresh.Editor || !IsActive)return;
                 fresh.Editor.Focus();
                 fresh.Editor.Select(start,length);
                 fresh.Editor.ScrollToVerticalOffset(offset);
@@ -608,7 +608,7 @@ internal sealed partial class Shell : Window
         var row=Row();
         if(detail!=null)row.Children.Add(Btn("",Back,"\uE72B",look,"返回"));
         else if(page!="番剧库"&&page!="收藏")row.Children.Add(Btn("",QuickFind,"\uE721",look,"搜索   Ctrl+K"));
-        if(pref.Private)row.Children.Add(Btn("隐私模式",()=>{if(player!=null){Toast("请先关闭播放窗口。");return;}pref.Private=false;Save();Render(true);},"","","退出隐私模式").Pad(8,0,0,0));
+        if(pref.Private)row.Children.Add(Btn("隐私模式",()=>SetPrivacy(false),"","","退出隐私模式").Pad(8,0,0,0));
         captionTools=row;row.IsEnabled=!preparingChange;row.VerticalAlignment=VerticalAlignment.Top;row.HorizontalAlignment=HorizontalAlignment.Left;
         WindowChrome.SetIsHitTestVisibleInChrome(row,true);captionLayer.Children.Add(row);
         var buttons=Row();

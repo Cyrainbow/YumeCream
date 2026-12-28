@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-  Compare A4 against the actual HICON returned by Windows at every bundled size.
+  Compare Cream Cloud 01 against the HICON returned by Windows at every bundled size.
   All PE files are read as data only. No installation, launch or shell cache changes.
 .EXAMPLE
   pwsh -File tests/IconChecks.ps1 -Ico src/Art/YumeCream.ico -Exe dist/YumeCream/YumeCream.exe -Setup dist/YumeCream-0.2.8-Setup.exe
@@ -58,7 +58,7 @@ public static class YumeIconProbe {
     }
 
     // Compare the displayed pixels with an independent box average of the
-    // original A4 artwork. Work in premultiplied BGRA, including alpha.
+    // approved artwork. Work in premultiplied BGRA, including alpha.
     public static string Measure(byte[] original,int width,byte[] icon,int n) {
         double error=0,coverage=0;
         int soft=0;
@@ -83,21 +83,24 @@ public static class YumeIconProbe {
         }
         coverage/=n*n;
         error/=n*n*4;
-        // Check the stem's contrast and its sharpest single-pixel transition
-        // on each side. An image enlarged from a tiny frame loses these edges.
-        int row=4*n*(int)(n*.70);
-        int G(int x)=>icon[row+4*x+1];
-        double contrast=(G(n/2-1)+G(n/2)-G(n/4)-G(3*n/4))/2.0;
-        int left=0,right=0;
-        for(int x=n/4;x<n/2;x++) left=Math.Max(left,G(x+1)-G(x));
-        for(int x=n/2;x<3*n/4;x++) right=Math.Max(right,G(x)-G(x+1));
-        var edge=Math.Min(left,right);
+        // Cross both the bright crown and the shaded fold vertically.
+        // The cloud must be opaque and warmer than the dark blue plate.
+        int At(int y)=>4*(n*y+n/2);
+        int G(int y)=>icon[At(y)+1];
+        int top=n/8,mid=n/2,bottom=n-1-top;
+        if(icon[At(mid)+3]!=255 || icon[At(mid)+2]<=icon[At(mid)] ||
+           icon[At(top)]-icon[At(top)+2]<30 || icon[At(bottom)]-icon[At(bottom)+2]<30)
+            throw new InvalidDataException("Expected an opaque cream cloud on a midnight blue tile");
+        double contrast=G(mid)-(G(top)+G(bottom))/2.0;
+        int upper=0,lower=0;
+        for(int y=top;y<mid;y++) upper=Math.Max(upper,G(y+1)-G(y));
+        for(int y=mid;y<bottom;y++) lower=Math.Max(lower,G(y)-G(y+1));
+        var edge=Math.Min(upper,lower);
         string report=$"MAE={error:F2} alphaCoverage={coverage:P1} softPixels={soft} contrast={contrast:F0} edge={edge}";
-        // Allow normal resampling differences, especially when the Y spans
-        // only a few pixels. Reject a different mark, halo or softened edges.
+        // Reject a different mark, halo or softened edges.
         double maxError=n<=32 ? 6 : n<=96 ? 4 : 1.8;
         if (coverage<.72||coverage>.82||soft<n||error>maxError||contrast<150||edge<70)
-            throw new InvalidDataException("A4 similarity, alpha or edge check failed: "+report);
+            throw new InvalidDataException("Cloud 01 similarity, alpha or edge check failed: "+report);
         return report;
     }
     public static bool SamePixels(byte[] a,byte[] b)=>a!=null && a.AsSpan().SequenceEqual(b);
@@ -113,9 +116,9 @@ function Get-IconPixels([Windows.Media.Imaging.BitmapSource]$Image, [int]$Size) 
     return ,$pixels
 }
 
-$master=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Art/YumeCream-A4.png')).FullName
-if ((Get-FileHash -LiteralPath $master -Algorithm SHA256).Hash -ne 'A57E0CDE60DB8BE8C7517F8A54BEF3B3F79D1AA5B609FB36866AE65ECCDD9247') {
-    throw 'Unexpected A4 artwork. Check the design original before updating this fingerprint.'
+$master=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '../src/Art/YumeCream-Cloud01.png')).FullName
+if ((Get-FileHash -LiteralPath $master -Algorithm SHA256).Hash -ne '1282941BE883C5D5F23B35E2DD33CA6EF46E44F1EF8CBE591FE7BE36119EBF7A') {
+    throw 'Unexpected Cream Cloud artwork. Check the design original before updating this fingerprint.'
 }
 $source=[Windows.Media.Imaging.BitmapFrame]::Create([uri]$master)
 $original=Get-IconPixels $source $source.PixelWidth
@@ -168,4 +171,4 @@ foreach ($size in ($frames.Keys|Sort-Object)) {
     if ($report) { Write-Output ("{0,3}px {1}" -f $size,$report) }
 }
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
-Write-Output ("PASS {0} A4 sizes x {1} executables. Matching RT_ICON bytes and Windows pixels." -f $count,($files.Count-1))
+Write-Output ("PASS {0} Cloud 01 sizes x {1} executables. Matching RT_ICON bytes and Windows pixels." -f $count,($files.Count-1))

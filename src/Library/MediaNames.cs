@@ -302,13 +302,15 @@ public static class MediaNames
         return Match.Empty;
     }
 
-    public static ParsedName Parse(string path)
+    public static ParsedName Parse(string path)=>Parse(path,out _);
+
+    internal static ParsedName Parse(string path,out bool seasonInName)
     {
-        try { return ParseCore(path); }
-        catch (RegexMatchTimeoutException) when (Path.GetFileName(path).Length<=255) { return ParseCore(path); }
+        try { return ParseCore(path,out seasonInName); }
+        catch (RegexMatchTimeoutException) when (Path.GetFileName(path).Length<=255) { return ParseCore(path,out seasonInName); }
     }
 
-    static ParsedName ParseCore(string path)
+    static ParsedName ParseCore(string path,out bool seasonInName)
     {
         var raw = Normalize(Path.GetFileNameWithoutExtension(path));
         var asset = TaggedAsset(raw);
@@ -316,6 +318,7 @@ public static class MediaNames
             raw[(asset.Index + asset.Length)..] : raw);
         var resolution = Resolution(raw);
         var seasons = SeasonToken.Matches(clean).Select(match => Integer(match.Groups["s"].Value)).Distinct().ToArray();
+        seasonInName = seasons.Any(n=>n>0);
         var kindToken = FindKind(clean);
         var kind = kindToken.Success ? Kind(kindToken.Value) : "正片";
         var season = seasons.FirstOrDefault();

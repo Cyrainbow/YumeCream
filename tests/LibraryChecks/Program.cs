@@ -5,6 +5,18 @@ using System.Text.Json;
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 
+// All ownership suites use the same seed range and replay arguments.
+int baseSeed=1227,roundCount=3;
+for(int i=0;i<args.Length;i++){
+    if(args[i] is not ("--seed" or "--rounds"))continue;
+    var option=args[i++];
+    if(i==args.Length||!int.TryParse(args[i],out int value)||option=="--rounds"&&value<1){
+        Console.Error.WriteLine("Expected --seed <integer> --rounds <positive integer>");
+        return 1;
+    }
+    if(option=="--seed")baseSeed=value;else roundCount=value;
+}
+
 int tests=0,failed=0;
 void Assert(bool ok,string message)
 {
@@ -42,6 +54,57 @@ try{
     WatchChecks.Run(tmp,Assert);
     await RelinkChecks.Run(tmp,Assert);
     await SeasonSourceChecks.Run(tmp,Assert);
+    var setup=Path.Combine(tmp,"setup");
+    _=Store.SetupNetwork(setup);
+    Assert(!Directory.Exists(setup),"installer network read never creates a profile");
+    using(var write=new Store(setup)){
+        var prefs=new LibraryState();
+        prefs.Prefs.Offline=true;
+        prefs.Captures.Add(new(){SeasonId="season",EpisodeId="episode",FileId="file",Path="shots/one.png"});
+        prefs.Captures.Add(new(){SeasonId="season",EpisodeId="episode",FileId="file",Path="shots/ONE.png",Favorite=true});
+        write.Save(prefs);
+    }
+    Assert(Store.SetupNetwork(setup).Offline,"setup honors offline mode");
+    using(var reopen=new Store(setup)){
+        var prefs=reopen.Load();
+        Assert(prefs.Captures.Count==1&&prefs.Captures[0].Favorite,"restart folds duplicate rows and retains favorite");
+        prefs.Prefs.Offline=false;
+        prefs.Prefs.ProxyMode="自定义";
+        prefs.Prefs.ProxyEndpoint="socks5://127.0.0.1:7890";
+        reopen.Save(prefs);
+    }
+    Assert(Store.SetupNetwork(setup) is {Offline:false,ProxyMode:"自定义",ProxyEndpoint:"socks5://127.0.0.1:7890"},
+        "installer only reads proxy settings");
+    using(var againDb=new Store(setup))Assert(againDb.Load().Captures.Single().Favorite,"reopen repaired captures");
+    File.WriteAllText(Path.Combine(setup,".restore-pending.json"),"{}");
+    Assert(Store.SetupNetwork(setup).Offline,"pending restore blocks setup requests");
+    await PresentationChecks.Run(tmp,Assert);
+    await CoordinationChecks.Run(tmp,Assert);
+    await ShelfRecoveryChecks.Run(tmp,Assert);
+    ArchiveChecks.Run(tmp,Assert);
+    await ImportCommitChecks.Run(tmp,Assert);
+    await FolderConflictChecks.Run(tmp,Assert);
+    EpisodeAssignmentChecks.Run(tmp,Assert);
+    MediaTransactionChecks.Run(tmp,Assert);
+    await CorrectionPlanChecks.Run(tmp,Assert);
+    await MigrationOwnershipChecks.Run(tmp,Assert);
+    await TemporarySeasonChecks.Run(tmp,Assert);
+    LegacyTimeChecks.Run(tmp,Assert);
+    await ReplacementChecks.Run(tmp,Assert);
+    await LinkMatrixChecks.Run(tmp,Assert);
+    await LinkPreviewChecks.Run(tmp,Assert);
+    await OwnershipSequenceChecks.Run(tmp,Assert);
+    await NumberOriginChecks.Run(tmp,Assert);
+    await DuplicatePathChecks.Run(tmp,Assert);
+    await OverwriteChecks.Run(tmp,Assert);
+    await OwnershipRandomChecks.Run(tmp,Assert,baseSeed,roundCount);
+    PlaybackClaimChecks.Run(tmp,Assert);
+    await PlaybackOwnershipChecks.Run(tmp,Assert);
+    await LegacyFingerprintChecks.Run(tmp,Assert);
+    await LegacyRandomChecks.Run(tmp,Assert,baseSeed,roundCount);
+    await ContentCheckTests.Run(tmp,Assert);
+    await ExtendedPathChecks.Run(tmp,Assert);
+    await IdentityRandomChecks.Run(tmp,Assert,baseSeed,roundCount);
     BonusChecks.Run(tmp,Assert);
     await RecognitionChecks.Scan(tmp,Assert);
     var root=Directory.CreateDirectory(Path.Combine(tmp,"视频 目录")).FullName;
@@ -49,6 +112,33 @@ try{
     string Sample(string name,string content){var fn=Path.Combine(root,name);File.WriteAllText(fn,content);return fn;}
     var f1=Sample("[Group] Star S02E01 [1080p].mkv","identity01");
     var f2=Sample("[Group] Star S02E02 [1080p].mkv","identity02");
+    // Run the real import orchestration on a separate library, without a UI or database.
+    {
+        var imports=new LibraryState();
+        async Task<(string Report,List<Season> Added,bool FirstImport)> Import(string path,Season? target=null)
+            =>LibraryImport.Apply(imports,await LibraryScanner.ScanAsync(imports,[path]),[path],target);
+        var fresh=await Import(f1);
+        var original=imports.Seasons.Single();
+        Assert(fresh.FirstImport&&fresh.Added.Single()==original,"first import identifies metadata candidate");
+        var again=await Import(f1);
+        Assert(!again.FirstImport&&again.Added.Count==0,"duplicate import skips metadata and first-import prompt");
+        var destination=new Season{Series="Assigned",Name="Assigned",Number=3};
+        imports.Seasons.Add(destination);
+        var sourceFile=original.Episodes.Single().Files.Single();
+        original.Review="retain review";
+        sourceFile.Position=37;
+        imports.History.Add(new(){SeasonId=original.Id,FileId=sourceFile.Id});
+        imports.Captures.Add(new(){SeasonId=original.Id,FileId=sourceFile.Id});
+        var movedImport=await Import(f1,destination);
+        Assert(movedImport.Added.Single()==destination&&destination.Episodes.Single().Files.Single()==sourceFile&&
+            sourceFile.Position==37&&imports.History.Single().SeasonId==destination.Id&&
+            imports.Captures.Single().SeasonId==destination.Id,"manual import moves file and preserves linked data");
+        LibraryImport.RemoveEmpty(imports,original,destination);
+        Assert(imports.Seasons.Contains(original)&&original.Review=="retain review","manual import protects existing notes");
+        var linked=await Import(f2,destination);
+        Assert(linked.Added.Single()==destination&&destination.Episodes.Count==2&&imports.Seasons.Count==2,
+            "manual import keeps only the requested season and existing records");
+    }
     Sample("Star S02E01 [720p].mkv","alt01");
     Sample("Star S02 SP01.mkv","sp");
     Sample("Star S02E03.mkv","");

@@ -49,7 +49,6 @@ public sealed partial class PlayerWindow
     {
         if(_closed)return;
         if(_mpv==null){Loaded+=(_,_)=>Dispatcher.InvokeAsync(OpenSettings);return;}
-        if(_pip) Picture();
         if(_ui.ShotViewer.IsVisible)return;
         HideCaptureThumb();
         if(title==_menu && !force){ClosePanel();return;}
@@ -65,7 +64,7 @@ public sealed partial class PlayerWindow
         switch(title)
         {
             case "音量":
-                Row(_prefs.Muted?"取消静音":"静音",()=>Core.Set("mute",_prefs.Muted=!_prefs.Muted));
+                Row(Core.Flag("mute")?"取消静音":"静音",()=>Core.Set("mute",_prefs.Muted=!Core.Flag("mute")));
                 Range(_prefs.Volume,0,100,1,v=>Volume(v),"%");break;
             case "字幕":case "音轨":ShowTracks(title=="音轨");break;
             case "选集":
@@ -109,7 +108,7 @@ public sealed partial class PlayerWindow
             case "键盘快捷键":
                 Row("恢复默认快捷键",()=>{_prefs.Keys=PlayerPrefs.DefaultKeys();CaptureHints();Menu(title,true);},close:false);
                 foreach(var key in _prefs.Keys)
-                    Row(key.Key,()=>{_binding=key.Key;Notify("按下新快捷键，Esc 取消",5);},close:false,hint:ReadableKey(key.Value));
+                    Row(key.Key=="画中画"?"摸鱼小窗":key.Key,()=>{_binding=key.Key;Notify("按下新快捷键，Esc 取消",5);},close:false,hint:ReadableKey(key.Value));
                 break;
             case "截取画面":
                 bool subtitles=CanCaptureSubtitles;
@@ -119,6 +118,7 @@ public sealed partial class PlayerWindow
                 if(!subtitles)Text("没有独立字幕，画面内的文字会保留。",13);
                 _ui.Options.Children.Add(new SoftBorder{Height=1,Margin=new Thickness(12,6,12,6),Background=Selection});
                 Row("复制到剪贴板",()=>Capture(true),hint:_prefs.ScreenshotSubs&&subtitles?"带字幕":"无字幕");
+                if(_pendingRegistration.Count>0)Row("重试登记截图",RetryRegistration,hint:_pendingRegistration.Count.ToString());
                 Row("打开截图文件夹",OpenCaptureFolder);
                 break;
             case "截图选项":
@@ -134,7 +134,7 @@ public sealed partial class PlayerWindow
                 if(!_ui.ListButton.IsVisible)Row("选集",()=>Menu("选集"),next:true);
                 if(!_ui.VolumeButton.IsVisible)Row("音量",()=>Menu("音量"),next:true);
                 Row("截图",()=>Menu("截图选项"),next:true);
-                Row("画中画",Picture);
+                Row("摸鱼小窗",RequestMini);
                 Row(_cinema?"退出影院":"影院模式",Cinema);
                 Toggle("窗口置顶",()=>Topmost,v=>Topmost=v);
                 Toggle("连续播放",()=>_prefs.AutoNext,v=>_prefs.AutoNext=v);
@@ -241,6 +241,9 @@ public sealed partial class PlayerWindow
         {
             var files=await Task.Run(()=>SubtitleFiles.For(path,cancel).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),cancel);
             if(cancel.IsCancellationRequested || !_loaded)return;
+            var resume=_handoff;
+            _handoff=null;
+            if(resume!=null)files=resume.Sidecars.Concat(files).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
             var existing=Tracks(false).Where(t=>t.External).Select(t=>t.File).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach(var file in files)
             {
@@ -248,7 +251,15 @@ public sealed partial class PlayerWindow
                 if(existing.Add(file))
                     Core.Command("sub-add",file,"auto");
             }
-            if(!_manualSubtitle)SelectPreferred(false);
+            if(!_manualSubtitle){
+                SelectPreferred(false);
+                if(resume!=null){
+                    var track=Tracks(false).FirstOrDefault(t=>resume.Preferred.Length>0 &&
+                        (t.External?string.Equals(t.File,resume.Preferred,StringComparison.OrdinalIgnoreCase):"@"+t.Id==resume.Preferred));
+                    if(track!=null)Core.Set("sid",track.Id);
+                    Core.Set("sub-visibility",!resume.SubHidden);
+                }
+            }
             if(_menu is "字幕" or "截取画面")Menu(_menu,true);
         }
         catch(Exception) { /* An inaccessible sidecar folder must not interrupt the video. */ }

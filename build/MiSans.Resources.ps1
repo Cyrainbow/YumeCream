@@ -9,18 +9,24 @@ function Get-SourceHanSansPins {
 }
 
 function Assert-YumeCreamFontResources {
-    param([Parameter(Mandatory)][string] $Directory, [Parameter(Mandatory)][bool] $Embedded)
+    param([Parameter(Mandatory)][string] $Directory, [Parameter(Mandatory)][bool] $Embedded, [switch]$Mini)
     if ($Embedded) { throw 'MiSans must not be embedded in the release.' }
+    $assembly = if ($Mini) { 'YumeCream.Mini' } else { 'YumeCream' }
     $expected=@{
-        'art/yumecream.ico'='778DB258E5394175810C99621A0DC5DAA8E4C26D98F8C3544D7D39F2E0E841A4'
-        'app.baml'=$null
-        'playback/playbackoverlay.baml'=$null
+        'art/yumecream.ico'='361BB66E152A7873A02E88F8CA681530EF0D3A26CCD39CE18A5DBF580BED3A57'
     }
-    foreach ($pin in (Get-SourceHanSansPins).GetEnumerator()) {
-        $expected.Add("fonts/$($pin.Key.ToLowerInvariant())",$pin.Value)
+    if ($Mini) {
+        $expected.Add('minioverlay.baml',$null)
+        $expected.Add('fonts/sourcehansanscn-regular.otf',(Get-SourceHanSansPins)['SourceHanSansCN-Regular.otf'])
+    } else {
+        $expected.Add('app.baml',$null)
+        $expected.Add('playback/playbackoverlay.baml',$null)
+        foreach ($pin in (Get-SourceHanSansPins).GetEnumerator()) {
+            $expected.Add("fonts/$($pin.Key.ToLowerInvariant())",$pin.Value)
+        }
     }
     # Read only packaged data. Do not load the application or deserialize arbitrary objects.
-    $file = [IO.File]::OpenRead((Join-Path $Directory 'YumeCream.dll'))
+    $file = [IO.File]::OpenRead((Join-Path $Directory "$assembly.dll"))
     try {
         $pe = [Reflection.PortableExecutable.PEReader]::new($file)
         $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
@@ -28,7 +34,7 @@ function Assert-YumeCreamFontResources {
         $found = $false
         foreach ($handle in $metadata.ManifestResources) {
             $resource = $metadata.GetManifestResource($handle)
-            if ($metadata.GetString($resource.Name) -ne 'YumeCream.g.resources') { continue }
+            if ($metadata.GetString($resource.Name) -cne "$assembly.g.resources") { continue }
             if ($found -or !$resource.Implementation.IsNil) { throw 'Unexpected WPF resource container' }
             $found = $true
             $blob = $section.GetReader()
@@ -59,7 +65,8 @@ function Assert-YumeCreamFontResources {
             } finally { $reader.Dispose(); $stream.Dispose() }
         }
         if (!$found -or $expected.Count) { throw "Missing WPF resources: $($expected.Keys -join ', ')" }
-        Write-Host 'Verified the three embedded Source Han Sans CN faces, icon and WPF resource inventory.'
+        if ($Mini) { Write-Host 'Verified the independent mini player overlay, icon and Source Han Sans CN Regular.' }
+        else { Write-Host 'Verified the three embedded Source Han Sans CN faces, icon and WPF resource inventory.' }
     } finally {
         if ($pe) { $pe.Dispose() }
         $file.Dispose()

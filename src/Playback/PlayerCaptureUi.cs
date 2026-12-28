@@ -99,33 +99,32 @@ public sealed partial class PlayerWindow
         HideCaptureThumb();
         _shots=shots;
         _starredShots.Clear();
-        _shotIndex=0;
-        _=LoadThumbnail(shots[0],_thumbGeneration);
+        _shotIndex=Enumerable.Range(0,shots.Count).FirstOrDefault(i=>NeedsRegistration(shots[i]));
+        _=LoadThumbnail(shots[_shotIndex],_thumbGeneration);
     }
 
     async Task LoadThumbnail(PlayerCapture shot,int generation)
     {
         try{
-            var small=await Task.Run(()=>ReadPicture(shot.Path,400));
+            var small=await Task.Run(()=>FrameImage.Read(shot.Path,400));
             if(_closed||generation!=_thumbGeneration||_ui.ShotViewer.IsVisible)return;
             _ui.ThumbImage.Source=small;
-            _ui.ThumbLabel.Text=_shots.Count>1?"已保存 2 张":shot.Subtitles?"已保存 · 带字幕":"已保存 · 无字幕";
+            _ui.ThumbLabel.Text=NeedsRegistration(shot)?"点开重试登记":_shots.Count>1?"已保存 2 张":shot.Subtitles?"已保存 · 带字幕":"已保存 · 无字幕";
             var button=_ui.CaptureThumb;
             button.BeginAnimation(UIElement.OpacityProperty,null);
             button.Opacity=.08;
             button.Visibility=Visibility.Visible;
             Design.Fade(button,1,145);
             _thumbTimer.Start();
-        }catch(Exception){if(!_closed&&generation==_thumbGeneration)Notify("截图已保存，可在「我的截图」查看");}
+        }catch(Exception){if(!_closed&&generation==_thumbGeneration)Notify(NeedsRegistration(shot)?"图片已保存，可在截图菜单重试登记":"截图已保存，可在「我的截图」查看");}
     }
 
     void OpenShot()
     {
         if(_closed||!_loaded||_shots.Count==0||_ui.ShotViewer.IsVisible)return;
-        if(_pip)Picture();
         _mouseTimer.Stop();
         ClosePanel();
-        if(!SelectShot(0))return;
+        if(!SelectShot(_shotIndex))return;
         _resumeAfterPreview=!_paused&&!_ended;
         if(_resumeAfterPreview)TogglePause();
         HideCaptureThumb();
@@ -141,14 +140,15 @@ public sealed partial class PlayerWindow
         if(index<0||index>=_shots.Count)return false;
         var shot=_shots[index];
         try {
-            _ui.ShotImage.Source=ReadPicture(shot.Path);
+            _ui.ShotImage.Source=FrameImage.Read(shot.Path);
         }catch(Exception){Notify("无法打开原图，请检查文件是否还在");return false;}
         _shotIndex=index;
         _ui.ShotVariant.Visibility=_shots.Count>1?Visibility.Visible:Visibility.Collapsed;
         _ui.ShotVariant.Content=shot.Subtitles?"看原画":"看字幕版";
         _ui.ShotVariant.ToolTip=shot.Subtitles?"查看无字幕原图":"查看带字幕原图";
-        _ui.ShotFavorite.Content=_starredShots.Contains(shot.Path)?"已收藏":"收藏";
-        _ui.ShotFavorite.IsEnabled=ToggleCaptureFavorite!=null;
+        bool pending=NeedsRegistration(shot);
+        _ui.ShotFavorite.Content=pending?"重试登记":_starredShots.Contains(shot.Path)?"已收藏":"收藏";
+        _ui.ShotFavorite.IsEnabled=pending||ToggleCaptureFavorite!=null;
         return true;
     }
 
@@ -187,8 +187,18 @@ public sealed partial class PlayerWindow
 
     void FavoriteShot()
     {
-        if(ToggleCaptureFavorite==null||_shots.Count==0)return;
+        if(_shots.Count==0)return;
         var shot=_shots[_shotIndex];
+        if(NeedsRegistration(shot)){
+            if(!File.Exists(shot.Path)){Notify("截图文件已移走");return;}
+            if(TryRegister(shot)){
+                _ui.ShotFavorite.Content="收藏";
+                _ui.ShotFavorite.IsEnabled=ToggleCaptureFavorite!=null;
+                Notify("已登记到我的截图");
+            }
+            return;
+        }
+        if(ToggleCaptureFavorite==null)return;
         try{
             bool favorite=ToggleCaptureFavorite(shot);
             if(favorite)_starredShots.Add(shot.Path);else _starredShots.Remove(shot.Path);
@@ -203,13 +213,7 @@ public sealed partial class PlayerWindow
         var save=new SaveFileDialog{FileName=Path.GetFileName(source),DefaultExt=".png",Filter="PNG 图片|*.png",AddToRecent=!_request.Private};
         try{
             if(save.ShowDialog(_ui)!=true || _closed)return;
-            var target=save.FileName;
-            if(string.Equals(source,target,StringComparison.OrdinalIgnoreCase)){Notify("原图已在这里");return;}
-            // Stage beside the destination so a failed copy leaves an existing image intact.
-            var tmp=Path.Combine(Path.GetDirectoryName(target)!,"."+Guid.NewGuid().ToString("N")+".tmp");
-            try{File.Copy(source,tmp);File.Move(tmp,target,true);}
-            finally{if(File.Exists(tmp))File.Delete(tmp);}
-            Notify("已另存原图");
+            Notify(CaptureExport.Copy(source,save.FileName)?"已另存原图":"原图已在这里");
         }catch(Exception){Notify("未能另存原图，请检查文件和保存位置");}
     }
 

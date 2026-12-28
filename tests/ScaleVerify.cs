@@ -16,13 +16,13 @@ static class ScaleEntry
     [STAThread] public static int Main(string[] args)
     {
         if(args.Length!=2 || args[0]!="--verify" || Environment.GetEnvironmentVariable("ANIME_TEST_ROOT") is not {Length:>0} path)return 2;
-        App.Test=true;App.Root=Path.GetFullPath(path);
+        var profile=new AppProfile(Path.GetFullPath(path),true,true);
         var size=int.Parse(args[1],CultureInfo.InvariantCulture);
-        using var log=new StreamWriter(Local("scale.log")){AutoFlush=true};
+        using var log=new StreamWriter(Path.Combine(profile.Root,"scale.log")){AutoFlush=true};
         try{
             var app=new ScaleApp();app.InitializeComponent();Palette("浅灰");
             var watch=Stopwatch.StartNew();
-            var shell=new Shell();
+            var shell=new Shell(profile);
             log.WriteLine($"OpenMs={watch.Elapsed.TotalMilliseconds:F1} seasons={size}");
             shell.ExerciseScale(log,size);
             return 0;
@@ -113,7 +113,7 @@ internal sealed partial class Shell
             times.Sort();
             log.WriteLine($"Layout P50={times[times.Count/2]:F2} P95={times[(int)Math.Ceiling(times.Count*.95)-1]:F2}");
             Measure("FullSave",Save);
-            using var copy=new Store(App.Root);
+            using var copy=new Store(profile.Root);
             var reloaded=copy.Load();
             Check(reloaded.Seasons.Count==size&&reloaded.Seasons[0].Favorite==first.Favorite&&reloaded.History.Count==Math.Min(500,size),"data loss");
             if(size==1000)VerifyScaleInteractions(log);

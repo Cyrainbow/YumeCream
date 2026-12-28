@@ -1,0 +1,202 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Architecture;
+
+internal static class Checks
+{
+    internal const string App="src/AnimeDesk.csproj", Mini="mini/YumeCream.Mini.csproj";
+
+    // Only these two project edges are intentional. Linked-source tests,
+    // especially the playback harnesses, must remain standalone.
+    internal static string? ProjectViolation(string source,string target,bool buildOnly)=>
+        (source,target,buildOnly) is (App,Mini,true) or ("tests/BackupChecks/BackupChecks.csproj",App,false)
+            ?null:$"Forbidden project reference: {source} -> {target} ({(buildOnly?"build-only":"compile")})";
+
+    // Every source contributes to ownership, including all parts of a partial
+    // type. A new root file or new module must explicitly opt into a role.
+    internal static string Module(string type,string file)
+    {
+        if(file.StartsWith("mini/"))return "mini";
+        return file switch{
+            "src/App.xaml.cs"=>"bootstrap",
+            "src/Models.cs"=>"model",
+            // A privileged partial may share a file with domain rules. Admit
+            // only the intended declarations, never the entire containing file.
+            "src/Library/Watch.cs" when type is "AnimeDesk.Season" or "AnimeDesk.WatchSession" or "AnimeDesk.Settings"
+                or "AnimeDesk.DetachedVersion" or "AnimeDesk.Episode" or "AnimeDesk.MediaFile" or "AnimeDesk.Coverage"=>"model",
+            "src/Library/SeasonSource.cs" when type is "AnimeDesk.SeasonSource" or "AnimeDesk.SeasonDecision" or "AnimeDesk.Season"=>"model",
+            "src/Library/LibraryScanner.cs" when type=="AnimeDesk.FolderBinding"=>"model",
+            "src/Library/BonusRepair.cs" or "src/Library/LibraryScanner.cs" or "src/Library/MediaPathClaims.cs"
+                when type=="AnimeDesk.LibraryState"=>"model",
+            "src/Metadata/BangumiClient.cs" or "src/Metadata/ImportMetadata.cs" or "src/Network/ProxyOptions.cs"
+                when type=="AnimeDesk.Settings"=>"model",
+            "src/Metadata/BangumiCatalog.cs" when type is "AnimeDesk.Season" or "AnimeDesk.Episode" or "AnimeDesk.BgmActor"
+                or "AnimeDesk.BgmLink" or "AnimeDesk.BgmChapter" or "AnimeDesk.BangumiSnapshot"=>"model",
+            "src/RestoreSafety.cs" or "src/Library/Store.cs" or "src/Library/StoreEdits.cs" or "src/Library/Backup.cs"
+                or "src/Library/BonusRepair.cs" or "src/Library/Export.cs" or "src/Library/SetupNetwork.cs" when type=="AnimeDesk.Store"=>"storage",
+            "src/Metadata/MetadataHub.cs" or "src/Metadata/Discovery.cs" or "src/Metadata/FieldRestore.cs"
+                or "src/Metadata/LibraryMetadata.cs" or "src/Metadata/Match.cs" or "src/Metadata/NetworkSettings.cs"
+                when type=="AnimeDesk.MetadataHub"=>"metadata-ui",
+            _ when file.StartsWith("src/Library/")=>"library",
+            _ when file.StartsWith("src/Metadata/")=>"metadata",
+            _ when file.StartsWith("src/Network/")=>"network",
+            "src/MiniContracts.cs" or "src/Playback/PlaybackContracts.cs"=>"contracts",
+            "src/Playback/SubtitleLanguage.cs" or "src/LocalPlayerCore.cs"=>"media",
+            "src/Playback/CaptureExport.cs"=>"capture-export",
+            "src/SharpText.cs" or "src/SoftBorder.cs" or "src/TextRaster.cs" or "src/Design.cs" or "src/DialogFrame.cs"=>"design",
+            "src/Ui.cs" or "src/ProfileImages.cs"=>"views",
+            "src/AppProfile.cs"=>"environment",
+            "src/MiSansDownload.cs" or "src/FontRetry.cs"=>"fonts",
+            "src/Actions.cs" or "src/Collection.cs" or "src/Media.cs" or "src/MiniCoordinator.cs" or "src/MiniShortcuts.cs"
+                or "src/Pages.cs" or "src/PlaybackLaunch.cs" or "src/Preferences.cs" or "src/SeasonReview.cs"
+                or "src/Shell.cs" or "src/WindowFrame.cs"=>"application",
+            "src/MiniPreferences.cs" or "src/MiniSession.cs" or "src/MiSansSetup.cs" or "src/TrayIcon.cs" or "src/FolderSchedule.cs"
+                when type!="AnimeDesk.Shell"=>"application",
+            "src/Presentation/ShelfQuery.cs" or "src/Presentation/HistoryQuery.cs"
+                or "src/Presentation/HomeQuery.cs" or "src/Presentation/SeasonDetail.cs"=>"query",
+            // No writable default. A new projection must explicitly opt into
+            // the read-only query role or explain its editing responsibility.
+            "src/Presentation/HomeRowSettings.cs" or "src/Presentation/NavigationState.cs"
+                or "src/Presentation/PreferenceChange.cs" or "src/Presentation/ProfilePreferences.cs"
+                or "src/Presentation/ReviewViewModel.cs" or "src/Presentation/ShelfPreferences.cs"=>"presentation",
+            "src/Gallery/GalleryView.cs"=>"gallery-ui",
+            "src/Gallery/GalleryArchive.cs"=>"gallery",
+            "src/Settings/WindowsStartup.cs"=>"startup",
+            _ when file.StartsWith("src/Coordination/")=>"coordination",
+            _ when file.StartsWith("src/Settings/")=>"settings-ui",
+            _ when file.StartsWith("src/Fonts/")=>"fonts",
+            _ when file.StartsWith("src/PlaybackHost/")=>"host",
+            _ when file.StartsWith("src/Playback/")=>"player",
+            _=>"unclassified"
+        };
+    }
+
+    // Direct production dependencies only. Even a leaf must declare its role.
+    // Each row is checked against the union of real app and mini compilations.
+    internal static ModulePolicy Policy { get; }=new(new Dictionary<string,string[]>(StringComparer.Ordinal){
+        {"bootstrap",["application","design","environment","views"]},
+        {"application",["contracts","design","environment","fonts","host","library","media","metadata",
+            "metadata-ui","model","player","presentation","storage","views","gallery","gallery-ui","query",
+            "settings-ui","coordination"]},
+        {"settings-ui",["design","views","environment","contracts","presentation","model","coordination","fonts","startup"]},
+        {"startup",["environment"]},
+        {"coordination",["storage","model","library"]},
+        {"gallery-ui",["gallery","views","design","capture-export"]},
+        {"gallery",["library","model"]},
+        {"query",["library","model"]},
+        {"mini",["contracts","media","design","fonts"]},
+        {"presentation",["model"]},
+        {"library",["model"]},
+        {"storage",["library","model"]},
+        {"metadata-ui",["metadata","model","views","design","network"]},
+        {"metadata",["library","model","network"]},
+        {"host",["library","model","contracts","gallery"]},
+        {"player",["contracts","media","design","capture-export"]},
+        {"views",["design"]},
+        {"design",["fonts"]},
+        {"model",["network"]},
+        {"fonts",["model","network"]},
+        {"contracts",[]},
+        {"environment",[]},
+        {"capture-export",[]},
+        {"media",[]},
+        {"network",[]}
+    });
+
+    // Symbol-derived, not text matching. A using alias, fully qualified
+    // constructor, static import and target-typed new all see the same policy.
+    internal static string? ForbiddenPlatform(string source,string owner,INamedTypeSymbol type,
+        ISymbol target,SyntaxNode node,SemanticModel model)
+    {
+        string? assembly=type.ContainingAssembly?.Identity.Name;
+        if(assembly is "YumeCream" or "YumeCream.Mini")return "other process assembly";
+        if(assembly=="Microsoft.Win32.Registry"){
+            // Theme follows the user's existing system preference. Only the
+            // startup adapter may open registry keys or change values.
+            if(source=="startup"&&owner=="AnimeDesk.WindowsStartup")return null;
+            if(owner=="AnimeDesk.Ui"&&type.Name=="Registry"&&(target is INamedTypeSymbol||target.Name=="GetValue"))return null;
+            return "registry";
+        }
+        if(assembly is "Microsoft.Data.Sqlite" or "System.Data.SQLite"||assembly?.StartsWith("SQLitePCLRaw.")==true)
+            return source=="storage"?null:"SQLite";
+        if(assembly is "PresentationCore" or "PresentationFramework" or "WindowsBase" or "System.Xaml"
+            or "System.Windows.Forms" or "System.Windows.Forms.Primitives" or "WindowsFormsIntegration"){
+            if(source is "bootstrap" or "application" or "metadata-ui" or "views" or "design" or "environment"
+                or "player" or "mini" or "gallery-ui" or "settings-ui")
+                return null;
+            if(source=="fonts"&&node.SyntaxTree.FilePath.StartsWith("src/Fonts/"))return null;
+            if(owner=="AnimeDesk.FontRetry"&&type.ToDisplayString() is
+                "System.Windows.Threading.DispatcherTimer" or "System.Windows.Threading.DispatcherPriority")return null;
+            // The transport adapter validates the decoded image before caching
+            // it. Permit just its bitmap types, not controls or windows.
+            if(owner=="AnimeDesk.BangumiClient"&&node.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.Identifier.Text=="ValidateImage"
+                &&(type.ContainingNamespace.ToDisplayString()=="System.Windows.Media.Imaging"||
+                    type.ToDisplayString() is "System.Windows.Int32Rect" or "System.Windows.Media.PixelFormat"))return null;
+            return "Windows UI";
+        }
+        if(type.Name=="NativeLibrary"&&type.ContainingNamespace.ToDisplayString()=="System.Runtime.InteropServices")
+            return owner=="AnimeDesk.LocalPlayerCore"&&source=="media"?null:"native loader";
+        if(type.Name=="Marshal"&&target.Name=="GetDelegateForFunctionPointer"&&
+            type.ContainingNamespace.ToDisplayString()=="System.Runtime.InteropServices")return "native function";
+        if(node is not AttributeSyntax attribute||
+            type.ToDisplayString() is not ("System.Runtime.InteropServices.DllImportAttribute" or "System.Runtime.InteropServices.LibraryImportAttribute"))
+            return null;
+        var argument=attribute.ArgumentList?.Arguments.FirstOrDefault()?.Expression;
+        string? library=argument==null?null:(model.GetConstantValue(argument).Value as string)?.ToLowerInvariant();
+        bool allowed=library switch{
+            "libmpv-2.dll"=>source=="player"&&owner=="AnimeDesk.MpvClient"||source=="mini"&&owner=="YumeCream.Mini.SilentVideo",
+            "kernel32.dll"=>source=="media"&&owner=="AnimeDesk.LocalPlayerCore",
+            "icu.dll"=>source=="library"&&owner=="AnimeDesk.SearchIndex",
+            "dwmapi.dll"=>source=="mini"&&owner=="YumeCream.Mini.MiniWindow"&&
+                node.SyntaxTree.FilePath=="mini/MiniWindow.Native.cs"&&
+                node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is {} method&&
+                model.GetDeclaredSymbol(method) is IMethodSymbol {Name:"DwmSetWindowAttribute"} function&&
+                function.GetDllImportData() is {EntryPointName:null or "DwmSetWindowAttribute",ExactSpelling:true},
+            "user32" or "user32.dll" or "gdi32" or "gdi32.dll" or "shcore" or "shcore.dll"=>
+                source is "application" or "design" or "player" or "mini",
+            _=>false
+        };
+        return allowed?null:"native import";
+    }
+
+    // Application composition may ask the verified loader to prepare the
+    // player. Direct decoder access belongs only to each playback engine.
+    internal static bool AllowsEngine(string source,string owner,string to,ISymbol symbol,SyntaxNode node)=>to switch{
+        "AnimeDesk.MpvClient"=>source=="player",
+        "YumeCream.Mini.SilentVideo"=>source=="mini",
+        "AnimeDesk.LocalPlayerCore"=>source is "player" or "mini"||
+            source=="application"&&owner=="AnimeDesk.Shell"&&node.SyntaxTree.FilePath is "src/PlaybackLaunch.cs" or "src/MiniCoordinator.cs"&&
+            (symbol is INamedTypeSymbol||symbol.Name is "IsLoaded" or "LoadAsync"),
+        _=>true
+    };
+}
+
+// Validate the permissions themselves, including edges no caller uses yet.
+// Keep this independent of the observed graph so broadening the policy alone
+// cannot grant a future caller a reverse or unused dependency.
+internal sealed class ModulePolicy(IReadOnlyDictionary<string,string[]> rules)
+{
+    internal bool Allows(string source,string target)=>
+        rules.TryGetValue(source,out var targets)&&targets.Contains(target,StringComparer.Ordinal);
+
+    internal List<string> Validate(IReadOnlySet<string> roles,IReadOnlySet<(string From,string To)> used)
+    {
+        var errors=new List<string>();
+        var permitted=new Graph();
+        foreach(string role in roles.Except(rules.Keys).Order(StringComparer.Ordinal))
+            errors.Add($"Missing module policy for {role}. Register leaf modules with an empty list.");
+        foreach(var (from,targets) in rules){
+            if(!roles.Contains(from))errors.Add($"No production source for module {from}");
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            foreach(string to in targets){
+                if(!rules.ContainsKey(to))errors.Add($"Unknown module target {from} -> {to}");
+                if(!seen.Add(to))errors.Add($"Duplicate module permission {from} -> {to}");
+                if(!used.Contains((from,to)))errors.Add($"Unused module permission {from} -> {to}. Remove it from Checks.cs.");
+                permitted.Add(from,to,"Checks.cs");
+            }
+        }
+        errors.AddRange(permitted.Cycles("module policy"));
+        return errors;
+    }
+}

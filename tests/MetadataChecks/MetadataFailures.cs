@@ -28,7 +28,7 @@ static class MetadataFailures
             return Task.FromResult(response);
         }));
         var catalog=new BangumiCatalog(client,root);
-        var art=Path.Combine(root,BangumiClient.ImagePath(pic));
+        var art=Path.Combine(root,BangumiImageCache.PathFor(pic));
         Directory.CreateDirectory(Path.GetDirectoryName(art)!);
         File.WriteAllText(art,"damaged");
         await client.PictureAsync(pic,default);
@@ -39,7 +39,7 @@ static class MetadataFailures
         await client.PictureAsync(pic,default);
         check(hits==1,"cached picture read without network");
         prefs.Offline=false;
-        var board=Path.Combine(root,"cache","bgm",BangumiClient.CacheKey("broken")+".json");
+        var board=Path.Combine(root,"cache","bgm",BangumiImageCache.CacheKey("broken")+".json");
         foreach(var json in new[]{"{","""{"Items":[null]}""","""{"Items":[{"Id":1,"Name":"A","Date":null}]}"""}){
             File.WriteAllText(board,json);
             check(catalog.Cached("broken")==null,"ignore malformed cached board");

@@ -6,9 +6,6 @@ using System.Windows.Threading;
 
 namespace AnimeDesk;
 
-// Bangumi's one shared cooldown property normally lives in the metadata UI.
-public partial class Settings { public DateTimeOffset BangumiRetryUntil {get;set;} }
-
 static class VerifyRetry
 {
     static void Check(bool ok,string name)
@@ -34,6 +31,15 @@ static class VerifyRetry
         try{
             var font=new LocalMiSans(sandbox.FullName);
             var settings=new Settings();
+            static bool Blocked(Settings config)
+            {
+                try{using var unused=LocalMiSans.Connect(config);return false;}
+                catch(InvalidOperationException){return true;}
+            }
+            Check(Blocked(new(){Offline=true})&&Blocked(new(){ProxyMode="自定义",ProxyEndpoint="http://user@localhost:7890"})&&
+                Blocked(new(){ProxyMode="unknown"}),"font connection rejects offline and invalid proxy before creating a client");
+            using(var direct=LocalMiSans.Connect(new(){ProxyMode="直连"}))
+                Check(direct.Timeout==TimeSpan.FromSeconds(20),"font timeout stays independent without a metadata client");
             var time=DateTimeOffset.FromUnixTimeSeconds(1800000000);
             bool online=true;
             using var network=new OfflineReplay();

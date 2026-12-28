@@ -1,0 +1,90 @@
+#requires -Version 7.0
+# Run from a prepared checkout. Uses the installed SDK's compiler and the real
+# WPF builds. The tool and its Roslyn files never enter app build outputs.
+[CmdletBinding()]
+param([string]$Dotnet='dotnet.exe',[string]$ArtifactsPath)
+$ErrorActionPreference='Stop'
+$root=Split-Path $PSScriptRoot -Parent
+if(!$ArtifactsPath){$ArtifactsPath=Join-Path $root ('.work/architecture-'+[guid]::NewGuid().ToString('N'))}
+$out=[IO.Path]::GetFullPath($ArtifactsPath,$PWD.Path)
+$dotnetPath=(Get-Command $Dotnet -CommandType Application | Select-Object -First 1).Source
+& $dotnetPath build "$PSScriptRoot/Architecture/Architecture.csproj" -c Release --artifacts-path "$out/inspector" -v:q
+if($LASTEXITCODE){throw 'Architecture checker build failed'}
+$tool="$out/inspector/bin/Architecture/release/Architecture.dll"
+# The malformed examples must exit specifically with a policy violation.
+# A tool crash, missing compiler or accidental success must not count as a rejection.
+function Test-CheckerExample([string]$Name,[int]$Code,[string[]]$Expect) {
+    $PSNativeCommandUseErrorActionPreference=$false
+    $message=& $dotnetPath $tool --example $Name
+    $missing=@($Expect | Where-Object { ($message -join " ") -notmatch $_ })
+    if($LASTEXITCODE -ne $Code -or $missing.Count) {
+        throw "Unexpected architecture result for $Name, status $LASTEXITCODE. $message"
+    }
+    Write-Host "PASS architecture example $Name (exit $Code)."
+}
+Test-CheckerExample clean 0 'PASS'
+Test-CheckerExample policy 0 'PASS'
+Test-CheckerExample policy-cycle 1 @(
+    'module policy cycle \[contract, feature, screen\]', 'Unused module permission contract -> screen'
+)
+Test-CheckerExample policy-invalid 1 @(
+    'Unknown module target screen -> unknown', 'Duplicate module permission screen -> feature',
+    'Unused module permission screen -> contract', 'No production source for module obsolete',
+    'Missing module policy for isolated', 'module policy cycle \[obsolete\]'
+)
+Test-CheckerExample ambient-access 1 @(
+    'Forbidden views -> model.*Ui.cs:1', 'Forbidden presentation -> metadata.*NavigationState.cs:1'
+)
+Test-CheckerExample ownership 0 'PASS'
+Test-CheckerExample safe-collections 0 'PASS'
+Test-CheckerExample new-query 1 'Unclassified module.*OtherQuery.cs:1'
+Test-CheckerExample collections 1 @(
+    'model write LibraryState.Seasons.*Media.cs:', 'model write LibraryState.Seasons.*Panel.cs:',
+    'model write LibraryState.Seasons.*GalleryArchive.cs:', 'model write Season.Episodes','model write Episode.Files','model write Settings.Filters'
+)
+Test-CheckerExample aliases 1 @(
+    'model write LibraryState.History.*HistoryQuery.cs:', 'model write LibraryState.History.*Panel.cs:',
+    'model write LibraryState.Seasons','model write Season.Episodes',
+    'model write Episode.Files','model write Settings.Filters'
+)
+Test-CheckerExample transaction 1 'model write Episode.Files.*Foreign.cs:1'
+Test-CheckerExample write-owners 1 @(
+    'write entry Store.Backup','write entry Store.Save ','write entry Store.SavePlayback',
+    'write entry GalleryArchive.Register','write entry SeasonEdits.Rate'
+)
+Test-CheckerExample writes 1 @(
+    'model write MediaFile.Position','model write Capture.Favorite','model write WatchSession.Seconds',
+    'model write LibraryState.History','model write LibraryState.Captures','model write Season.Name',
+    'write entry Watch.Update'
+)
+Test-CheckerExample shell-query 1 @(
+    'raw library query LibraryState.History.*Collection.cs:1',
+    'raw library query LibraryState.Captures.*Collection.cs:1'
+)
+Test-CheckerExample shell-part 1 'Cross-module partial AnimeDesk.Shell.*TrayIcon.cs:1'
+Test-CheckerExample partial-role 1 'Cross-module partial AnimeDesk.Store.*Another.cs:1'
+Test-CheckerExample indirect 1 'module cycle \[gallery, gallery-ui, query\]'
+Test-CheckerExample settings-direction 1 'Forbidden settings-ui -> application.*Panel.cs:1'
+Test-CheckerExample export-direction 1 @(
+    'Forbidden capture-export -> model.*CaptureExport.cs:1',
+    'Forbidden application -> capture-export.*Shell.cs:1'
+)
+Test-CheckerExample allowed-projects 0 'PASS'
+Test-CheckerExample project-direction 1 @(
+    'src/AnimeDesk.csproj -> mini/YumeCream.Mini.csproj \(compile\)',
+    'mini/YumeCream.Mini.csproj -> src/AnimeDesk.csproj \(build-only\)',
+    'tests/Playback/PlaybackChecks.csproj -> src/AnimeDesk.csproj \(compile\)'
+)
+Test-CheckerExample partial 1 'type cycle.*Partial.cs:'
+foreach($fixture in 'generic','alias','nested','pointer'){
+    Test-CheckerExample $fixture 1 'type cycle \[Branch, Leaf\].*Branch.cs:'
+}
+Test-CheckerExample modules 1 'module cycle.*Dependency.cs:'
+Test-CheckerExample direction 1 'Forbidden.*Dependency.cs:'
+Test-CheckerExample projects 1 'project cycle.*build-only'
+Test-CheckerExample unknown 1 'Unclassified module.*Future/Rule.cs:'
+Test-CheckerExample engine 1 'Forbidden decoder access.*PlaybackLaunch.cs:'
+Test-CheckerExample engine-alias 1 'Forbidden decoder access.*PlaybackLaunch.cs:2'
+Test-CheckerExample interop 1 'Forbidden host -> native import.*Late.cs:'
+& $dotnetPath $tool $root $dotnetPath $out
+if($LASTEXITCODE){throw 'Project, module or C# architecture check failed.'}

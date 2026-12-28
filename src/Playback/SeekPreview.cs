@@ -43,7 +43,7 @@ internal sealed class SeekPreview : IDisposable
                 if(cancel.IsCancellationRequested || _requests.Reader.TryPeek(out _))continue;
                 if(p.Command("screenshot-to-file",temp,"video")>=0)
                 {
-                    var bitmap=PlayerWindow.ReadPicture(temp,240);
+                    var bitmap=FrameImage.Read(temp,240);
                     File.Delete(temp);
                     if(!cancel.IsCancellationRequested)ready(second,bitmap);
                 }

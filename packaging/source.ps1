@@ -8,6 +8,16 @@ $version=([xml](Get-Content -Raw -LiteralPath (Join-Path $root 'src/AnimeDesk.cs
 $entries=@('.github/workflows/windows.yml','build/hooks/pre-push','build/SourceGuard.py','LICENSE','LICENSE-AUDIT.md','licenses/MiSans-Agreement.pdf','.gitattributes','README_EN.md','USAGE.md','CHANGELOG.md','CONTRIBUTING.md','docs/empty-library.png','README.md','DEVELOPMENT.md','THIRD-PARTY.md','.gitignore','packaging/README.md','tests/BackupChecks/README.md')
 $entries+=@('AGENTS.md','.github/pull_request_template.md',
             '.github/ISSUE_TEMPLATE/bug_report.md','.github/ISSUE_TEMPLATE/feature_request.md')
+$entries+=@('ARCHITECTURE.md','DESIGN-SYSTEM.md','TESTING.md','docs/adr/README.md',
+            'docs/adr/0001-modular-monolith.md','docs/adr/0002-playback-core.md',
+            'docs/adr/0003-fonts.md','docs/adr/0004-silent-mini.md',
+            'docs/adr/0005-text-rendering.md','docs/adr/0006-capture-editing.md',
+            'docs/adr/0007-ownership-and-checks.md','docs/adr/0008-mini-typography.md',
+            'docs/adr/0009-local-commits-and-boundaries.md','docs/adr/0010-media-identity.md',
+            'docs/adr/0011-shell-modules.md','docs/adr/0012-module-permissions.md')
+$entries+=@('build/Architecture/Architecture.csproj','build/Architecture/Program.cs',
+            'build/Architecture/Graph.cs','build/Architecture/Analysis.cs','build/Architecture/Checks.cs',
+            'build/Architecture/Ownership.cs','build/Architecture/Examples.cs')
 $entries+=@('docs/screenshots/README.md','docs/RELEASE.md',
             'docs/screenshots/home-light.png',
             'docs/screenshots/home-dark.png',
@@ -17,6 +27,7 @@ $entries+=@('docs/screenshots/README.md','docs/RELEASE.md',
             'docs/screenshots/playback.png')
 $allow=@{
     'src'=@('.cs','.csproj','.xaml','.manifest','.md','.ico','.png','.json','.props')
+    'mini'=@('.cs','.csproj','.xaml')
     'tests'=@('.cs','.csproj','.ps1','.py')
     'packaging'=@('.ps1','.nsi')
     'build'=@('.ps1','.py','.sh','.json','.txt','.md')

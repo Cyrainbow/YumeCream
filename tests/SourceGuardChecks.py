@@ -1,4 +1,4 @@
-"""Check commit privacy without creating commits or changing the local Git config."""
+"""Check commit privacy and artwork without changing Git history or local config."""
 from pathlib import Path
 import importlib.util
 import unittest
@@ -31,6 +31,24 @@ class PrivacyChecks(unittest.TestCase):
             with self.assertRaises(SystemExit) as error:
                 self.verify(**item)
             self.assertNotIn(PRIVATE.decode(), str(error.exception))
+
+
+class ArtworkChecks(unittest.TestCase):
+    def test_original_and_reviewed_artwork(self):
+        old = 'src/Art/YumeCream-A4.png'
+        pdf = 'licenses/MiSans-Agreement.pdf'
+        ico = 'src/Art/YumeCream.ico'
+        home = 'docs/empty-library.png'
+        base = {old: 'original', ico: 'previous', home: 'screenshot', pdf: 'agreement'}
+        new = {**guard.CLOUD_ART, pdf: base[pdf]}
+        guard.check_artwork(base, base)
+        guard.check_artwork(new, base)
+        for invalid in [{**new, old: base[old]}, {**new, ico: base[ico]},
+                        {**base, ico: new[ico]}, {**new, home: new[ico]},
+                        {k: v for k, v in new.items() if k != home},
+                        *({**new, path: 'modified'} for path in new)]:
+            with self.subTest(inventory=invalid), self.assertRaises(SystemExit):
+                guard.check_artwork(invalid, base)
 
 
 if __name__ == '__main__':

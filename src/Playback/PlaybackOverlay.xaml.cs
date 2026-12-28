@@ -6,7 +6,7 @@ namespace AnimeDesk;
 internal sealed partial class PlaybackOverlay : Window
 {
     double radius;
-    bool full,pip,frames,camera;
+    bool full,frames,camera;
     public void SetCaptureState(bool showFrames,bool showCamera)
     {
         if(frames==showFrames && camera==showCamera)return;
@@ -27,10 +27,10 @@ internal sealed partial class PlaybackOverlay : Window
         ThumbImage.SizeChanged+=(_,_)=>ThumbImage.Clip=SoftBorder.Outline(ThumbImage.RenderSize,9);
     }
 
-    public void SetMode(bool fullscreen,bool picture)
+    public void SetMode(bool fullscreen)
     {
-        if(full==fullscreen && pip==picture)return;
-        full=fullscreen;pip=picture;
+        if(full==fullscreen)return;
+        full=fullscreen;
         LayoutControls();
     }
 
@@ -44,7 +44,7 @@ internal sealed partial class PlaybackOverlay : Window
         if(w<=0 || h<=0)return;
         bool compact=h<265;
         static Visibility Is(bool value)=>value?Visibility.Visible:Visibility.Collapsed;
-        CaptureTools.Visibility=Is(camera&&!pip);
+        CaptureTools.Visibility=Is(camera);
         FrameActions.Visibility=Is(frames);
         bool narrow=w<455;
         bool tiny=w<380;
@@ -57,9 +57,9 @@ internal sealed partial class PlaybackOverlay : Window
         SubButton.Padding=new Thickness(tiny?6:13,6,tiny?6:13,6);
         Elapsed.Visibility=Is(!camera||!frames||!narrow);
         Elapsed.MaxWidth=!camera?double.PositiveInfinity:w<400?62:w<530?94:w<815?108:158;
-        CaptureThumb.Margin=new Thickness(w<680?9:24,0,0,pip?8:MenuBottom);
-        ThumbImage.Width=pip||compact?104:w<650?130:166;
-        ThumbImage.MaxHeight=Math.Max(26,Math.Min(96,h-(pip?50:MenuBottom+42)));
+        CaptureThumb.Margin=new Thickness(w<680?9:24,0,0,MenuBottom);
+        ThumbImage.Width=compact?104:w<650?130:166;
+        ThumbImage.MaxHeight=Math.Max(26,Math.Min(96,h-(MenuBottom+42)));
         foreach(var b in new[]{ShotVariant,ShotCopy,ShotFavorite,ShotSave})
             b.Padding=w<410?new Thickness(6,5,6,5):new Thickness(13,6,13,6);
         ShotClose.Width=w<410?32:40;
@@ -72,12 +72,9 @@ internal sealed partial class PlaybackOverlay : Window
         Bar.Padding=compact?new Thickness(8,4,8,6):new Thickness(w<400?8:16,8,w<400?8:16,12);
         // An enlarged menu can take the space normally used by the title.
         // The transport and menu buttons stay reachable even at 480 x 285.
-        Header.Visibility=Is(!pip && !(compact && Panel.IsVisible));
+        Header.Visibility=Is(!(compact && Panel.IsVisible));
         Seek.Visibility=Is(!(h<230 && Panel.IsVisible));
         MinButton.Visibility=MaxButton.Visibility=CloseButton.Visibility=Is(!full);
-        Bar.Visibility=Is(!pip);
-        PipBar.Visibility=Is(pip);
-        PipBar.Margin=new Thickness(w<150?2:8);
         FullButton.Content=full?"\uE73F":"\uE740";
         Panel.MaxHeight=Math.Max(1,h-MenuBottom-(compact?8:full?33:68));
         Panel.Width=Math.Clamp(w-24,1,308);
