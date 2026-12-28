@@ -116,7 +116,8 @@ try {
         Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify','--quiet-left') $TimeoutSeconds
         $lines=[IO.File]::ReadAllLines($log)
         Write-Host ($lines -join [Environment]::NewLine)
-        if ($lines[-1] -ne 'PASS' -or @($lines -match '^(浅灰|深灰) ').Count -ne 62 -or
+        if ($lines[-1] -ne 'PASS' -or @($lines -match '^(浅灰|深灰) ').Count -ne 68 -or
+            @($lines -match '^(浅灰|深灰) (correctTimeout|timeoutConfirm|resolvedReview): ').Count -ne 6 -or
             @($lines -match '^(浅灰|深灰) unverifiedLink: ').Count -ne 2 -or
             @($lines -match '^(浅灰|深灰) linkPreview: ').Count -ne 2 -or
             @($lines -match '^(浅灰|深灰) (correctLarge|fullPreview|correctReview|blankReview|reviewConfirm|ignoredRoot): ').Count -ne 12 -or

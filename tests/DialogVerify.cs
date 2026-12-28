@@ -111,6 +111,25 @@ internal sealed partial class Shell {
              Click(target,"关闭");
              return;
            }
+           if(name=="resolvedReview"){
+             timer.Stop();
+             Contains("同一集有其他版本");
+             Assert(!All<SharpText>(frame).Any(t=>t.Text.Contains("超时")),"stale timeout after successful parse");
+             Assert(All<TextBox>(target).Count(t=>t.Text=="")==3,"review must not propose made-up coordinates");
+             Click(target,"关闭");
+             return;
+           }
+           if(name=="correctTimeout"){
+             timer.Stop();
+             var fields=All<TextBox>(target).ToArray();
+             Assert(fields.Length==3&&fields.All(t=>t.Text==""),"unparsed coordinates must stay blank");
+             Contains("文件名识别超时");
+             fields[0].Text="混放样例";fields[1].Text="1";fields[2].Text="73";
+             Test("timeoutConfirm",()=>Click(target,"预览并确认"),Key.Enter,"取消");
+             Assert(target.IsVisible,"cancel closed the timeout form");
+             Click(target,"关闭");
+             return;
+           }
            if(name=="correctReview"){
              timer.Stop();
              var input=All<TextBox>(target).First();
@@ -306,6 +325,16 @@ internal sealed partial class Shell {
     Assert(unassigned.Pending&&held.Files.Single()==unassigned&&mixed.Episodes.Count==72&&later.Episodes.Single().Files.Count==1&&
         !state.FolderRules.Any(r=>r.Folder==sourceRoot),"preview or cancellation changed mixed folder");
     foreach(var season in new[]{mixed,later,other,review})state.Seasons.Remove(season);
+    var timeoutFile=new MediaFile{Path=sourceRoot+@"\样例 S01E03.mkv",Pending=true,NumberOrigin=NumberSource.Unparsed};
+    var placeholder=new Season{FolderReviewSource=DeferredName.Owner,Number=0,Episodes=[new(){Number=0,Files=[timeoutFile]}]};
+    state.Seasons.Add(placeholder);
+    Test("correctTimeout",()=>Correct(placeholder,placeholder.Episodes.Single(),timeoutFile));
+    Assert(timeoutFile.Pending&&placeholder.Episodes.Single().Files.Single()==timeoutFile,"cancel changed a pending timeout");
+    timeoutFile.Reason=DeferredName.Versions;
+    timeoutFile.NumberOrigin=NumberSource.Review;
+    Test("resolvedReview",()=>Correct(placeholder,placeholder.Episodes.Single(),timeoutFile));
+    Assert(timeoutFile.Pending&&timeoutFile.Reason==DeferredName.Versions,"dismissal changed resolved review");
+    state.Seasons.Remove(placeholder);
     var linkRoot=Directory.CreateDirectory(Local("link-"+skin)).FullName;
     string[] links=[Path.Combine(linkRoot,"混放样例 S02E01.mkv"),Path.Combine(linkRoot,"混放样例 S02E13.mkv")];
     foreach(var path in links)File.WriteAllText(path,Path.GetFileName(path));
@@ -351,5 +380,3 @@ internal sealed partial class Shell {
   }catch(Exception ex){Log("FAIL "+ex);Application.Current.Shutdown(4);}
  }
 }
-
-

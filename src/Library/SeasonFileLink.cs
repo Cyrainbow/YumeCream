@@ -62,6 +62,8 @@ internal sealed class SeasonFileLink
         MediaPathClaims.RequireAvailable(state,Selected);
         contents=Selected.Where(scan.Entries.ContainsKey).Select(p=>scan.Entries[p])
             .OrderBy(e=>FolderBindings.Key(e.Path),StringComparer.OrdinalIgnoreCase).ToArray();
+        if(contents.Any(e=>e.RetryName))
+            throw new InvalidOperationException("识别文件名超时，请重试，或导入后手动调整归属。");
         if(!Selected.SetEquals(scan.ExplicitFiles)||!Selected.SetEquals(scan.Entries.Keys)||scan.Roots.Count!=0||
             contents.Any(e=>!FolderBindings.CanUse(e.Path)||!Selected.Contains(e.Path)||e.Error!=""||e.Parsed==null||
                 e.Fingerprint=="")||scan.Warnings.Count>0)

@@ -15,7 +15,25 @@ internal static class LibraryImport
 
     internal static (string Report,List<Season> Added,bool FirstImport) Apply(LibraryState state,LibraryScan scan,
         string[] paths,Season? link,Action? save=null,CancellationToken cancellation=default,SeasonFileLink.Preview? approved=null)
-        =>MediaChanges.Run(changes=>
+        =>MediaChanges.Run(changes=>Reconcile(state,scan,paths,link,changes,cancellation,approved),save);
+
+    // A successful parse can still leave exactly the same review decision.
+    // Only background monitoring may suppress an empty commit. Manual imports
+    // can own additional view preference changes outside this journal.
+    internal static (string Report,List<Season> Added,bool FirstImport)? Monitor(LibraryState state,LibraryScan scan,
+        string[] paths,Action save,CancellationToken cancellation)
+    {
+        if(LibraryScanner.Unchanged(state,scan))return null;
+        return MediaChanges.Run<(string,List<Season>,bool)?>(changes=>{
+            var result=Reconcile(state,scan,paths,null,changes,cancellation,null);
+            if(!changes.Changed)return null;
+            save();
+            return result;
+        });
+    }
+
+    static (string,List<Season>,bool) Reconcile(LibraryState state,LibraryScan scan,string[] paths,Season? link,
+        MediaChanges changes,CancellationToken cancellation,SeasonFileLink.Preview? approved)
     {
         cancellation.ThrowIfCancellationRequested();
         if(approved!=null&&link==null)throw new ArgumentException(nameof(link));
@@ -30,7 +48,7 @@ internal static class LibraryImport
             (!known.ContainsKey(s.Id)||s.Episodes.Sum(e=>e.Files.Count)>known[s.Id])).ToList();
         cancellation.ThrowIfCancellationRequested();
         return (report.Report(state),added,known.Count==0);
-    },save);
+    }
 
     internal static void RemoveEmpty(LibraryState state,Season s,Season? keep)=>MediaChanges.Run(c=>RemoveEmpty(state,s,keep,c));
 
@@ -50,7 +68,10 @@ internal static class SeasonRetention
 
     internal static IEnumerable<string> References(LibraryState state)=>
         state.History.Select(h=>h.SeasonId).Concat(state.Captures.Select(c=>c.SeasonId))
-            .Concat(state.FolderRules.Select(r=>r.SeasonId)).Append(state.Prefs.HeroId)
+            .Concat(SeasonReferences(state));
+
+    internal static IEnumerable<string> SeasonReferences(LibraryState state)=>
+        state.FolderRules.Select(r=>r.SeasonId).Append(state.Prefs.HeroId)
             .Concat(state.Seasons.Select(s=>s.SeasonDecision).OfType<SeasonDecision>().Select(d=>d.PreviousId));
 
     internal static bool Untouched(Season s)=>s.Series==s.Name&&s.BangumiId==0&&s.SeasonDecision==null&&s.ImportSource==null&&
