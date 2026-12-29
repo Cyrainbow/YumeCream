@@ -12,6 +12,7 @@ using static AnimeDesk.Ui;
 namespace AnimeDesk;
 internal sealed partial class Shell {
  [DllImport("user32.dll")]static extern bool PostMessageW(nint hwnd,int msg,nint w,nint l);
+ [DllImport("user32.dll")]static extern bool IsWindowEnabled(nint hwnd);
  static IEnumerable<T> All<T>(DependencyObject element)where T:DependencyObject {
     if(element is T row)yield return row;
     for(int i=0;i<VisualTreeHelper.GetChildrenCount(element);i++)foreach(var e in All<T>(VisualTreeHelper.GetChild(element,i)))yield return e;
@@ -380,11 +381,59 @@ internal sealed partial class Shell {
     Test("add",AddMenu);
     var fixture=GlyphAudit.Fixture(Local("crop-"+skin+".png"),960,540);
     Test("crop",()=>CopyArt(fixture,true));
+    async Task<Window> DuringModal(Action open,Action<Window> interact){
+       var current=Application.Current.Windows.OfType<Window>().ToHashSet();
+       var visit=Dispatcher.InvokeAsync(()=>{
+          var dialog=Application.Current.Windows.OfType<Window>().Single(w=>w.IsVisible&&!current.Contains(w));
+          try{
+             interact(dialog);
+             Assert(!dialog.IsVisible,"button did not dismiss "+dialog.Title);
+             return dialog;
+          }finally{if(dialog.IsVisible)dialog.Close();}
+       },DispatcherPriority.Background);
+       open();
+       return await visit;
+    }
+    async Task Interrupt(Action open){
+       Button? late=null;
+       var interrupted=await DuringModal(open,d=>{
+          late=All<Button>(d).First(b=>AutomationProperties.GetName(b) is "确认" or "知道了" or "使用封面" or "开始更新");
+          BossHide();
+       });
+       Assert(!Application.Current.Windows.OfType<Window>().Any(w=>w.IsVisible),"window leaked during boss hide");
+       late!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+       var leak=Dispatcher.InvokeAsync(()=>{
+          var visible=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible);
+          visible?.Close();
+          return visible!=null;
+       },DispatcherPriority.Background);
+       Assert(!Confirm("延迟到达的确认请求"),"accepted a new prompt while hidden");
+       Assert(!await leak,"late prompt revealed the hidden library");
+       RestorePrivacy();
+       await Dispatcher.Yield(DispatcherPriority.Background);
+       Assert(!Application.Current.Windows.OfType<Window>().Contains(interrupted)&&covered.Count==0,
+          "boss restore orphaned a decision: "+interrupted.Title);
+    }
+    state.Seasons.Add(demo);
+    await Interrupt(()=>Delete(demo));
+    Assert(state.Seasons.Contains(demo)&&!preparingChange,"interrupted delete was accepted");
+    foreach(var caption in new[]{"取消","确认"}){
+       await DuringModal(()=>result=Confirm("继续操作？"),d=>Click(d,caption));
+       Assert(result==(caption=="确认"),"wrong answer after boss restore");
+    }
+    await Interrupt(()=>Warn("测试提示"));
+    string? image=null;
+    await Interrupt(()=>image=CopyArt(fixture,true));
+    Assert(image==null,"interrupted crop wrote a cover");
+    await DuringModal(()=>image=CopyArt(fixture,true),d=>Click(d,"使用封面"));
+    Assert(image!=null&&File.Exists(Local(image)),"crop retry did not save");
+    state.Seasons.Remove(demo);
     Test("subject",()=>hub.ShowSubject(demo.Metadata));
     Test("restoreFields",()=>hub.RestoreFields(demo));
     Assert(demo.Name=="片名示例"&&demo.Locked.SetEquals(["Name","Year","Summary"]),"cancelled field restore changed the season");
     state.Seasons.Add(demo);settingsTab="网络与资料";Navigate("设置");UpdateLayout();
     Test("bulk",()=>Click(stage,"补全缺失资料"));
+    await Interrupt(()=>Click(stage,"补全缺失资料"));
     state.Seasons.Remove(demo);
     Test("choose",()=>Options(new Season{Name="我的番剧测试"}));
     Test("filter",Filter);
@@ -397,6 +446,29 @@ internal sealed partial class Shell {
     Test("match",()=>hub.Match(sequel));
     Assert(sequel.BangumiId==0&&sequel.SeasonDecision==null,"cancelled match changed the release");
     state.Seasons.Remove(anchor);state.Seasons.Remove(sequel);
+    var draft=new Season{Name="未改标题"};
+    state.Seasons.Add(draft);
+    Task<Window>? child=null;
+    var editor=await DuringModal(()=>Edit(draft),d=>{
+        All<TextBox>(d).First().Text="保留编辑草稿";
+        child=DuringModal(()=>result=Confirm("继续操作？"),_=>BossHide());
+    });
+    var prompt=await child!;
+    Assert(!result&&!editor.IsVisible&&draft.Name=="未改标题","hiding submitted a change");
+    RestorePrivacy();
+    BossHide(); // Hide again before a queued restoration has a chance to run.
+    await Dispatcher.Yield(DispatcherPriority.Background);
+    Assert(!editor.IsVisible&&!prompt.IsVisible,"stale restoration leaked a dialog");
+    RestorePrivacy();
+    await Dispatcher.Yield(DispatcherPriority.Background);
+    Assert(editor.IsVisible&&!prompt.IsVisible&&All<TextBox>(editor).First().Text=="保留编辑草稿"&&
+        !IsWindowEnabled(new WindowInteropHelper(this).Handle),"restored editor lost draft or modality");
+    Click(editor,"保存");
+    await Dispatcher.Yield(DispatcherPriority.Background);
+    Assert(!editor.IsVisible&&IsWindowEnabled(new WindowInteropHelper(this).Handle)&&
+        draft.Name=="保留编辑草稿"&&covered.Count==0,"restored editor save or owner failed");
+    Navigate("番剧库");state.Seasons.Remove(draft);
+    Log("OK boss modal cancellation and draft restore "+skin);
    }
    Log("PASS");Close();
   }catch(Exception ex){Log("FAIL "+ex);Application.Current.Shutdown(4);}
