@@ -60,12 +60,18 @@ internal sealed partial class Shell
             profile.Root,Local("shots"),Silent:true,Hold:true);
         var settings=Local("player.json");
         var saved=File.ReadAllBytes(settings);
+        var processMode=RenderOptions.ProcessRenderMode;
         bool Clean()=>!Application.Current.Windows.Cast<Window>().Any(w=>w is PlayerWindow or PlaybackOverlay)
             && saved.SequenceEqual(File.ReadAllBytes(settings));
         foreach(bool createHandle in new[]{false,true})
         {
             var probe=new PlayerWindow(request){Width=681};
-            if(createHandle)new System.Windows.Interop.WindowInteropHelper(probe).EnsureHandle();
+            if(createHandle){
+                var handle=new System.Windows.Interop.WindowInteropHelper(probe).EnsureHandle();
+                var source=System.Windows.Interop.HwndSource.FromHwnd(handle);
+                PlaybackProbe.Require(source?.CompositionTarget?.RenderMode==System.Windows.Interop.RenderMode.SoftwareOnly&&
+                    RenderOptions.ProcessRenderMode==processMode,"only the empty WPF video host skips its own GPU surface");
+            }
             probe.Close();
             PlaybackProbe.Require(probe.Released&&Clean(),createHandle
                 ?"close before Loaded releases the HWND and overlay without saving"
@@ -553,6 +559,11 @@ public sealed partial class PlayerWindow
     internal async Task VerifyDecoding(double start)
     {
         await PlaybackProbe.Wait(() => _loaded && _seekTarget == null, "initial seek settled");
+        var host=PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource;
+        var overlay=PresentationSource.FromVisual(_ui) as System.Windows.Interop.HwndSource;
+        PlaybackProbe.Require(host?.CompositionTarget?.RenderMode==System.Windows.Interop.RenderMode.SoftwareOnly&&
+            overlay?.CompositionTarget?.RenderMode==System.Windows.Interop.RenderMode.Default&&
+            Core.Get("current-vo")=="gpu-next","video output and independent controls retain their own renderers");
         PlaybackProbe.Require(Math.Abs(_start - start) < .1, $"target {_start:F2}s, expected {start:F2}s");
         await PlaybackProbe.Wait(() => _loaded && _seekTarget == null && Core.Number("time-pos") >= start + .2,
             $"decoder advancing from {start}s");

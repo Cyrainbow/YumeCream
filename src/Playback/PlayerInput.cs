@@ -125,7 +125,13 @@ public sealed partial class PlayerWindow
     {
         WindowChrome.SetWindowChrome(this,_chrome);
         // EnsureHandle can initialize the HWND before the visual is connected.
-        SourceInitialized+=(_,_)=>HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(MaximizeBounds);
+        SourceInitialized+=(_,_)=>{
+            if(HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is not {} source)return;
+            // This HWND paints only the black backing. Avoid a redundant WPF GPU
+            // surface on every open. mpv's child and the overlay render separately.
+            source.CompositionTarget.RenderMode=RenderMode.SoftwareOnly;
+            source.AddHook(MaximizeBounds);
+        };
         _ui.Scene.SizeChanged+=(_,_)=>{
             if(_menu!="")PositionMenu();
             if(_loaded && !_dragSeek)FitSubtitles();
