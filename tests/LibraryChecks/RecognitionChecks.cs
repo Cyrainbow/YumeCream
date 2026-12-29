@@ -43,6 +43,7 @@ static class RecognitionChecks
             ("hyphen", t => $"{t} - 04", 1, 4),
             ("compact season", t => $"{t}.S03E08", 3, 8),
             ("separate season", t => $"{t} S02 - E00", 2, 0),
+            ("English season and bare episode", t => $"{t} Season 3 - 12", 3, 12),
             ("fullwidth", t => $"{t}　Ｓ０４Ｅ１２ｖ２", 4, 12),
             ("word episode", t => $"{t} Episode 123", 1, 123),
             ("Chinese simplified", t => $"{t} 第二季 第十五话", 2, 15),
@@ -113,6 +114,9 @@ static class RecognitionChecks
         Check("目录与孤例", @"E:\Anime\天空邮局 ٠١-١٢.mkv", "天空邮局 ٠١-١٢", 1, 1, "正片", "", "未能确定集数");
         Check("目录与孤例", @"E:\Anime\天空邮局 第十二話 下篇.mkv", "天空邮局", 1, 12, "正片", "", "集数含分段标记");
         Check("目录与孤例", @"E:\Anime\天空邮局 S02 S03 E01.mkv", "天空邮局", 2, 1, "正片", "", "文件名含多个季度");
+        foreach (var label in new[] { "Seasons 2-4", "Seasons 2 - 12", "Season 1-03", "Season 1 ~ 03",
+            "Season 1 - 3", "Season 2 - 01-12", "Season 2 - 01 [Batch]", "Season 2 - 01 E03", "Season 2 - 01 [All Episodes]" })
+            assert(MediaNames.Parse($@"E:\Anime\天空邮局 {label}.mkv").Ambiguous, $"review possible pack: {label}");
         Check("目录与孤例", @"E:\Anime\The Web - 7 [2160p HDR10+].mkv", "The Web", 1, 7, "正片", "2160p");
         Check("目录与孤例", @"E:\Anime\Movie Star - 09.mkv", "Movie Star", 1, 9, "正片", "");
         Check("目录与孤例", @"E:\Anime\劇場版「冬天信札」(3840x2160).mkv", "冬天信札", 1, 1, "剧场版", "2160p");
@@ -239,8 +243,40 @@ static class RecognitionChecks
             "a manually bound menu folder permits all of its videos without enabling album folders");
     }
 
+    static async Task ScanEnglishSeason(string temporaryDirectory, Action<bool, string> assert)
+    {
+        foreach (var tagged in new[] { false, true })
+        {
+            string root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, tagged ? "tagged" : "plain")).FullName;
+            string db = Path.Combine(root, "profile");
+            var paths = Enumerable.Range(1, 12).Select(n => Path.Combine(root,
+                tagged ? $"[Group] Example Season 2 - {n:00} [1080p][10bit].mkv" : $"Example Season 2 - {n:00}.mkv")).ToArray();
+            foreach (var path in paths) File.WriteAllText(path, Path.GetFileName(path));
+
+            var library = new LibraryState();
+            string[]? original = null;
+            foreach (bool rescan in new[] { false, true })
+            {
+                using (var writer = new Store(db))
+                    await new ImportSession(library, () => writer.Save(library)).Run(rescan ? [] : [root], false, null, rescan);
+                using var reader = new Store(db);
+                library = reader.Load();
+                string step = $"Season 2 tagged={tagged} rescan={rescan}";
+                assert(library.Seasons is [{ Series: "Example", Number: 2, Episodes.Count: 12 }], step + " one complete season");
+                var episodes = library.Seasons.SelectMany(s => s.Episodes).OrderBy(e => e.Number).ToArray();
+                for (int i = 0; i < paths.Length; i++)
+                    assert(episodes.ElementAtOrDefault(i) is { Kind: "正片", Files: [{ Pending: false, Problem: "" } file] } episode &&
+                        episode.Number == i + 1 && file.Path == paths[i], step + $" episode {i + 1}");
+                var ids = episodes.SelectMany(e => e.Files).Select(f => f.Id).ToArray();
+                if (original != null) assert(ids.SequenceEqual(original), step + " stable file identities");
+                original = ids;
+            }
+        }
+    }
+
     public static async Task Scan(string temporaryDirectory, Action<bool, string> assert)
     {
+        await ScanEnglishSeason(temporaryDirectory, assert);
         var root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "recognition-integration")).FullName;
         var filenames = new[]
         {

@@ -86,8 +86,8 @@ internal sealed partial class Shell
                 void Crop(){src=new CroppedBitmap(bm,new((int)((bm.PixelWidth-w)*slider.Value),(int)((bm.PixelHeight-h)*slider.Value),w,h));preview.Source=src;}
                 Crop();slider.ValueChanged+=(_,_)=>Crop();
                 var p=Stack(preview,slider);var dialog=Dialog("调整封面位置",p,360);
-                p.Children.Add(Btn("使用封面",()=>dialog.DialogResult=true,"","primary"));
-                if(dialog.ShowDialog()!=true)return null;
+                p.Children.Add(Btn("使用封面",()=>DialogFrame.Answer(dialog,true),"","primary"));
+                if(!DialogFrame.ShowDecision(dialog))return null;
             }
             var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(src));
             var output=Local(rel);

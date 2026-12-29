@@ -30,7 +30,7 @@ internal sealed class MetadataBatchDialog(Window owner,NetworkSettingsViewModel 
             if(shown<targets.Length)list.Children.Add(Btn("查看更多",ShowPage,"","plain"));
         }
         ShowPage();
-        var ok=Btn("开始更新",()=>prompt.DialogResult=true,"","primary");
+        var ok=Btn("开始更新",()=>DialogFrame.Answer(prompt,true),"","primary");
         var top=Stack(Title($"将处理 {targets.Length} 季"),Hint("只向 Bangumi 发送片名或条目编号。"+
             (force?"刷新已有资料，保留手动锁定的内容。":"保留手动修改，无法确定的条目需手动匹配。")));
         var footer=Options(ok,Btn("取消",()=>prompt.Close()));
@@ -38,7 +38,7 @@ internal sealed class MetadataBatchDialog(Window owner,NetworkSettingsViewModel 
         DockPanel.SetDock(top,Dock.Top);DockPanel.SetDock(footer,Dock.Bottom);
         outer.Children.Add(top);outer.Children.Add(footer);outer.Children.Add(Scroll(list));
         prompt.Content=outer;
-        if(prompt.ShowDialog()==true)
+        if(DialogFrame.ShowDecision(prompt))
             _=jobs.ConfirmedBatchAsync(targets,force);
     }
 }

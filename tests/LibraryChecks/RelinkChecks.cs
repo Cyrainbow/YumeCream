@@ -13,6 +13,7 @@ static class RelinkChecks
     public static async Task Run(string tmp,Action<bool,string> assert)
     {
         await CheckEvidence(tmp,assert);
+        await CheckReturnedOriginal(tmp,assert);
         var home=Directory.CreateDirectory(Path.Combine(tmp,"relink")).FullName;
         var video=Path.Combine(home,"测试 S01E02.mkv");
         File.WriteAllText(video,"original video");
@@ -127,6 +128,75 @@ static class RelinkChecks
         try{await LibraryScanner.RescanAsync(state,cancel.Token);}
         catch(OperationCanceledException){stopped=true;}
         assert(stopped&&single.Problem!=""&&single.Position==36,"cancelled standalone rescan preserves saved availability and progress");
+    }
+
+    enum ReturnCase { File,Directory,Automatic,Alias,Rollback,Locked,Changed,Moved }
+
+    static async Task CheckReturnedOriginal(string tmp,Action<bool,string> assert)
+    {
+        foreach(var route in Enum.GetValues<ReturnCase>()){
+            var root=Path.Combine(tmp,"return-"+route);
+            var a=Directory.CreateDirectory(Path.Combine(root,"A")).FullName;
+            var b=Directory.CreateDirectory(Path.Combine(root,"B")).FullName;
+            var original=Path.Combine(a,"Orbit S01E01.mkv");
+            var copy=Path.Combine(b,Path.GetFileName(original));
+            string path=route==ReturnCase.Alias?@"\\?\"+original:original;
+            var state=new LibraryState();
+            void Restart(){
+                string db=Path.Combine(root,"db");
+                using(var store=new Store(db))store.Save(state);
+                using var reader=new Store(db);
+                state=reader.Load();
+            }
+            File.WriteAllText(original,"sample A");
+            await Import(state,path);
+            var season=state.Seasons.Single();
+            var episode=season.Episodes.Single();
+            var old=episode.Files.Single();
+            episode.PreferredFileId=old.Id;
+            Watch.Update(state,season,episode,old,new(),0,84,180,84);
+            state.Captures.Add(new(){SeasonId=season.Id,EpisodeId=episode.Id,FileId=old.Id,Path="shots/keep.png",Position=6});
+            File.Move(original,copy);
+            await LibraryScanner.RefreshFilesAsync(state);
+            assert(old.Problem=="本地视频文件不存在",$"{route}: startup observed a missing original");
+            Restart();
+            if(route!=ReturnCase.Moved)File.Copy(copy,original);
+            if(route==ReturnCase.Changed)File.WriteAllText(original,"sample X");
+            File.WriteAllText(Path.Combine(a,"Orbit S01E02.mkv"),"unselected sibling");
+            string[] paths=[route==ReturnCase.File?copy:b];
+            if(route==ReturnCase.Rollback){
+                bool failed=false;
+                try{await new ImportSession(state,()=>throw new IOException()).Run(paths,false,null,false);}
+                catch(IOException){failed=true;}
+                var before=Files(state).Single();
+                assert(failed&&before.Path==path&&before.Problem==old.Problem&&before.Position==84&&state.Roots.Count==0,
+                    "failed copy import restores original path and missing status");
+                state.Seasons.Single().Rating=7;
+                Restart();
+            }
+            using(var locked=route==ReturnCase.Locked?File.Open(original,FileMode.Open,FileAccess.Read,FileShare.None):null)
+                await new ImportSession(state,()=>{}).Run(paths,route==ReturnCase.Automatic,null,false);
+            Restart();
+            var current=Files(state).Single(f=>f.Id==old.Id);
+            var item=Files(state).Single(f=>f.Path==copy);
+            bool moved=route==ReturnCase.Moved, unavailable=route is ReturnCase.Locked or ReturnCase.Changed;
+            string expected=moved?copy:path;
+            assert(current.Path==expected&&current.Position==84&&current.Fingerprint==old.Fingerprint&&
+                (current.Problem!="")==unavailable&&Files(state).Count()==(moved?1:2)&&
+                (moved?item==current:item.Id!=old.Id&&item.Position==0&&item.Played.Count==0),
+                $"{route}: only a verified move transfers the old identity, never a copy");
+            var row=HistoryQuery.Read(state,"",100,0).Rows.Single();
+            assert(row.CurrentFile(state)?.Path==(unavailable?null:expected)&&row.ResumePosition==79&&
+                state.Seasons.Single().Episodes.Single().PreferredFileId==old.Id&&state.Captures.Single().FileId==old.Id,
+                $"{route}: history, preferred version and capture stay with the original after restart");
+            if(route==ReturnCase.Rollback)assert(state.Seasons.Single().Rating==7,"unrelated save survives relink retry");
+            if(route==ReturnCase.Automatic){
+                int writes=0;
+                await new ImportSession(state,()=>writes++).Run(paths,true,null,false);
+                assert(writes==0&&Files(state).Single(f=>f.Id==old.Id).Path==path,
+                    "repeat copy scan reuses the resolved identities without another save");
+            }
+        }
     }
 
     enum Route { Original,Missing,Detached }
