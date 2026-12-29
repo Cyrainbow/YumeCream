@@ -86,13 +86,13 @@ internal sealed class MetadataWriter(LibraryState state,string root,Action save)
     internal Season? AddWish(BangumiSnapshot data)
     {
         if(state.Seasons.Any(s=>s.BangumiId==data.Id&&!s.IsReviewOwner))return null;
-        var s=BgmMerge.Wish(data);
-        BgmMerge.Apply(s,data,root,true);
-        var wasIncomplete=data.Incomplete;
-        s.Metadata.Incomplete=data.FetchedUtc==default||wasIncomplete;
+        var snapshot=data.Copy();
+        var s=BgmMerge.Wish(snapshot);
+        BgmMerge.Apply(s,snapshot,root,true);
+        s.Metadata.Incomplete=snapshot.FetchedUtc==default||snapshot.Incomplete;
         state.Seasons.Add(s);
         try{save();return s;}
-        catch{state.Seasons.Remove(s);data.Incomplete=wasIncomplete;throw;}
+        catch{state.Seasons.Remove(s);throw;}
     }
 
     internal void RestoreFields(Season s,BangumiSnapshot original,IEnumerable<string> fields)

@@ -1,3 +1,7 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+
 namespace AnimeDesk;
 
 // The details tab can disappear while an actor portrait or related title is
@@ -23,7 +27,12 @@ internal sealed class SeasonInfoSession(LibraryState library,Season season,Metad
             if(url=="")continue;
             ct.ThrowIfCancellationRequested();
             if(!Current)return "";
-            await portrait(url,ct);
+            try{await portrait(url,ct);}
+            catch(Exception e) when(e is InvalidDataException or FormatException or NotSupportedException
+                or System.Runtime.InteropServices.COMException or HttpRequestException {StatusCode:HttpStatusCode.NotFound}){
+                ct.ThrowIfCancellationRequested();
+                continue;
+            }
             ct.ThrowIfCancellationRequested();
             if(!Current)return "";
             loaded(i);

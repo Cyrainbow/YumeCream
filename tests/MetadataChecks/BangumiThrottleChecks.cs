@@ -100,7 +100,7 @@ internal static class BangumiThrottleChecks
             var restored = await Failure<HttpRequestException>(restarted.ApiAsync("restarted", default));
             check(original.StatusCode == code && hits == 1 && until == client.RetryAfterUtc &&
                 new[] { blocked, manual, restored }.All(e => e.StatusCode == HttpStatusCode.TooManyRequests) &&
-                (retry?.Date is {} date ? until == date :
+                (seconds == 0 && retry?.Date is {} date ? until == date :
                     until >= before.AddSeconds(seconds) && until <= after.AddSeconds(seconds)),
                 label + " blocks queue, manual retry, reset and restart");
         }
@@ -109,6 +109,15 @@ internal static class BangumiThrottleChecks
         var deadline = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 180);
         await CheckLimit(limited, new(deadline), 0, "429 HTTP-date");
         await CheckLimit(limited, new(TimeSpan.FromSeconds(125)), 125, "429 delta");
+        await CheckLimit(limited, new(TimeSpan.FromSeconds(int.MaxValue)), 86400, "huge delta capped at one day");
+        await CheckLimit(limited, new(DateTimeOffset.MaxValue), 86400, "far future date capped at one day");
+        var poisoned = new Settings { BangumiRetryUntil = DateTimeOffset.MaxValue };
+        var earliest = DateTimeOffset.UtcNow.AddDays(1);
+        using (var recovered = new BangumiClient(root, poisoned))
+            check(recovered.RetryAfterUtc >= earliest && recovered.RetryAfterUtc <= DateTimeOffset.UtcNow.AddDays(1)
+                && poisoned.BangumiRetryUntil == recovered.RetryAfterUtc, "repair persisted server deadline");
+        Store.ResetForTest(poisoned);
+        check(poisoned.BangumiRetryUntil == default, "restore clears server cooldown");
         await CheckLimit(limited, new(TimeSpan.Zero), 60, "429 minimum");
         await CheckLimit(limited, null, 600, "429 default");
         await CheckLimit(HttpStatusCode.ServiceUnavailable, new(TimeSpan.FromMinutes(2)), 120, "503 Retry-After");
@@ -289,5 +298,15 @@ internal static class BangumiThrottleChecks
         await Failure<InvalidDataException>(catalog.SearchAsync("Orbit",default));
         var fresh=await catalog.SearchAsync("Orbit",default);
         check(hits==3&&fresh is [{Id:9}],"disconnect and malformed response never become cached empty searches");
+    }
+}
+
+namespace AnimeDesk
+{
+    // Supply the declaration normally linked from Library/Backup.cs.
+    public sealed partial class Store
+    {
+        static partial void ResetRestoredNetwork(Settings settings);
+        internal static void ResetForTest(Settings settings) => ResetRestoredNetwork(settings);
     }
 }

@@ -52,8 +52,12 @@ static class VerifyRetry
                 "offline mode blocks manual download");
             settings.Offline=false;
             online=false;
+            var parent=Directory.CreateDirectory(Path.Combine(sandbox.FullName,"YumeCream","LocalFonts"));
+            string stale=Path.Combine(parent.FullName,"MiSans.retry.lock");
+            File.WriteAllText(stale,"");
             Check(await first.AcquireAsync(null,null,null,default)==FontAttempt.Deferred&&first.Pending&&network.Calls==0,
                 "consent while disconnected is remembered locally");
+            Check(!File.Exists(stale),"stale download lock is reclaimed and released");
             first.Dispose();
             using var next=Make();
             Check(await next.ResumeAsync()==FontAttempt.Skipped&&network.Calls==0,"no probe while disconnected");
@@ -62,6 +66,17 @@ static class VerifyRetry
             next.ConnectionChanged();
             Check(await next.ResumeAsync()==FontAttempt.Skipped&&network.Calls==0,"offline survives connectivity recovery");
             settings.Offline=false;
+            var due=font.ReadRetry();
+            settings.Private=true;
+            next.ConnectionChanged();
+            Check(await next.ResumeAsync()==FontAttempt.Skipped&&network.Calls==0&&font.ReadRetry()==due,
+                "privacy pauses automatic download without changing consent");
+            settings.Private=false;
+            settings.ProxyMode="自定义";
+            next.ConnectionChanged();
+            Check(await next.ResumeAsync()==FontAttempt.Skipped&&network.Calls==0&&font.ReadRetry()==due,
+                "unfinished custom proxy preserves pending retry");
+            settings.ProxyMode="系统";
             next.ConnectionChanged();
             foreach(int minutes in new[]{30,120,720,720}){
                 int before=network.Calls;
@@ -80,12 +95,21 @@ static class VerifyRetry
             settings.Offline=true;next.ConnectionChanged();
             Check(await task==FontAttempt.Skipped&&next.Pending&&!next.Busy,"offline cancels an active request");
             settings.Offline=false;
+            time=font.ReadRetry()!.Value.At;
+            network.Waiting=new();
+            task=next.ResumeAsync();
+            await network.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            settings.Private=true;next.ConnectionChanged();
+            Check(await task==FontAttempt.Skipped&&next.Pending&&!next.Busy,"privacy cancels an active retry");
+            settings.Private=false;next.ConnectionChanged();
             Check(next.Stop()&&!next.Pending&&await next.ResumeAsync()==FontAttempt.Skipped,
                 "revocation stops background retries");
+            settings.Private=true;
             network.Mode="damaged";
             try{await next.AcquireAsync(null,null,null,default);throw new Exception("Accepted modified license");}
             catch(InvalidDataException){}
-            Check(!next.Pending&&!font.Selected,"modified response never installs or loops");
+            Check(!next.Pending&&!font.Selected,"manual download in privacy mode still validates the response");
+            settings.Private=false;
             network.Mode="wait";
             network.Waiting=new();
             using var stop=new CancellationTokenSource();
@@ -110,6 +134,15 @@ static class VerifyRetry
                 font.RestoreSystem();
                 Check(font.Load()==null&&!next.Pending,"restore does not reactivate download");
             }
+            string removalRoot=Path.Combine(sandbox.FullName,"cleanup");
+            var folder=Directory.CreateDirectory(Path.Combine(removalRoot,"YumeCream","LocalFonts","4.009"));
+            string marker=Path.Combine(folder.FullName,"YumeCream.remove");
+            string modified=Path.Combine(folder.FullName,"MiSans-Regular.ttf");
+            File.WriteAllText(marker,"YumeCream local MiSans 4.009 v2");
+            File.WriteAllText(modified,"modified");
+            var cleanup=new LocalMiSans(removalRoot);
+            Check(cleanup.Load()==null&&cleanup.PendingRemoval&&File.Exists(marker)&&File.ReadAllText(modified)=="modified",
+                "modified face keeps removal pending across launches");
         }finally{
             if(sandbox.Name.StartsWith("YumeCream-FontRetry-",StringComparison.Ordinal)&&
                 Path.GetFullPath(Path.GetTempPath())==Path.GetFullPath(sandbox.Parent!.FullName+Path.DirectorySeparatorChar))

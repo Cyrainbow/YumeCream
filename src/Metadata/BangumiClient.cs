@@ -24,13 +24,14 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
 {
     private const string ApiHost = "api.bgm.tv";
     private static readonly TimeSpan RequestInterval = TimeSpan.FromMilliseconds(550);
+    private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromHours(24);
     private readonly SemaphoreSlim _slot = new(1, 1);
     private readonly object _gate = new();
     private HttpClient? _client;
     private CancellationTokenSource _active = new();
     private bool _disposed;
     private long _lastDispatch;
-    private DateTimeOffset _retryAfter = prefs.BangumiRetryUntil.ToUniversalTime();
+    private DateTimeOffset _retryAfter = InitialRetryAfter(prefs);
     private DateTimeOffset _networkFailedUntil;
     private int _failureVersion;
 
@@ -66,6 +67,14 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
             throw new HttpRequestException("连接暂不可用，请稍后再试。");
     }
 
+    private static DateTimeOffset InitialRetryAfter(Settings prefs)
+    {
+        var limit = DateTimeOffset.UtcNow + MaxRetryAfter;
+        // Keep the corrected deadline on the next profile save, across restarts.
+        if (prefs.BangumiRetryUntil > limit) prefs.BangumiRetryUntil = limit;
+        return prefs.BangumiRetryUntil.ToUniversalTime();
+    }
+
     private void RespectRetryAfter(HttpResponseMessage response)
     {
         // A missing item only affects this resource, never the entire queue.
@@ -74,7 +83,9 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
         bool limited = response.StatusCode == HttpStatusCode.TooManyRequests;
         if (!limited && retry == null) return;
         var now = DateTimeOffset.UtcNow;
-        var until = retry?.Date?.ToUniversalTime() ?? now + (retry?.Delta ?? TimeSpan.FromMinutes(10));
+        var delta = retry?.Delta ?? TimeSpan.FromMinutes(10);
+        var until = retry?.Date?.ToUniversalTime() ?? now + (delta > MaxRetryAfter ? MaxRetryAfter : delta);
+        if (until > now + MaxRetryAfter) until = now + MaxRetryAfter;
         if (limited && until < now.AddMinutes(1)) until = now.AddMinutes(1);
         lock (_gate)
             if (until > _retryAfter) _retryAfter = until;
@@ -206,12 +217,21 @@ internal sealed class BangumiClient(string root, Settings prefs, Func<HttpMessag
 
     private static void ValidateImage(byte[] bytes)
     {
+        bool jpeg = bytes is [0xFF, 0xD8, 0xFF, ..];
+        bool png = bytes is [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ..];
+        bool webp = bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8);
+        if (!jpeg && !png && !webp)
+            throw new InvalidDataException("不支持的图片格式。");
         using var ms = new MemoryStream(bytes);
         var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.None);
+        if (decoder.Frames.Count == 0) throw new InvalidDataException("图片没有可用帧。");
         var frame = decoder.Frames[0];
-        if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0 || (long)frame.PixelWidth * frame.PixelHeight > 30_000_000)
+        if (frame.PixelWidth is <= 0 or > 8192 || frame.PixelHeight is <= 0 or > 8192
+            || (long)frame.PixelWidth * frame.PixelHeight > 30_000_000)
             throw new InvalidDataException("图片尺寸不符合要求。");
-        var copy = new byte[(frame.Format.BitsPerPixel * frame.PixelWidth + 7) / 8];
+        long stride = ((long)frame.Format.BitsPerPixel * frame.PixelWidth + 7) / 8;
+        if (stride is <= 0 or > 1024 * 1024) throw new InvalidDataException("图片行宽不符合要求。");
+        var copy = new byte[stride];
         frame.CopyPixels(new System.Windows.Int32Rect(0, 0, frame.PixelWidth, 1), copy, copy.Length, 0);
     }
 
