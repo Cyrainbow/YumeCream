@@ -18,6 +18,7 @@ YumeCream 是在 Windows 本地运行的番剧管理器。我们以一个产品�
 | 普通播放与小窗交接 | [启动协调](src/PlaybackLaunch.cs)、[小窗协调](src/MiniCoordinator.cs)、[小窗时间线](src/PlaybackHost/MiniTimeline.cs) | 协调者管理切换、失效及恢复，两个窗口不互相持有 |
 | 小窗渲染、静音与交互 | [小窗工程](mini/YumeCream.Mini.csproj)、[播放实例](mini/SilentVideo.cs)、[静音配置与校验](mini/SilentVideo.Native.cs) | 独立进程通过受限消息工作，不直接打开或写入片库 |
 | 进度、历史、看完判定 | [记录入口](src/PlaybackHost/WatchRecorder.cs)、[观看规则](src/Library/Watch.cs) | 正常播放和小窗共用一套业务规则 |
+| 播放采样计时 | [计时规则](src/Playback/PlayerState/PlaybackClock.cs) | 普通播放时间线与小窗宿主时间线各持一份时钟。只共享连续区间的计算，交接不传递计时余量。见[决策 0015](docs/adr/0015-playback-clock.md) |
 | 页面只读数据 | [番剧库](src/Presentation/ShelfQuery.cs)、[首页](src/Presentation/HomeQuery.cs)、[详情](src/Presentation/SeasonDetail.cs)、[历史和统计](src/Presentation/HistoryQuery.cs) | 复用片库规则，返回渲染所需数据，不保存更改 |
 | 截图来源和回看 | [宿主核验](src/PlaybackHost/CaptureRegistry.cs) | 播放队列验证截图来源。回看校验季、集、文件身份，失效时禁止改播另一版本 |
 | 截图归档与收藏 | [归档](src/Gallery/GalleryArchive.cs)、[详情页视图](src/Gallery/GalleryView.cs) | 仅登记已写出的图片。归档负责查询、去重、收藏和局部回滚，视图持有值快照 |

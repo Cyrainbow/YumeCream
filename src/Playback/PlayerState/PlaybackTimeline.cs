@@ -11,11 +11,14 @@ internal sealed class PlaybackTimeline
     internal double? SeekTarget {get;private set;}
     double reportedAt,flushedAt,seekAt;
     double? previewAt;
-    bool discontinuity,completed;
+    readonly PlaybackClock clock=new();
+    bool discontinuity,completed,wasPaused;
     internal double? ResumePoint=>!HasSample?null:completed?0:Math.Max(0,Current-5);
 
-    internal void Reset(double now=0)
+    internal void Reset(double now=0,bool paused=false)
     {
+        clock.Reset();
+        wasPaused=paused;
         Inspection.Reset();
         Current=0;
         HasSample=discontinuity=completed=false;
@@ -25,7 +28,11 @@ internal sealed class PlaybackTimeline
 
     // Freeze only the elapsed-time clock. No synthetic pause/resume reports,
     // and closing the player can still flush the last real interval.
-    internal void BeginPreview(double now)=>previewAt??=now;
+    internal void BeginPreview(double now)
+    {
+        clock.Reset();
+        previewAt??=now;
+    }
     internal void EndPreview(double now)
     {
         if(previewAt is not {} pausedAt)return;
@@ -39,6 +46,7 @@ internal sealed class PlaybackTimeline
 
     internal void Seek(double target,double now)
     {
+        clock.Reset();
         Inspection.Reset();
         SeekTarget=target;
         seekAt=now;
@@ -53,6 +61,7 @@ internal sealed class PlaybackTimeline
 
     internal void MarkSeek()
     {
+        clock.Reset();
         if(!Inspection.Active)discontinuity=true;
     }
 
@@ -69,16 +78,21 @@ internal sealed class PlaybackTimeline
 
     internal void Resume(double now,double position)
     {
+        clock.Reset();
+        wasPaused=false;
         Inspection.Reset();
         Current=position;
         reportedAt=now;
         discontinuity=false;
     }
 
-    internal Segment? Sample(double now,double position,double speed,double duration,bool seeking,bool flush,bool ended)
+    internal Segment? Sample(double now,double position,double speed,double duration,bool seeking,bool flush,bool ended,bool paused=false)
     {
         if(Inspection.Active||(previewAt!=null&&(!flush||ended)))return null;
+        bool playing=!wasPaused;
+        wasPaused=paused;
         if(!ended&&(SeekTarget!=null||seeking||position<0)){
+            clock.Reset();
             if(!flush||!HasSample)return null;
             position=Current;
         }
@@ -87,9 +101,9 @@ internal sealed class PlaybackTimeline
         var measuredAt=previewAt??now;
         var dt=Math.Max(0,measuredAt-reportedAt);
         var delta=position-Current;
-        bool contiguous=!discontinuity&&delta>0&&delta<=dt*speed+.45&&dt<3;
-        var elapsed=contiguous?Math.Min(dt,delta/Math.Max(.1,speed)):0;
-        var from=contiguous?Current:position;
+        var elapsed=clock.Measure(playing&&!discontinuity?dt:0,delta,speed);
+        if(paused||ended)clock.Reset();
+        var from=elapsed>0?Current:position;
         Current=position;
         completed=ended;
         HasSample=true;

@@ -124,6 +124,101 @@ internal static class FrameInspectionChecks
         timeline.MarkSeek();
         timeline.Restart(4,99.95);
         Check(timeline.ResumePoint==0,"stepping back from natural end before switching keeps replay at zero");
+        QuantizedTime(Check);
+        TimingBoundaries(Check);
         return count;
+    }
+
+    static void QuantizedTime(Action<bool,string> check)
+    {
+        var failures=new List<string>();
+        int perPlayer=0;
+        foreach(bool mini in new[]{false,true})
+        foreach(int fps in new[]{12,24,25,30,60})
+        foreach(double rate in new[]{.25,1,1.25,2,4})
+        foreach(int wall in new[]{60,900})
+        foreach(string mode in new[]{"aligned","video","delayed","jitter"}){
+            if(!mini)perPlayer++;
+            var file=new MediaFile{Path="clock.mkv"};
+            var episode=new Episode{Number=1,Kind="正片",Files=[file]};
+            var season=new Season{Episodes=[episode],Status="未标记"};
+            var library=new LibraryState{Seasons=[season]};
+            library.Prefs.AutoStart=true;
+            var queue=PlaybackQueue.Create(season,episode,file,_=>"",out _)!;
+            var recorder=new WatchRecorder(library,queue,false,null,(_,_)=>{},()=>{});
+            var normal=new PlaybackTimeline();
+            var small=new MiniTimeline(queue.Items,new(0,0,true,rate,"",false,0,false,false,[],file.Id,"clock"),false);
+            var duration=wall*rate+55;
+            small.Receive(new("loaded",0,0,duration,true,Speed:rate),1000,false,out _);
+            int ms=0,samples=0;
+            bool bounded=true;
+            while(ms<wall*1000){
+                samples++;
+                ms=Math.Min(wall*1000,ms+(mode switch{"aligned"=>1000,"jitter"=>samples%2==1?860:1010,_=>910}));
+                double time=ms/1000d;
+                double pos=mode is "aligned" or "video"?time*rate:Math.Floor(time*rate*fps+.00001)/fps;
+                if(mini){
+                    small.Receive(new("progress",0,pos,duration,true,Speed:rate),1000+ms,false,out var update);
+                    if(update!=null)recorder.Report(update);
+                }else{
+                    var segment=normal.Sample(time,pos,rate,duration,false,normal.FlushDue(time),false)!.Value;
+                    recorder.Report(new(queue.Items[0],pos,duration,segment.Elapsed,segment.From,pos,false,false,"clock"));
+                }
+                var seconds=library.History.SingleOrDefault()?.Seconds??0;
+                bounded&=seconds<=Math.Min(time,pos/rate)+1e-8&&(time>=60||season.Status=="未标记");
+            }
+            var actual=library.History.SingleOrDefault()?.Seconds??0;
+            if(!bounded||Math.Abs(actual-wall)>1e-8||season.Status!="在看"||file.Played is not [{ Start:0 } span]||span.End!=wall*rate)
+                failures.Add($"{(mini?"mini":"normal")} {fps}fps {rate}x {mode} expected {wall}, got {actual:R} ({season.Status})");
+        }
+        Console.WriteLine($"Continuous playback timing: normal={perPlayer-failures.Count(s=>s.StartsWith("normal"))}/{perPlayer}, mini={perPlayer-failures.Count(s=>s.StartsWith("mini"))}/{perPlayer}");
+        check(failures.Count==0,string.Join(", ",failures.Take(4)));
+    }
+
+    static void TimingBoundaries(Action<bool,string> check)
+    {
+        var timeline=new PlaybackTimeline();
+        double Sample(double now,double pos,double rate=1,bool pause=false)=>
+            timeline.Sample(now,pos,rate,100,false,true,false,pause)!.Value.Elapsed;
+        static bool Near(double x,double y)=>Math.Abs(x-y)<1e-9;
+        check(Near(Sample(1,.96),.96)&&Near(Sample(2,2),1.04),"late frame catches up across checkpoints");
+        check(Near(Sample(3,3.04),1)&&Near(Sample(4,4),1),"early frame never exceeds elapsed wall time");
+        check(Near(Sample(5,4.96,pause:true),.96)&&Sample(5.4,4.98,pause:true)==0&&
+            Sample(5.6,5)==0&&Near(Sample(6.6,6.04),1),"paused frame drift earns nothing and cannot carry time");
+        timeline.Reset();
+        check(Near(Sample(1,.96),.96)&&Near(Sample(2,3.04,2),1),"speed change starts a separate clock");
+        timeline.Reset();
+        check(Near(Sample(.3,.3)+Sample(.8,2.3,4)+Sample(1,2.5),1),"temporary boost counts both rate edges once");
+        timeline.Reset();
+        Sample(1,.96);
+        check(Sample(2,30,4)==0&&Near(Sample(3,34,4),1),"high-speed discontinuity cannot claim the jump");
+        timeline.Reset();
+        check(Near(Sample(1,.7),.7)&&Near(Sample(2,1.74),1),"stall cannot be reclaimed by a later frame");
+        timeline.Reset();
+        Sample(1,.96);
+        timeline.MarkSeek();
+        timeline.Restart(2,12);
+        check(Near(Sample(3,13.04),1),"seek discards the prior shortfall");
+        timeline.Reset();
+        Sample(1,.96);
+        timeline.Reset(2);
+        check(Near(Sample(3,1.04),1),"episode change starts without prior credit");
+        timeline.Reset(3,paused:true);
+        check(Sample(4,.04)==0&&Near(Sample(5,1.04),1),"paused handoff starts timing only on resume");
+
+        var small=new MiniTimeline([new("f","clip.mkv","Title","1")],new(0,0,true,1,"",false,0,false,false,[],"f","mini"),false);
+        small.Receive(new("loaded",0,0,100,true),1000,false,out _);
+        small.Receive(new("hidden",0,.96,100,false),2000,true,out var hide);
+        small.Receive(new("progress",0,.98,100,true),2400,false,out var resume);
+        small.Receive(new("return",0,2.02,100,false),3400,false,out var handoff);
+        check(hide is {Elapsed:.96}&&resume is {Elapsed:0}&&handoff is {Elapsed:1},"hidden mini discards skew and paused drift");
+        var cut=new MediaFile();
+        var ep=new Episode{Files=[cut]};
+        var season=new Season{Episodes=[ep]};
+        var library=new LibraryState{Seasons=[season]};
+        var watch=new WatchSession();
+        const double almost=59.999999;
+        Watch.Update(library,season,ep,cut,watch,0,almost,100,almost);
+        check(season.Status=="未标记"&&watch.Seconds==almost,"one microsecond short is still below the threshold");
     }
 }

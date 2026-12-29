@@ -217,7 +217,7 @@ public sealed partial class PlayerWindow
         _holdTimer.Tick+=(_,_)=>{
             _holdTimer.Stop();
             if(_held==Key.None || _closed)return;
-            _boost=true;Core.Set("speed",_prefs.Boost);
+            _boost=true;SetBoostRate(_prefs.Boost);
             Notify($"临时 {_prefs.Boost:0.##} 倍速",60);
         };
         _ui.Deactivated+=(_,_)=>StopBoost();
@@ -259,10 +259,16 @@ public sealed partial class PlayerWindow
         return pos;
     }
 
+    void SetBoostRate(double rate)
+    {
+        // Close the interval at its original rate, as for a menu speed change.
+        if(!_paused&&!_load.IsCancellationRequested)Sample(false);
+        Core.Set("speed",rate);
+    }
     void StopBoost()
     {
         _holdTimer.Stop();_held=Key.None;
-        if(_boost && !_closed){Core.Set("speed",_speed);_hideNotice=0;}
+        if(_boost && !_closed){SetBoostRate(_speed);_hideNotice=0;}
         _boost=false;
     }
     void ReleaseKey(object sender,KeyEventArgs e)

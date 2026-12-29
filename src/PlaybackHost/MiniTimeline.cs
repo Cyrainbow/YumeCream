@@ -9,6 +9,7 @@ internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint
     internal PlaybackPoint Point {get;private set;}=initial;
     bool awaitingLoad;
     long last,flushed;
+    readonly PlaybackClock clock=new();
 
     internal MiniClip CreateClip(string[] sidecars,string language)
     {
@@ -30,13 +31,14 @@ internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint
         if(awaitingLoad)return false;
         if(double.IsFinite(msg.Duration)&&double.IsFinite(msg.Position)&&msg.Duration>0&&msg.Position>=0){
             var to=msg.Ended?msg.Duration:Math.Min(msg.Position,msg.Duration);
-            var elapsed=(now-last)/1000d;
+            var interval=last>0&&point.Playing&&msg.Kind!="loaded"?(now-last)/1000d:0;
             var diff=to-point.Position;
-            bool contiguous=last>0&&diff>0&&elapsed>0&&elapsed<3&&diff<=elapsed*point.Rate+.45;
+            var elapsed=clock.Measure(interval,diff,point.Rate);
+            if(!msg.Playing||msg.Ended)clock.Reset();
             bool flush=msg.Kind is not ("progress" or "loaded")||now-flushed>4700||!msg.Playing;
             if(!privacy&&(diff!=0||msg.Kind is "ended" or "next" or "return" or "detail" or "hidden" or "exit")){
                 progress=new(items[point.Index],to,msg.Duration,
-                    contiguous?Math.Min(diff/point.Rate,elapsed):0,contiguous?point.Position:to,to,
+                    elapsed,elapsed>0?point.Position:to,to,
                     flush,msg.Ended,point.SessionId);
             }
             last=now;
@@ -54,6 +56,7 @@ internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint
         var item=items[index];
         Point=Point with{Index=index,Position=item.ResumeSeconds,Preferred="",Sidecars=[],Playing=!hidden,
             FileId=item.Id,SessionId=Guid.NewGuid().ToString("N")};
+        clock.Reset();
         last=flushed=0;
         awaitingLoad=true;
         return true;
