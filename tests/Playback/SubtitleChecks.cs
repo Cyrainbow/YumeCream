@@ -80,9 +80,60 @@ internal static class SubtitleChecks
                 "2025.03.01.tcjp.ass","01-02.ass","01.5.chs.srt","Series - 01.5.cht.ass","Series - 01-03.chs.ass");
             Match("extras","Series - 01.mkv",[],"Series - 01.NCED01.scjp.ass","Series - 01.PV.ass",
                 "Series - 01.OVA01.ass","Series - 01.特典.ass","Series - 01.特别篇.ass","Series - 01.第02集.ass");
+            foreach(var format in new[]{"srt","ass","ssa"})
+            {
+                Match("extraOnly-"+format,"Series - 01.mkv",[],
+                    $"Series - 01.剧场版.scjp.{format}",$"Series - 01.总集篇.scjp.{format}");
+                Match("extraPriority-"+format,"Series S01E01.mkv",[$"Series S01E01.chs.{format}"],
+                    $"Series S01E01.剧场版.scjp.{format}",$"Series S01E01.总集篇.scjp.{format}");
+            }
+            Match("otherEditions","Series - 01.mkv",[],"Series - 01【劇場版】.scjp.ass",
+                "Series - 01.电影版.ass","Series - 01.電影版.ass","Series - 01.總集篇.ass","Series - 01.総集編.ass",
+                "Series - 01.Movie.ass","Series - 01.FILM.ass","Series - 01.Recap.ass","Series - 01.scjp[Compilation].ass");
+            Match("exactMovie","Series - 01.剧场版.mkv",["Series - 01.剧场版.scjp.ass"],
+                "Series - 01.chs.ass","Series - 01.总集篇.scjp.ass");
+            Match("exactRecap","Series - 01.总集篇.mkv",["Series - 01.总集篇.scjp.ass"],"Series - 01.chs.ass");
+            Match("releaseGroup","Series - 01.mkv",["Series - 01.MovieFans.scjp.ass","Series - 01.映像组.chs.ass"]);
+            Match("extraLabels","Series S01E01.mkv",["Series S01E01.chs.srt"],
+                "Series S01E01.特別編.scjp.ass","Series S01E01.特别编.scjp.ass","Series S01E01.片頭.scjp.srt",
+                "Series S01E01.PREVIEW.ass","Series S01E01.TOKUTEN.ass","Series S01E01.ONA.ass",
+                "Series S01E01.MMR.ass","Series S01E01.剧场.ass","Series S01E01.电影.ass");
+            Match("movieInGroup","[Movie-Raws] Series - 01.mkv",["Series - 01.chs.srt"]);
+            Match("filmInTitle","Film Club - 01.mkv",["[Group] Film Club - 01.scjp.ass"]);
             Match("twoSeriesA","A 01.mkv",[],"B 01.mkv","01.ass");
             Match("twoSeriesB","B 01.mkv",[],"A 01.mkv","01.ass");
             Match("conflictingSeason","Series 01.mkv",[],"Series S02E01.mkv","01.ass","Series S02E01.scjp.ass");
+            Match("wordSeason","Series - 01.mkv",[],"Other Season 2 - 01.mkv","字幕/01.scjp.srt");
+            Match("hanSeason","Series - 01.mkv",[],"Other 第二季 第01集.mp4","字幕/01.scjp.ass");
+            Match("releaseTags","Series - 01.mkv",[],"Other - 01 [1080P][Baha][WEB-DL][AAC AVC].mkv","Subs/01.scjp.ssa");
+            Match("taggedExplicit","Series - 01.mkv",[],"[Team] Other S02E01 [Provider].mkv","01.ass");
+            Match("numberAlone","01.mkv",[],"Other - 01.mkv","01.scjp.srt");
+            Match("numberNeighbor","Other - 01.mkv",[],"01.mkv","01.scjp.srt");
+            Match("uniqueNumber","01.mkv",["01.scjp.ass"],"02.mkv","02.scjp.ass");
+            Match("exactWithRival","Series - 01.mkv",["Series - 01.chs.ass"],"Other Season 2 - 01.mkv","01.scjp.ass");
+            Match("titleWithRival","[A] Series [01][1080p].mkv",["Subs/[B] Series [01].chs.srt"],
+                "Other 第二季 第01集.mkv","Subs/01.scjp.ass");
+            Match("unknownEpisode","Series - 01.mkv",[],"Other 第一集.mkv","01.scjp.ass");
+            Match("filmRaws","Series - 01.mkv",[],"[Film-Raws] Other - 01.mkv","01.scjp.ass");
+            Match("movieRaws","Series - 01.mkv",[],"[Movie-Raws] Other - 01.mkv","01.scjp.ass");
+            Match("movieTitle","Series - 01.mkv",[],"Movie Club - 01.mkv","01.scjp.ass");
+            Match("audioTags","01.mkv",["01.scjp.ass"],"02 [DDP5.1].mkv","03 [DTS5.1].mkv",
+                "04 [EAC3.5.1].mkv","05 [DD+5.1].mkv","06 [DDP 5.1 Atmos].mkv","07 (v1.1).mkv");
+            Match("bitDepth","Series - 10.mkv",["10.scjp.ass"],"Series - 02 [HEVC 10-bit].mkv","Series - 03 10-BIT.mkv");
+            Match("audioWithRival","Series - 01.mkv",[],"Other 01 [DDP5.1].mkv","01.scjp.ass");
+            Match("audioAsEpisode","02 [DDP5.1].mkv",["02 [DDP5.1].chs.srt"],"01.scjp.ass");
+            Match("tagOnlyNumbers","Series - 01.mkv",[],"Other 2024 - 01END.mkv","01.scjp.ass");
+            Match("pixelOnlyNumbers","Series - 01.mkv",[],"Other [1080] - 01完.mkv","01.scjp.ass");
+            Match("mixedSeasonTags","Series S01E01.mkv",[],"[S02] Other S01E01.mkv","S01E01.scjp.ass");
+            Match("distinctEpisodes","Series - 01.mkv",["01.scjp.ass"],"Other Season 1 - 02.mkv",
+                "Other 第一季 第03集.mp4","Other - 04 [Provider].mkv","Other - 01.5.mkv","Other 02.mkv");
+            Match("distinctSeasons","Series S01E01.mkv",["S01E01.scjp.ass"],"Other Season 2 - 01.mkv",
+                "Other S02E01 [Provider].mkv","Other 第2季 第01集.mkv");
+            Match("extraNeighbor","Series - 01.mkv",["01.scjp.ass"],"Series SP01.mkv",
+                "Other OVA 01.mkv","Other - 01.剧场版.mkv","Other 第二季 特别篇 01.mkv");
+            Match("overlappingRange","Series - 02.mkv",[],"Other [01-03].mkv","02.scjp.ass");
+            Match("multipleRanges","Series - 05.mkv",[],"Other [01-03] [04-06].mkv","05.scjp.ass");
+            Match("outsideRange","Series - 01.mkv",["01.scjp.ass"],"Other [02-04].mkv");
             Match("mergedVideo","Series [01-02].mkv",["Series [01-02].CHS.ass"],"02.scjp.ass","01.scjp.ass");
             Match("onlyExactSuffix","Series - 02.mkv",["Series - 02.mygroup.ass"],
                 "Series - 02.第十集.ass","Series - 02.OVA前篇.ass","Series - 02.其他.作品.ass");

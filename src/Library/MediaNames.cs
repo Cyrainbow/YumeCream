@@ -25,13 +25,23 @@ public static class MediaNames
     const string EpisodeWord = @"E(?:P(?:ISODE)?)?";
     const string Revision = @"(?:[ ._-]*v[0-9]{1,2})?";
     const string FinalWord = @"(?:(?:[ ._-]*(?:END|FIN|完|终|終|最终话|最終話))(?=$|[ ._-]))?";
-    const string NumberEnd = @"(?![a-z0-9]|\.[0-9])";
+    // E07.1080p is delimited even when an unknown release suffix prevents
+    // trimming all metadata. Keep rejecting partial decimals such as E07.123.
+    const string NumberEnd = @"(?:(?![a-z0-9]|\.[0-9])|(?=\." + PixelPattern + "))";
     const string PixelPattern = @"(?<![a-z0-9])(?:[0-9]{3,4}[X×*](?<height>4320|2160|1440|1080|900|720|576|480|360)(?:[pi])?|(?<height>4320|2160|1440|1080|900|720|576|480|360)[pi]|(?<uhd>[48])K)(?![a-z0-9])";
     const string DatePattern = @"(?<![0-9])(?:19|20)[0-9]{2}[-.](?:0?[1-9]|1[0-2])[-.](?:0?[1-9]|[12][0-9]|3[01])(?![0-9])";
     const string Segment = @"(?:第\s*|" + EpisodeWord + @"[ ._#-]*|#\s*)?(?:" + DecimalNumber + "|" + HanNumber + @")(?:\s*[话話集回])?";
     static readonly Regex Pixels = Rx(PixelPattern);
+    // A channel count belongs to its audio/source tag. Matching 2.0 or 5.1
+    // independently would discard legitimate fractional episode numbers.
+    const string Channels = @"[1257][. ][01](?:CH)?";
+    const string AudioPattern =
+        @"(?:DTS(?:[ ._-]?(?:HD|X)(?:[ ._-]?MA)?)?|TRUEHD|E?AC[ ._-]?3|DDP|" +
+        @"(?:[1-9][0-9]?\s*[x×*]\s*)?(?:AAC|OPUS|FLAC|ALAC))(?:[ ._]*" + Channels + @")?(?:\s*[x×*]\s*[1-9][0-9]?)?";
     const string TechPattern =
-        @"(?<![a-z0-9])(?:[xh][ .]?26[456]|HEVC|AVC|AV1|VC-?1|VP[89]|MPEG[ ._-]?[24]|DTS(?:[ ._-]?(?:HD|X)(?:[ ._-]?MA)?)?|TRUEHD|ATMOS|AC[ ._-]?3|EAC[ ._-]?3|DDP(?:[257]\.1)?|[257]\.1CH|HI10P?|(?:[1-9][0-9]?\s*[x×*]\s*)?(?:AAC|OPUS|FLAC|ALAC)(?:\s*[257]\.[01](?:CH)?)?(?:\s*[x×*]\s*[1-9][0-9]?)?|VORBIS|MP3|WEB[ ._-]?(?:DL|RIP)|BLU[ ._-]?RAY|DVD(?:[ ._-]?RIP)?|BD(?:MV|RIP)|HDTV|HDR(?:10\+?)?|SDR|UHD|DOLBY[ ._-]?VISION|(?:8|10|12)[ ._-]?BIT|[0-9]{2,3}(?:\.[0-9]+)?FPS|MP4|MKV|GB|BIG5|CH[ST]|ZH(?:[-_]?(?:HANS?|HANT|CN|TW))?|JPN|ENG|MULTI(?:[ ._-]?SUBS?)?|DUAL[ ._-]?AUDIO|REPACK|PROPER|REMUX|V[0-9]{1,2}|[0-9A-F]{8})(?![a-z0-9])|(?:简繁日|繁简日|简繁|繁简|简日|繁日|日简|日繁|双语|雙語|简体|簡體|繁体|繁體|內嵌|内嵌|外挂|外掛|中字|无字幕|無字幕|日语|日語|修正版|重制版|重製版|动画版|動畫版|字幕|内封|內封)";
+        @"(?<![a-z0-9])(?:[xh][ .]?26[456]|HEVC(?:[ ._-]MAIN10)?|AVC|AV1|VC-?1|VP[89]|MPEG[ ._-]?[24]|" +
+        AudioPattern + @"|ATMOS|[257]\.1CH|HI10P?|VORBIS|MP3|WEB[ ._-]?(?:DL|RIP)(?:[ ._]+(?:DV|" + Channels + @"))?|" +
+        @"BLU[ ._-]?RAY|DVD(?:[ ._-]?RIP)?|BD(?:MV|RIP)|HDTV|HDR(?:10\+?)?|SDR|UHD|DOLBY[ ._-]?VISION|(?:8|10|12)[ ._-]?BIT|[0-9]{2,3}(?:\.[0-9]+)?FPS|MP4|MKV|GB|BIG5|CH[ST]|ZH(?:[-_]?(?:HANS?|HANT|CN|TW))?|JPN|ENG|MULTI(?:[ ._-]?SUBS?)?|DUAL[ ._-]?AUDIO|REPACK|PROPER|REMUX|V[0-9]{1,2}|[0-9A-F]{8})(?![a-z0-9])|(?:简繁日|繁简日|简繁|繁简|简日|繁日|日简|日繁|双语|雙語|简体|簡體|繁体|繁體|內嵌|内嵌|外挂|外掛|中字|无字幕|無字幕|日语|日語|修正版|重制版|重製版|动画版|動畫版|字幕|内封|內封)";
     static readonly Regex Metadata = Rx(@"(?:" + PixelPattern + "|" + DatePattern + "|" + TechPattern + ")");
     static readonly Regex ShortMetadata = Rx(@"^(?:BD|WEB|DV|RAW|GB|BIG5|CRC32?|简|簡|繁|日|中|英|完|END|FIN)$");
     static readonly Regex Bracket = Rx(@"\[(?<square>[^\[\]]+)\]|\((?<round>[^()]+)\)");
@@ -48,10 +58,22 @@ public static class MediaNames
     static readonly Regex Range = Rx(
         @"(?<![a-z0-9.])(?=(?<a>" + Segment + @")(?<separator>\s*(?<sign>[-~〜～至到&+、,]|\bto\b|\band\b)\s*)(?<b>" + Segment + @")" + Revision + NumberEnd + ")");
     static readonly Regex JoinedEpisodes = Rx(@"(?<![a-z0-9])" + EpisodeWord + DecimalNumber + @"(?:" + EpisodeWord + DecimalNumber + @")+" + NumberEnd);
+    // Without an audio tag, a second number after "- 07" is ambiguous.
+    static readonly Regex AdjacentNumbers = Rx(@" - " + DecimalNumber + Revision + @" +" + Channels + "$");
     static readonly Regex Batch = Rx(
         @"(?<![a-z0-9])(?:BATCH|COMPLETE(?:[ ._-]+(?:SERIES|SEASON))?|BOX[ ._-]+SET|BD[ ._-]*BOX)(?![a-z0-9])|(?:全\s*(?:[0-9]{1,3}|" + HanNumber + @")\s*[集话話回]|全集|合[集辑輯]|一挙放送|双[集话]|雙[集話]|兩集|两集)(?=$|[ ._-])");
     static readonly Regex MarkedBatch = Rx(
         @"(?<![a-z0-9])(?:ALL[ ._-]+(?:EPISODES?|SEASONS?)|SEASON(?<plural>S)?[ ._-]+[0-9]{1,2}(?<separator>[ ._-]*[-~][ ._-]*)(?<last>[0-9]{1,2}))(?![a-z0-9])");
+    // In a directory "Season 1-2" and "第1-2季" describe the collection,
+    // not a series called "2". Keep this interpretation out of filenames.
+    const string SeasonValue = @"(?:[0-9]{1,2}|" + HanNumber + ")";
+    const string SeasonPair = @"(?<first>" + SeasonValue + @")\s*(?<join>[-~至到+&、,])\s*(?<last>" + SeasonValue + ")";
+    static readonly Regex SeasonSpan = Rx(@"(?<![a-z0-9])(?:S(?:EASONS?)?|季)[ ._-]*" + SeasonPair + @"(?![a-z0-9])|第\s*" + SeasonPair + @"\s*季");
+    // Only whole folder labels are weak evidence. Keep titles such as "TV Days".
+    static readonly Regex ReleaseDir = Rx(
+        @"^(?:BD(?:[ ._-]*REMUX)?|WEB|F?HD|SD|TV版?|EPISODES?|(?:全\s*(?:[0-9]{1,4}|" + HanNumber +
+        @")?|第\s*[0-9]{1,4}\s*[-~至到]\s*[0-9]{1,4})\s*[集话話回]|(?:[简簡繁][体體]?中(?:文)?|" +
+        @"[日英粤粵国國][语語文配]|[国國][日粤粵]|[日粤粵][国國]|普通[话話]|原[声聲])版?)$");
     static readonly Regex Squeeze = Rx(@"[\s_]+");
     static readonly Regex CommonDir = Rx(
         @"^(?:animation|anime|video[s]?|downloads?|new[ _]folder(?:[ _][0-9]+)?|untitled|新建文件夹|新增資料夾|番剧库?|番劇庫?|新番|动漫|動漫|动画|動畫|下载|下載|合集|正片|正片合集|剧集|劇集|temp|video[ _]ts|stream|bdmv|credits?|extras?|specials?|sp|ova|oad|ncop|nced|movies?|附加|附录|附錄|(?:disc|disk|cd|vol(?:ume)?)[ _.-]*[0-9]+)$");
@@ -245,7 +267,13 @@ public static class MediaNames
                 var bare = Bare.Match(value);
                 if (bare.Success || Explicit.IsMatch(value) || Range.IsMatch(value))
                     firstNumber = Math.Min(firstNumber, match.Index);
-                return " " + (bare is { Success: true, Index: 0 } ? "E" + value : value) + " ";
+                if (bare is not { Success: true, Index: 0 }) return " " + value + " ";
+                // Preserve both candidates in "- 07 [12.01]" for the existing
+                // multi-episode check. Do not reinterpret explicit SxxExx tokens.
+                var prefix = raw[..match.Index];
+                var prior = Bare.Match(prefix);
+                bool second = prior.Success && prefix[..prior.Index].TrimEnd().EndsWith('-');
+                return (second ? " + E" : " E") + value + " ";
             }
             if (Subpart.Match(value) is { Success: true, Index: 0 }) return " " + value + " ";
             if (match.Groups["square"].Success) bracketTitles.Add((match.Index, value));
@@ -264,10 +292,19 @@ public static class MediaNames
     static string Remove(string value, Match token) => token.Success ?
         value[..token.Index] + new string(' ', token.Length) + value[(token.Index + token.Length)..] : value;
 
-    static Match FindEpisode(string value)
+    static Match FindEpisode(string value, Match? kind = null)
     {
         var episode = Explicit.Match(value);
         if (episode.Success) return episode;
+        // Some releases keep a group name after the codec. In that case
+        // "- 07" and "SP02" before a resolution still outrank trailing audio
+        // numbers. A numeric title alone (e.g. Area 88) is not such a marker.
+        if (Pixels.Match(value) is { Success: true } resolution)
+        {
+            var before = Bare.Match(value[..resolution.Index]);
+            if (before.Success && (value[..before.Index].TrimEnd().EndsWith('-') ||
+                kind is { Success: true } && kind.Index < before.Index)) return before;
+        }
         episode = BareMarked.Match(value);
         return episode.Success ? episode : Bare.Match(value);
     }
@@ -305,7 +342,7 @@ public static class MediaNames
             if (prefix.Length > 0 || Integer(first) <= Integer(second) || first[0] == '0')
                 return range;
         }
-        return Match.Empty;
+        return AdjacentNumbers.Match(value);
     }
 
     public static ParsedName Parse(string path)=>Parse(path,out _);
@@ -314,6 +351,39 @@ public static class MediaNames
     {
         try { return ParseCore(path,out seasonInName); }
         catch (RegexMatchTimeoutException) when (Path.GetFileName(path).Length<=255) { return ParseCore(path,out seasonInName); }
+    }
+
+    static string ReadDirectorySeason(string directory, ref int season, ref bool zeroSeason, ref string reason)
+    {
+        var range = SeasonSpan.Match(directory);
+        if (range.Success)
+        {
+            int start = Integer(range.Groups["first"].Value), end = Integer(range.Groups["last"].Value);
+            bool continuous = range.Groups["join"].Value is "-" or "~" or "至" or "到";
+            bool included = season == start || season == end || continuous && start < season && season < end;
+            if (reason.Length == 0 && (season < 1 || !included)) reason = "目录含多个季度";
+            return Remove(directory, range);
+        }
+
+        var tokens = SeasonToken.Matches(directory);
+        if (tokens.Count == 0) return directory;
+        directory = SeasonToken.Replace(directory, " ");
+        int candidate = Integer(tokens[0].Groups["s"].Value);
+        if (tokens.Count > 1)
+        {
+            var numbers = tokens.Select(m => Integer(m.Groups["s"].Value)).Distinct().ToArray();
+            if (numbers.Length > 1)
+            {
+                if (reason.Length == 0 && (season < 1 || !numbers.Contains(season))) reason = "目录含多个季度";
+                directory = directory.Trim(MetadataSeparators);
+                return directory is "至" or "到" ? "" : directory;
+            }
+        }
+        zeroSeason |= candidate == 0;
+        if (season < 1) season = candidate;
+        else if (candidate > 0 && season != candidate && reason.Length == 0)
+            reason = "文件名与目录的季度不一致";
+        return directory;
     }
 
     static ParsedName ParseCore(string path,out bool seasonInName)
@@ -344,19 +414,11 @@ public static class MediaNames
                 if (!asset.Success) asset = folder;
                 continue;
             }
-            var dirSeason = SeasonToken.Match(directory);
-            if (dirSeason.Success)
-            {
-                int candidateSeason = Integer(dirSeason.Groups["s"].Value);
-                zeroSeason |= candidateSeason == 0;
-                if (season < 1) season = candidateSeason;
-                else if (candidateSeason > 0 && season != candidateSeason && reason.Length == 0)
-                    reason = "文件名与目录的季度不一致";
-            }
+            var dirWithoutSeason = ReadDirectorySeason(directory, ref season, ref zeroSeason, ref reason);
             var dirKind = FindKind(directory);
             if (kind == "正片" && dirKind.Success) kind = Kind(dirKind.Value);
-            var dirWithoutSeason = SeasonToken.Replace(directory, " ");
             var title = Pretty(Remove(dirWithoutSeason, FindKind(dirWithoutSeason)));
+            if (ReleaseDir.IsMatch(title)) continue;
             if (HasTitle(title))
             {
                 parentTitle = title;
@@ -370,7 +432,7 @@ public static class MediaNames
         var candidate = Remove(SeasonToken.Replace(clean, match => new string(' ', match.Length)), kindToken);
         var subpart = Subpart.Match(candidate);
         candidate = Remove(candidate, subpart);
-        var episode = FindEpisode(candidate);
+        var episode = FindEpisode(candidate, kindToken);
         var explicitEpisodes = Explicit.Matches(candidate);
         if (kindToken.Success && episode.Success && explicitEpisodes.Count == 0 && episode.Index < kindToken.Index)
             episode = Match.Empty;

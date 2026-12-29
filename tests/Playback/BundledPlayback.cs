@@ -598,8 +598,10 @@ public sealed partial class PlayerWindow
     {
         await PauseAtTwelve();
         await PlaybackProbe.Wait(() => Core.Get("sub-text").Contains("FIRST"), "bilingual sidecar wins at paused frame");
-        PlaybackProbe.Require(Tracks(false).Count==4 && Tracks(false).All(t=>!t.File.Contains(".SP01.")),
-            "only episode 2 sidecars loaded");
+        var subtitles = Tracks(false);
+        PlaybackProbe.Require(subtitles.Count == 4 && subtitles.All(t =>
+            !t.File.Contains(".SP01.") && !t.File.Contains(".剧场版.") && !t.File.Contains(".总集篇.")),
+            "only episode 2 sidecars loaded, excluding special, movie and recap");
         ToggleSub();
         PlaybackProbe.Require(!Core.Flag("sub-visibility"), "subtitle off");
         ToggleSub();
