@@ -8,7 +8,7 @@
 
 从当前仓库完整克隆。按[开发指南](DEVELOPMENT.md)准备环境，在 PowerShell 7 中运行 `./build/StartDev.ps1 -InstallGuard`，首次构建会为本仓库启用推送前检查。只更新检查脚本可运行 `./build/EnableSourceGuard.ps1`。每次新克隆都需启用，脚本更新后重新运行。使用 AI 辅助开发时请先读 [AGENTS.md](AGENTS.md)。
 
-在 [GitHub 邮箱设置](https://github.com/settings/emails)开启隐藏邮箱和阻止公开邮箱的命令行推送。将页面上自己的 `noreply` 地址设为当前仓库的提交邮箱。首次提交前用 `git var GIT_AUTHOR_IDENT` 和 `git var GIT_COMMITTER_IDENT` 在本机核对身份，不要把输出贴到公开讨论中。
+作者和提交者可以自行选择 Git 邮箱。**推送到公开仓库后，提交记录里的邮箱可被他人读取。** 建议在 [GitHub 邮箱设置](https://github.com/settings/emails)开启邮箱隐私保护，将自己的 `noreply` 地址设为当前仓库的提交邮箱。首次提交前用 `git var GIT_AUTHOR_IDENT` 和 `git var GIT_COMMITTER_IDENT` 在本机核对身份，不要把输出贴到公开讨论中。提交说明和联合署名中的邮箱仍须使用 GitHub 隐私地址。
 
 ## 架构评审
 
