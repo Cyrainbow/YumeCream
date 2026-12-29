@@ -52,6 +52,16 @@ public static class MediaNames
         @"(?<![a-z0-9])(?:BATCH|COMPLETE(?:[ ._-]+(?:SERIES|SEASON))?|BOX[ ._-]+SET|BD[ ._-]*BOX)(?![a-z0-9])|(?:全\s*(?:[0-9]{1,3}|" + HanNumber + @")\s*[集话話回]|全集|合[集辑輯]|一挙放送|双[集话]|雙[集話]|兩集|两集)(?=$|[ ._-])");
     static readonly Regex MarkedBatch = Rx(
         @"(?<![a-z0-9])(?:ALL[ ._-]+(?:EPISODES?|SEASONS?)|SEASON(?<plural>S)?[ ._-]+[0-9]{1,2}(?<separator>[ ._-]*[-~][ ._-]*)(?<last>[0-9]{1,2}))(?![a-z0-9])");
+    // In a directory "Season 1-2" and "第1-2季" describe the collection,
+    // not a series called "2". Keep this interpretation out of filenames.
+    const string SeasonValue = @"(?:[0-9]{1,2}|" + HanNumber + ")";
+    const string SeasonPair = @"(?<first>" + SeasonValue + @")\s*(?<join>[-~至到+&、,])\s*(?<last>" + SeasonValue + ")";
+    static readonly Regex SeasonSpan = Rx(@"(?<![a-z0-9])(?:S(?:EASONS?)?|季)[ ._-]*" + SeasonPair + @"(?![a-z0-9])|第\s*" + SeasonPair + @"\s*季");
+    // Only whole folder labels are weak evidence. Keep titles such as "TV Days".
+    static readonly Regex ReleaseDir = Rx(
+        @"^(?:BD(?:[ ._-]*REMUX)?|WEB|F?HD|SD|TV版?|EPISODES?|(?:全\s*(?:[0-9]{1,4}|" + HanNumber +
+        @")?|第\s*[0-9]{1,4}\s*[-~至到]\s*[0-9]{1,4})\s*[集话話回]|(?:[简簡繁][体體]?中(?:文)?|" +
+        @"[日英粤粵国國][语語文配]|[国國][日粤粵]|[日粤粵][国國]|普通[话話]|原[声聲])版?)$");
     static readonly Regex Squeeze = Rx(@"[\s_]+");
     static readonly Regex CommonDir = Rx(
         @"^(?:animation|anime|video[s]?|downloads?|new[ _]folder(?:[ _][0-9]+)?|untitled|新建文件夹|新增資料夾|番剧库?|番劇庫?|新番|动漫|動漫|动画|動畫|下载|下載|合集|正片|正片合集|剧集|劇集|temp|video[ _]ts|stream|bdmv|credits?|extras?|specials?|sp|ova|oad|ncop|nced|movies?|附加|附录|附錄|(?:disc|disk|cd|vol(?:ume)?)[ _.-]*[0-9]+)$");
@@ -316,6 +326,39 @@ public static class MediaNames
         catch (RegexMatchTimeoutException) when (Path.GetFileName(path).Length<=255) { return ParseCore(path,out seasonInName); }
     }
 
+    static string ReadDirectorySeason(string directory, ref int season, ref bool zeroSeason, ref string reason)
+    {
+        var range = SeasonSpan.Match(directory);
+        if (range.Success)
+        {
+            int start = Integer(range.Groups["first"].Value), end = Integer(range.Groups["last"].Value);
+            bool continuous = range.Groups["join"].Value is "-" or "~" or "至" or "到";
+            bool included = season == start || season == end || continuous && start < season && season < end;
+            if (reason.Length == 0 && (season < 1 || !included)) reason = "目录含多个季度";
+            return Remove(directory, range);
+        }
+
+        var tokens = SeasonToken.Matches(directory);
+        if (tokens.Count == 0) return directory;
+        directory = SeasonToken.Replace(directory, " ");
+        int candidate = Integer(tokens[0].Groups["s"].Value);
+        if (tokens.Count > 1)
+        {
+            var numbers = tokens.Select(m => Integer(m.Groups["s"].Value)).Distinct().ToArray();
+            if (numbers.Length > 1)
+            {
+                if (reason.Length == 0 && (season < 1 || !numbers.Contains(season))) reason = "目录含多个季度";
+                directory = directory.Trim(MetadataSeparators);
+                return directory is "至" or "到" ? "" : directory;
+            }
+        }
+        zeroSeason |= candidate == 0;
+        if (season < 1) season = candidate;
+        else if (candidate > 0 && season != candidate && reason.Length == 0)
+            reason = "文件名与目录的季度不一致";
+        return directory;
+    }
+
     static ParsedName ParseCore(string path,out bool seasonInName)
     {
         var raw = Normalize(Path.GetFileNameWithoutExtension(path));
@@ -344,19 +387,11 @@ public static class MediaNames
                 if (!asset.Success) asset = folder;
                 continue;
             }
-            var dirSeason = SeasonToken.Match(directory);
-            if (dirSeason.Success)
-            {
-                int candidateSeason = Integer(dirSeason.Groups["s"].Value);
-                zeroSeason |= candidateSeason == 0;
-                if (season < 1) season = candidateSeason;
-                else if (candidateSeason > 0 && season != candidateSeason && reason.Length == 0)
-                    reason = "文件名与目录的季度不一致";
-            }
+            var dirWithoutSeason = ReadDirectorySeason(directory, ref season, ref zeroSeason, ref reason);
             var dirKind = FindKind(directory);
             if (kind == "正片" && dirKind.Success) kind = Kind(dirKind.Value);
-            var dirWithoutSeason = SeasonToken.Replace(directory, " ");
             var title = Pretty(Remove(dirWithoutSeason, FindKind(dirWithoutSeason)));
+            if (ReleaseDir.IsMatch(title)) continue;
             if (HasTitle(title))
             {
                 parentTitle = title;

@@ -134,6 +134,28 @@ static class RecognitionChecks
         Check("目录与孤例", @"E:\Anime\天空邮局 E02 - 白夜来信.mkv", "天空邮局", 1, 2, "正片", "");
         Check("目录与孤例", @"E:\Anime\天空邮局 S02E05 [8K].mkv", "天空邮局", 2, 5, "正片", "4320p");
 
+        foreach (var folder in new[] { "BD", "HD", "BDRemux", "Episodes", "全12集", "全集", "日语版", "简中", "国语",
+            "TV版", "第01-12集", "简体中文", "繁體中文", "日文版", "国日双语", "日配", "原声", @"WEB\全十二集\繁中" })
+            Check("发行目录", $@"E:\Anime\Area 88\第2季\{folder}\07.mkv", "Area 88", 2, 7, "正片", "");
+        Check("发行目录", @"E:\Anime\86\Season 02\BD\07.mkv", "86", 2, 7, "正片", "");
+        Check("发行目录", @"E:\Anime\天空邮局\第2季\BD\天空邮局 - 07.mkv", "天空邮局", 2, 7, "正片", "");
+        Check("发行目录", @"E:\Anime\天空邮局\第2季\BD\S03E07.mkv", "天空邮局", 3, 7, "正片", "", "文件名与目录的季度不一致");
+        Check("发行目录", @"E:\Anime\BD\07.mkv", "07", 1, 7, "正片", "", "未能确定番剧名");
+        Check("发行目录", @"E:\Anime\BD S02E07.mkv", "BD", 2, 7, "正片", "");
+        Check("发行目录", @"E:\Anime\The Episodes\Season 02\07.mkv", "The Episodes", 2, 7, "正片", "");
+        foreach (var folder in new[] { "Season 1-2", "Seasons 1-2", "第一季+第二季", "S01-S02",
+            "S1-2", "第1-2季", "第一至二季", "第一季至第二季", "Season 1 & 2", "季 1-2" })
+        {
+            Check("混季目录", $@"E:\Anime\天空邮局\{folder}\07.mkv", "天空邮局", 1, 7, "正片", "", "目录含多个季度");
+            Check("混季目录", $@"E:\Anime\天空邮局\{folder}\S02E07.mkv", "天空邮局", 2, 7, "正片", "");
+            assert(MediaNames.Parse($@"E:\Anime\天空邮局\{folder}\S03E07.mkv").Ambiguous, "season outside mixed folder: " + folder);
+        }
+
+        Check("同季目录", @"E:\Anime\天空邮局\Season 2 第二季\07.mkv", "天空邮局", 2, 7, "正片", "");
+        Check("混季目录", @"E:\Anime\天空邮局\Season 1-3\S02E07.mkv", "天空邮局", 2, 7, "正片", "");
+        assert(MediaNames.Parse(@"E:\Anime\天空邮局\Season 1 & 3\S02E07.mkv").Ambiguous, "separate seasons do not imply a range");
+        Check("保留标题", @"E:\Anime\TV Days\Season 2\07.mkv", "TV Days", 2, 7, "正片", "");
+
         foreach (var (file, number, kind) in DiscEpisodes())
         {
             assert(!MediaNames.IsNonEpisodeAsset(file), $"keep playable disc video {file}");
@@ -274,8 +296,58 @@ static class RecognitionChecks
         }
     }
 
+    static async Task ScanReleaseFolders(string temporaryDirectory, Action<bool, string> assert)
+    {
+        foreach (var order in new[] { "forward", "reverse", "together" })
+        {
+            var root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "folders-" + order)).FullName;
+            var db = Path.Combine(root, "profile");
+            var library = new LibraryState();
+            void Save() { using var store = new Store(db); store.Save(library); }
+            async Task Scan(bool automatic = false)
+            {
+                await new ImportSession(library, Save).Run([root], automatic, null, false);
+                using var store = new Store(db);
+                library = store.Load();
+            }
+            var titles = new[] { ("海岸回声", 2), ("远星岛", 3), ("海岸回声", 3) };
+            if (order == "reverse") Array.Reverse(titles);
+            var first = "";
+            foreach (var (title, number) in titles)
+            {
+                string folder = Directory.CreateDirectory(Path.Combine(root, title, $"第{number}季", "BD")).FullName;
+                File.WriteAllText(Path.Combine(folder, "07.mkv"), title + number);
+                if (order != "together") await Scan();
+                if (order == "together" || first != "") continue;
+                var season = library.Seasons.Single();
+                var episode = season.Episodes.Single();
+                var file = episode.Files.Single();
+                episode.PreferredFileId = first = file.Id;
+                Watch.Update(library, season, episode, file, new(), 0, 6, 6, 6);
+                season.Favorite = true;
+                season.Rating = 8;
+                Save();
+            }
+            await Scan();
+            await Scan(true);
+            assert(library.Seasons.Count == titles.Length && (first == "" || library.History is [{ } h] && h.FileId == first),
+                $"release folders {order} separate seasons and keep the original history");
+            foreach (var (title, number) in titles)
+            {
+                bool watched = first != "" && titles[0] == (title, number);
+                assert(library.Seasons.SingleOrDefault(s => s.Series == title && s.Number == number) is
+                    { Episodes: [{ Number: 7, Kind: "正片", Files: [{ Pending: false } file] } episode] } season &&
+                    file.Path == Path.Combine(root, title, $"第{number}季", "BD", "07.mkv") &&
+                    episode.Watched == watched && season.Favorite == watched && season.Rating == (watched ? 8 : 0) &&
+                    (watched ? file.Id == first && episode.PreferredFileId == first : file.Position == 0 && episode.PreferredFileId == ""),
+                    $"release folders {order} isolate ownership and watch state for {title} S{number}");
+            }
+        }
+    }
+
     public static async Task Scan(string temporaryDirectory, Action<bool, string> assert)
     {
+        await ScanReleaseFolders(temporaryDirectory, assert);
         await ScanEnglishSeason(temporaryDirectory, assert);
         var root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "recognition-integration")).FullName;
         var filenames = new[]
