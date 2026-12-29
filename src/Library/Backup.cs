@@ -70,16 +70,17 @@ public sealed partial class Store
             }
         }
     }
-    static string Copy(Stream input,Stream output,long max,CancellationToken cancellation=default)
+    static string Copy(Stream input,Stream output,long length,byte[] buffer,CancellationToken cancellation=default)
     {
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer=new byte[65536];long total=0;
+        long total=0;
         int read;
         while((read=input.Read(buffer,0,buffer.Length))>0){
             cancellation.ThrowIfCancellationRequested();
-            if((total+=read)>max)throw new InvalidDataException("备份文件超过预期大小。");
+            if((total+=read)>length)throw new InvalidDataException("备份文件超过预期大小。");
             hash.AppendData(buffer,0,read);output.Write(buffer,0,read);
         }
+        if(total!=length)throw new InvalidDataException("备份文件长度与声明不一致。");
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
@@ -113,6 +114,7 @@ public sealed partial class Store
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                 using(var zip=new ZipArchive(output,ZipArchiveMode.Create,leaveOpen:true)){
                     var files=new Dictionary<string,string>(FileComparer);
+                    var buffer=new byte[65536];
                     long remaining=ArchiveByteLimit;
                     foreach(var item in Assets(root).Prepend((name:DbName,full:snapshot))){
                         cancellation.ThrowIfCancellationRequested();
@@ -120,7 +122,7 @@ public sealed partial class Store
                         if(files.Count>=ArchiveEntryLimit-1||source.Length>EntryByteLimit(item.name)||(remaining-=source.Length)<0)
                             throw new InvalidDataException("资料超过当前备份格式的大小或数量限制。");
                         using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
-                        files.Add(item.name,Copy(source,copy,source.Length,cancellation));
+                        files.Add(item.name,Copy(source,copy,source.Length,buffer,cancellation));
                     }
                     var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,managedSnapshot));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
@@ -204,19 +206,42 @@ public sealed partial class Store
                 catch(Exception ex)when(ex is InvalidDataException or JsonException){managed=false;}
                 if(!managed)throw new IOException("今日的备份文件名已被占用，请检查备份目录。");
             }
+            // Keep today's verified recovery point open until rotation finishes.
+            using var current=File.OpenRead(file);
+            if(!VerifiedDaily(file))throw new IOException("今日的自动备份未通过完整性检查，已保留原文件和较早的备份。");
             var snapshots=Directory.EnumerateFiles(folder,prefix+"????-??-??.zip")
+                .Where(p=>Path.GetFileName(p).StartsWith(prefix,StringComparison.Ordinal))
                 .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)[prefix.Length..],
                     "yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var d)?d:DateTime.MinValue))
                 .Where(x=>x.Date!=DateTime.MinValue && x.Date<=today).OrderByDescending(x=>x.Date).ToList();
-            var keep=snapshots.Take(7).Select(x=>x.Path)
-                .Concat(snapshots.GroupBy(x=>x.Date.AddDays(-((int)x.Date.DayOfWeek+6)%7)).Take(4).Select(g=>g.First().Path))
-                .Concat(snapshots.GroupBy(x=>(x.Date.Year,x.Date.Month)).Take(12).Select(g=>g.First().Path)).ToHashSet(FileComparer);
-            foreach(var old in snapshots.Where(x=>!keep.Contains(x.Path))){
-                // Never delete an unrelated ZIP just because its filename matches.
+            // Removing invalid dates can only add protection to other dates. Stop
+            // at the last possible deletion, leaving older weekly/monthly ZIPs untouched.
+            var protectedDates=Retained(snapshots);
+            int last=snapshots.FindLastIndex(x=>!protectedDates.Contains(x.Path));
+            if(last<0)return;
+            var verified=snapshots.Take(last+1).Where(x=>x.Path==file||VerifiedDaily(x.Path)).ToList();
+            var keep=Retained(verified);
+            foreach(var old in verified.Where(x=>!keep.Contains(x.Path))){
                 try{
                     if(ManagedByApp(new FileInfo(old.Path)))File.Delete(old.Path);
                 }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
             }
+        }
+    }
+    static HashSet<string> Retained(List<(string Path,DateTime Date)> snapshots)=>
+        snapshots.Take(7).Select(x=>x.Path)
+            .Concat(snapshots.GroupBy(x=>x.Date.AddDays(-((int)x.Date.DayOfWeek+6)%7)).Take(4).Select(g=>g.First().Path))
+            .Concat(snapshots.GroupBy(x=>(x.Date.Year,x.Date.Month)).Take(12).Select(g=>g.First().Path)).ToHashSet(FileComparer);
+
+    bool VerifiedDaily(string path)
+    {
+        try{
+            if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return false;
+            using var stage=new WorkDirectory(root);
+            _=Stage(path,stage.Name,verifyDaily:true);
+            return true;
+        }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or SqliteException){
+            return false;
         }
     }
     static Manifest? ReadManifest(ZipArchiveEntry entry)
@@ -233,36 +258,41 @@ public sealed partial class Store
             throw new InvalidDataException("无法读取备份清单。",e);
         }
     }
-    static LibraryState Stage(string path,string folder,bool durable=false)
+    static LibraryState Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
     {
         using var zip=ZipFile.OpenRead(path);
         if(zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
             throw new InvalidDataException("备份缺少有效清单。");
         var manifest=ReadManifest(manifestEntry);
-        if(manifest is null||manifest.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true)
+        if(manifest is null||manifest.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true||
+            verifyDaily&&manifest.ManagedSnapshot!=Path.GetFileName(path))
             throw new InvalidDataException("无法识别备份格式。");
         var known=new HashSet<string>(FileComparer);
         var drive=Path.GetPathRoot(folder)!;
         if(drive.StartsWith(@"\\?\",StringComparison.Ordinal))drive=drive[4..];
-        var remaining=Math.Min(ArchiveByteLimit,Math.Max(0,new DriveInfo(drive).AvailableFreeSpace-(64L<<20)));
+        long remaining=ArchiveByteLimit,free=Math.Max(0,new DriveInfo(drive).AvailableFreeSpace-(64L<<20));
+        var buffer=new byte[65536];
         foreach(var entry in zip.Entries){
             if(entry==manifestEntry)continue;
             var name=entry.FullName;
             if(!known.Add(name)||!manifest.Files.TryGetValue(name,out string? expected)||(name!=DbName&&!Asset(name)))
                 throw new InvalidDataException("备份清单包含重复或无效路径。");
-            if(entry.Length<0||entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0)
+            // Rotation verifies every byte but only needs a physical database for SQLite.
+            bool materialize=!verifyDaily||name==DbName;
+            if(entry.Length<0||entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0||materialize&&(free-=entry.Length)<0)
                 throw new InvalidDataException("备份项目过大或剩余空间不足。");
             var target=Path.GetFullPath(Path.Combine(folder,name));
             if(!target.StartsWith(folder+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("备份路径越界。");
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if(materialize)Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             using var input=entry.Open();
-            using var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-            if(Copy(input,output,entry.Length)!=expected||output.Length!=entry.Length)
+            using var output=materialize?new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None):null;
+            if(Copy(input,output??Stream.Null,entry.Length,buffer)!=expected||output!=null&&output.Length!=entry.Length)
                 throw new InvalidDataException("文件校验不一致，已取消本次恢复。");
-            if(durable)output.Flush(flushToDisk:true);
+            if(durable)output?.Flush(flushToDisk:true);
         }
-        if(known.Count!=manifest.Files.Count)throw new InvalidDataException("备份文件不完整。");
+        if(known.Count!=manifest.Files.Count||verifyDaily&&known.SelectMany(AssetParents).Any(known.Contains))
+            throw new InvalidDataException("备份文件不完整或路径冲突。");
         using var source=Open(Path.Combine(folder,DbName),SqliteOpenMode.ReadOnly);
         CheckIntegrity(source);
         var restored=Decode(Rows(source));
