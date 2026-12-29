@@ -32,6 +32,7 @@ using(var store=new Store(source)){
     Write(source,"images/cover.png","new cover");
     Write(source,"images/legacy.png/more.png","nested");
     Write(source,"shots/new.png","new capture");
+    Write(source,"shots/nested/extra.png","extra capture");
     store.Save(new(){Seasons=[new(){Id="new",Name="New",Draft=new string('x',4<<20)}],
         Prefs=new(){AutoMetadata=true,ImportMetadata=true,AutoDiscovery=true,AutoCalendar=true,NotifyAiring=true,NotifyFinale=true,NotifyLocal=true,
             ProxyMode="手动",ProxyEndpoint="http://localhost:8080",External="fixture.exe",BackupFolder="example",WatchFolders=true,Resume=true}});
@@ -52,7 +53,7 @@ using(var store=new Store(source)){
         var other=daily.Single(p=>p!=current);
         File.WriteAllText(other,"user file");
         try{portable.AutoBackup(folder);throw new Exception("overlapping user file was silently accepted");}
-        catch(InvalidDataException){}
+        catch(IOException ex)when(ex.Message=="今日的备份文件名已被占用，请检查备份目录。"){}
         Assert(File.ReadAllText(other)=="user file","overlapping user file overwritten");
     }
     Console.WriteLine("PASS YumeCream automatic backup and retained legacy ZIP");
@@ -171,6 +172,7 @@ using(var db=OpenRaw(interrupted))using(var tx=db.BeginTransaction()){
     using var process=StartRestore(interrupted);
     try{
         AwaitFile(interrupted,"images/legacy.png/more.png",process);
+        AwaitFile(interrupted,"shots/nested/extra.png",process);
         Assert(File.Exists(Path.Combine(interrupted,journal)),"restore moves were not journaled");
         Assert(!File.Exists(Path.Combine(interrupted,"shots/old.png")),"interruption did not reach asset movement");
     }finally{
@@ -184,7 +186,10 @@ using(var blocked=new FileStream(Path.Combine(interrupted,"images/cover.png"),Fi
     catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){recoveryFailed=true;}
     Assert(recoveryFailed&&File.Exists(Path.Combine(interrupted,journal)),"a blocked rollback did not preserve the journal for retry");
 }
+Write(interrupted,"shots/nested/desktop.ini","unmanaged");
 CheckOld(interrupted);
+Assert(File.ReadAllText(Path.Combine(interrupted,"shots/nested/desktop.ini"))=="unmanaged"&&
+    !File.Exists(Path.Combine(interrupted,"shots/nested/extra.png")),"recovery must preserve unrelated directory contents");
 CheckSnapshot(interrupted);
 using(var store=new Store(interrupted)){
     var state=store.Restore(backup);

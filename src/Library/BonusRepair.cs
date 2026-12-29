@@ -75,7 +75,9 @@ public static partial class LibraryScanner
                 if(!FolderBindings.CanUse(path)||ignored.Contains(path)||!roots.Any(r=>Under(path,r)))break;
                 var dir=Path.GetDirectoryName(path);
                 if(string.IsNullOrEmpty(dir)||bound.Contains(dir))break;
-                var parsed=MediaNames.Parse(path);
+                ParsedName parsed;
+                try{parsed=MediaNames.Parse(path);}
+                catch(RegexMatchTimeoutException){break;}
                 if(parsed.Ambiguous||!ExpectedKind(name,parsed.Kind)||parsed.Season!=s.Number)break;
                 if(name=="MENU"&&(!Paths.Equals(Path.GetFileName(dir),"menu")||!MediaNames.IsNonEpisodeAsset(path)))break;
                 // Require an unambiguous same-import match with regular video in

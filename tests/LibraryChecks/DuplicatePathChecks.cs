@@ -19,6 +19,20 @@ internal static class DuplicatePathChecks
         foreach(string kind in new[]{"exact","alias","three","legacy"})
         foreach(bool reverse in new[]{false,true})
             await Correct(Path.Combine(root,kind+(reverse?"-reverse":"-forward")),kind,reverse,check);
+        string folder=Directory.CreateDirectory(Path.Combine(root,"delete")).FullName;
+        string path=Path.Combine(folder,"Shared S01E01.mkv");
+        File.WriteAllText(path,"shared");
+        var state=new LibraryState();
+        LibraryScanner.Apply(state,await LibraryScanner.ScanAsync(state,[path]));
+        var keep=state.Seasons.Single().Episodes.Single().Files.Single();
+        var duplicate=new Season{Episodes=[new(){Files=[new(){Path=Alias(path)}]}]};
+        state.Seasons.Add(duplicate);
+        MediaPathClaims.MarkConflicts(state);
+        new ArchiveEdits(state,()=>{}).Delete(duplicate);
+        check(state.IgnoredPaths.Count==0,"deleting duplicate owner must not ignore survivor");
+        LibraryScanner.Apply(state,await LibraryScanner.ScanAsync(state,[folder]));
+        check(state.Seasons.Single().Episodes.Single().Files.Single()==keep&&keep.Problem==""&&!keep.Pending,
+            "survivor playable after folder scan");
         Protection(root,check);
         Console.WriteLine("Duplicate active paths: eight correction/restart cases plus ID and reservation checks.");
     }

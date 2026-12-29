@@ -28,9 +28,18 @@ internal sealed class OverwrittenCuts
             changes.Set(file.Overwritten,new ReplacementEvidence(file.Path,""),p=>file.Overwritten=p);
             changes.Set(file.Path,"",p=>file.Path=p);
         }
+        Archive(episode,file,preferred,changes);
+    }
+
+    static void Archive(Episode episode,MediaFile file,bool preferred,MediaChanges changes)
+    {
+        if(!preferred&&episode.DetachedVersions is {} existing){
+            changes.Add(existing,new DetachedVersion(file,false));
+            return;
+        }
         var versions=episode.DetachedVersions?.ToList()??[];
         if(preferred)for(int i=0;i<versions.Count;i++){
-            if(versions[i].File.Overwritten is {Fingerprint:""})continue;
+            if(!versions[i].Preferred||versions[i].File.Overwritten is {Fingerprint:""})continue;
             versions[i]=versions[i] with{Preferred=false};
         }
         versions.Add(new(file,preferred));
@@ -87,9 +96,7 @@ internal sealed class OverwrittenCuts
                 if(preferred)changes.Set(episode.PreferredFileId,"",id=>episode.PreferredFileId=id);
                 changes.Remove(episode.Files,file);
                 changes.Set(file.Overwritten,evidence,p=>file.Overwritten=p);
-                if(episode.DetachedVersions==null)
-                    changes.Set(episode.DetachedVersions,[],v=>episode.DetachedVersions=v);
-                changes.Add(episode.DetachedVersions!,new DetachedVersion(file,preferred));
+                Archive(episode,file,preferred,changes);
             }
         }
         // A different active default selected since the overwrite wins.

@@ -119,8 +119,10 @@ internal static class EpisodeAssignmentChecks
 
     static void ExplicitLink(string tmp,Action<bool,string> check)
     {
-        var a=new MediaFile{Path=Path.Combine(tmp,"A - 01.mkv")};
-        var b=new MediaFile{Path=Path.Combine(tmp,"B - 01.mkv"),Pending=true,Reason="unknown"};
+        // A random parent starting with ED and digits can look like ending credits.
+        var folder=Path.Combine(tmp,"Example");
+        var a=new MediaFile{Path=Path.Combine(folder,"A - 01.mkv")};
+        var b=new MediaFile{Path=Path.Combine(folder,"B - 01.mkv"),Pending=true,Reason="unknown"};
         var ep=new Episode{Number=1,Files=[a,b],PreferredFileId=a.Id,Watched=true};
         var original=new Season{Name="Old",Series="Old",Episodes=[ep],Draft="notes"};
         var dest=new Season{Series="New"};

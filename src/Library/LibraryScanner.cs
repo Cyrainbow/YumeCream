@@ -61,7 +61,7 @@ public static partial class LibraryScanner
         return "暂时无法读取文件";
     }
     static IEnumerable<MediaFile> Files(LibraryState state)=>state.Seasons.SelectMany(s=>s.Episodes).SelectMany(e=>e.Files);
-    static string Key(string series,int no)=>series.Normalize().Trim().ToUpperInvariant()+"\n"+no;
+    static string Key(string series,int no)=>MediaNames.NormalizeText(series).Trim().ToUpperInvariant()+"\n"+no;
     static string? OriginalKey(Season season)
     {
         if(season.ImportSource is not {Number:>=0} source || string.IsNullOrWhiteSpace(source.Series))return null;
@@ -299,6 +299,7 @@ public static partial class LibraryScanner
                 bool cached=old is {RetryName:false}&&!scan.ExplicitFiles.Contains(file)&&old.Size==size&&old.Stamp==stamp&&old.Fingerprint!="";
                 if(allowCached&&cached&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
                 using var input=MediaContent.Read(file);
+                if(input.Length!=size){scan.Entries[file]=new(file,Error:"文件仍在写入");return;}
                 var hash=MediaContent.Sample(input,size);
                 info.Refresh();
                 if(input.Length!=size||info.LastWriteTimeUtc.Ticks!=stamp){
@@ -803,20 +804,25 @@ public static partial class LibraryScanner
         return target;
     }
 
-    internal static void Remember(LibraryState state,MediaFile file,Season? source,Season dest,double number,string kind,MediaChanges changes)
+    internal static void Remember(LibraryState state,MediaFile file,Season? source,Season dest,double number,string kind,MediaChanges changes,ParseName? parse=null)
     {
         RequireDestination(dest);
         if(Path.GetDirectoryName(file.Path) is not {Length:>0} folder)return;
-        var parsed=MediaNames.Parse(file.Path,out bool explicitSeason);
-        // A renamed file can lose its season token. Preserve an explicit
-        // cross-season mapping only for that original series and season.
         SeasonSource? mapping=null;
-        if(explicitSeason&&parsed.Season!=dest.Number)mapping=new(parsed.Title,parsed.Season);
-        else if(!explicitSeason&&!file.Pending&&file.NumberOrigin==NumberSource.Name&&
-            source is {IsReviewOwner:false}&&source.Number!=dest.Number)
-            mapping=new(source.Series,source.Number);
+        double offset=0;
+        try{
+            parse??=MediaNames.Parse;
+            var parsed=parse(file.Path,out bool explicitSeason);
+            if(kind=="正片")offset=number-parsed.Number;
+            // A renamed file can lose its season token. Preserve an explicit
+            // cross-season mapping only for that original series and season.
+            if(explicitSeason&&parsed.Season!=dest.Number)mapping=new(parsed.Title,parsed.Season);
+            else if(!explicitSeason&&!file.Pending&&file.NumberOrigin==NumberSource.Name&&
+                source is {IsReviewOwner:false}&&source.Number!=dest.Number)
+                mapping=new(source.Series,source.Number);
+        }catch(System.Text.RegularExpressions.RegexMatchTimeoutException){}
         Unbind(state,folder,changes);
-        changes.Add(state.FolderRules,new FolderBinding(Canonical(folder),dest.Id,kind=="正片"?number-parsed.Number:0){
+        changes.Add(state.FolderRules,new FolderBinding(Canonical(folder),dest.Id,offset){
             FileSeason=mapping
         });
     }

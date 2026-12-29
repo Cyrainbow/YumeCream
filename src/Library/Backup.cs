@@ -131,7 +131,10 @@ public sealed partial class Store
             }
             cancellation.ThrowIfCancellationRequested();
             File.Move(tmp,dest,managedSnapshot==null);
-        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        }finally{
+            try{if(File.Exists(tmp))File.Delete(tmp);}
+            catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
+        }
     }
 
     string ProfileKey()=>Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(root.ToUpperInvariant())))[..16];
@@ -173,7 +176,7 @@ public sealed partial class Store
     {
         if((file.Attributes&FileAttributes.ReparsePoint)!=0)return false;
         using var zip=ZipFile.OpenRead(file.FullName);
-        if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: <= ManifestByteLimit} entry)return false;
+        if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} entry)return false;
         var m=ReadManifest(entry);
         return m?.Version==Version && m.ManagedSnapshot==file.Name && m.Files?.ContainsKey(DbName)==true;
     }
@@ -195,21 +198,25 @@ public sealed partial class Store
             if(!File.Exists(file)){
                 lock(sync)RecoverRestore();
                 BackupCore(file,managedSnapshot:name);
-            }else if(!ManagedByApp(new FileInfo(file)))
-                throw new IOException("今日的备份文件名已被占用，请检查备份目录。");
-        }
-        var snapshots=Directory.EnumerateFiles(folder,prefix+"????-??-??.zip")
-            .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)[prefix.Length..],
-                "yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var d)?d:DateTime.MinValue))
-            .Where(x=>x.Date!=DateTime.MinValue && x.Date<=today).OrderByDescending(x=>x.Date).ToList();
-        var keep=snapshots.Take(7).Select(x=>x.Path)
-            .Concat(snapshots.GroupBy(x=>x.Date.AddDays(-((int)x.Date.DayOfWeek+6)%7)).Take(4).Select(g=>g.First().Path))
-            .Concat(snapshots.GroupBy(x=>(x.Date.Year,x.Date.Month)).Take(12).Select(g=>g.First().Path)).ToHashSet(FileComparer);
-        foreach(var old in snapshots.Where(x=>!keep.Contains(x.Path))){
-            // Never delete an unrelated ZIP just because its filename matches.
-            try{
-                if(ManagedByApp(new FileInfo(old.Path)))File.Delete(old.Path);
-            }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
+            }else{
+                bool managed;
+                try{managed=ManagedByApp(new FileInfo(file));}
+                catch(Exception ex)when(ex is InvalidDataException or JsonException){managed=false;}
+                if(!managed)throw new IOException("今日的备份文件名已被占用，请检查备份目录。");
+            }
+            var snapshots=Directory.EnumerateFiles(folder,prefix+"????-??-??.zip")
+                .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)[prefix.Length..],
+                    "yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var d)?d:DateTime.MinValue))
+                .Where(x=>x.Date!=DateTime.MinValue && x.Date<=today).OrderByDescending(x=>x.Date).ToList();
+            var keep=snapshots.Take(7).Select(x=>x.Path)
+                .Concat(snapshots.GroupBy(x=>x.Date.AddDays(-((int)x.Date.DayOfWeek+6)%7)).Take(4).Select(g=>g.First().Path))
+                .Concat(snapshots.GroupBy(x=>(x.Date.Year,x.Date.Month)).Take(12).Select(g=>g.First().Path)).ToHashSet(FileComparer);
+            foreach(var old in snapshots.Where(x=>!keep.Contains(x.Path))){
+                // Never delete an unrelated ZIP just because its filename matches.
+                try{
+                    if(ManagedByApp(new FileInfo(old.Path)))File.Delete(old.Path);
+                }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
+            }
         }
     }
     static Manifest? ReadManifest(ZipArchiveEntry entry)
@@ -229,19 +236,21 @@ public sealed partial class Store
     static LibraryState Stage(string path,string folder,bool durable=false)
     {
         using var zip=ZipFile.OpenRead(path);
-        if(zip.GetEntry(ManifestName) is not {Length: <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
+        if(zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
             throw new InvalidDataException("备份缺少有效清单。");
         var manifest=ReadManifest(manifestEntry);
         if(manifest is null||manifest.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true)
             throw new InvalidDataException("无法识别备份格式。");
         var known=new HashSet<string>(FileComparer);
-        var remaining=Math.Min(ArchiveByteLimit,Math.Max(0,new DriveInfo(Path.GetPathRoot(folder)!).AvailableFreeSpace-(64L<<20)));
+        var drive=Path.GetPathRoot(folder)!;
+        if(drive.StartsWith(@"\\?\",StringComparison.Ordinal))drive=drive[4..];
+        var remaining=Math.Min(ArchiveByteLimit,Math.Max(0,new DriveInfo(drive).AvailableFreeSpace-(64L<<20)));
         foreach(var entry in zip.Entries){
             if(entry==manifestEntry)continue;
             var name=entry.FullName;
             if(!known.Add(name)||!manifest.Files.TryGetValue(name,out string? expected)||(name!=DbName&&!Asset(name)))
                 throw new InvalidDataException("备份清单包含重复或无效路径。");
-            if(entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0)
+            if(entry.Length<0||entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0)
                 throw new InvalidDataException("备份项目过大或剩余空间不足。");
             var target=Path.GetFullPath(Path.Combine(folder,name));
             if(!target.StartsWith(folder+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
@@ -418,7 +427,9 @@ public sealed partial class Store
         }
         foreach(var name in journal.NewDirectories){
             var directory=LiveRestorePath(name);
-            if(Directory.Exists(directory))Directory.Delete(directory);
+            if(!Directory.Exists(directory))continue;
+            try{Directory.Delete(directory);}
+            catch(IOException)when(Directory.EnumerateFileSystemEntries(directory).Any()){}
         }
         foreach(var name in journal.Previous.Reverse()){
             var staged=Path.Combine(previous,name);

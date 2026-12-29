@@ -7,7 +7,7 @@ namespace AnimeDesk;
 internal static class BgmMerge
 {
     private static string Fold(string text) =>
-        string.Concat(text.Normalize(NormalizationForm.FormKC).Where(char.IsLetterOrDigit)).ToUpperInvariant();
+        string.Concat(MediaNames.NormalizeText(text,NormalizationForm.FormKC).Where(char.IsLetterOrDigit)).ToUpperInvariant();
     private static string SeasonNo(int n)=>n is >=1 and <=10 ? "一二三四五六七八九十"[n-1].ToString():n.ToString();
 
     // Explicit search accepts real titles such as "Fate/stay night", but never
@@ -74,7 +74,8 @@ internal static class BgmMerge
         var match=Regex.Match(item.Name,@"(?i)(?:第\s*[一二三四五六七八九十\d]{1,3}\s*[季期]|\b\d+(?:st|nd|rd|th)\s*season|\bseason\s*\d+)\s*$");
         if(match.Success && item.Name[..match.Index].Trim().Length>0)
         {
-            s.Number=MediaNames.Parse(match.Value+".mkv").Season;
+            try{s.Number=MediaNames.Parse(match.Value+".mkv").Season;}
+            catch(RegexMatchTimeoutException){return s;}
             s.Series=item.Name[..match.Index].Trim();
         }
         return s;

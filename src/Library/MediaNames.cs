@@ -121,7 +121,12 @@ public static class MediaNames
             !Bracket.Matches(name).Any(m => Year.IsMatch(m.Value.Trim(Ends)));
     }
 
-    static string Normalize(string value) => value.Normalize(NormalizationForm.FormKC)
+    internal static string NormalizeText(string value, NormalizationForm form = NormalizationForm.FormC)
+    {
+        try { return value.Normalize(form); }
+        catch (ArgumentException) { return value; }
+    }
+    static string Normalize(string value) => NormalizeText(value, NormalizationForm.FormKC)
         .Replace('【', '[').Replace('】', ']').Replace('〖', '[').Replace('〗', ']')
         .Replace('–', '-').Replace('—', '-').Replace('−', '-').Replace('〜', '~');
     static string Pretty(string value) => Squeeze.Replace(value.Replace('.', ' ').Trim(Ends), " ").Trim();

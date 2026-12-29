@@ -24,7 +24,7 @@ internal static class SearchIndex
     public static string Fold(string value)
     {
         var sb=new StringBuilder(value.Length);
-        foreach(var c in value.Normalize(NormalizationForm.FormKC))
+        foreach(var c in MediaNames.NormalizeText(value,NormalizationForm.FormKC))
             if(char.IsLetterOrDigit(c))sb.Append(char.ToLowerInvariant(c));
         return sb.ToString();
     }

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Threading;
 
 namespace AnimeDesk;
 
@@ -20,7 +21,15 @@ internal sealed class FolderMonitor(Action<Action> dispatch,Action queue)
     {
         Stop();
         var current=generation;
-        void Changed()=>dispatch(()=>{if(current==generation)queue();});
+        int pending=0;
+        void Changed()
+        {
+            if(Interlocked.Exchange(ref pending,1)!=0)return;
+            dispatch(()=>{
+                Interlocked.Exchange(ref pending,0);
+                if(current==generation)queue();
+            });
+        }
         foreach(var directory in directories.Where(FolderBindings.CanUse).Distinct(FolderBindings.Comparer)){
             if(current!=generation)return;
             try{
@@ -38,6 +47,7 @@ internal sealed class FolderMonitor(Action<Action> dispatch,Action queue)
     {
         var watcher=new FileSystemWatcher(path){
             IncludeSubdirectories=true,
+            InternalBufferSize=64*1024,
             NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.LastWrite|NotifyFilters.Size
         };
         void OnChange(object? _,FileSystemEventArgs e){

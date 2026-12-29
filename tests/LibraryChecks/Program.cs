@@ -187,6 +187,20 @@ try{
     state.Prefs.BackupFolder=tmp;
     using(var db=new Store(data)){
         db.Save(state);
+        const string broken="A\uD800B\uDC00C😀";
+        Assert(SearchIndex.Contains(broken,"abc")&&MediaNames.Parse(broken+" S01E02.mkv").Number==2,"unpaired surrogate recognition");
+        var export=new LibraryState{Seasons=[new(){Name=broken,Score=8.5}]};
+        var culture=System.Globalization.CultureInfo.CurrentCulture;
+        try{
+            System.Globalization.CultureInfo.CurrentCulture=new System.Globalization.CultureInfo("fr-FR");
+            Store.Export(export,Path.Combine(tmp,"broken.csv"));
+            Assert(File.ReadAllText(Path.Combine(tmp,"broken.csv")).Contains("\"8.5\""),"invariant CSV score");
+        }finally{System.Globalization.CultureInfo.CurrentCulture=culture;}
+        Store.Export(export,Path.Combine(tmp,"broken.xlsx"));
+        using(var zip=ZipFile.OpenRead(Path.Combine(tmp,"broken.xlsx"))){
+            using var sheet=zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();
+            Assert(XDocument.Load(sheet).Root!.Value.Contains("A_xD800_B_xDC00_C😀"),"only isolated surrogates escaped");
+        }
         db.Backup(backup);db.AutoBackup();db.AutoBackup();
         Assert(Directory.GetFiles(Path.Combine(data,"backups")).Length==1,"auto dedup");
         foreach(var ext in new[]{"csv","xlsx","json","txt","md"})Store.Export(state,Path.Combine(tmp,"info."+ext));

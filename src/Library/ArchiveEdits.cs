@@ -123,8 +123,10 @@ internal sealed class ArchiveEdits(LibraryState state,Action save)
     {
         RequireCurrent(season);
         MediaChanges.Run(changes=>{
+            var surviving=state.Seasons.Where(other=>other!=season).SelectMany(s=>s.Episodes)
+                .SelectMany(e=>e.Files).Select(f=>f.Path).ToHashSet(FolderBindings.Comparer);
             foreach(var file in season.Episodes.SelectMany(e=>e.Files))
-                if(file.Path!="")changes.Ignore(state.IgnoredPaths,file.Path);
+                if(file.Path!=""&&!surviving.Contains(file.Path))changes.Ignore(state.IgnoredPaths,file.Path);
             changes.RemoveWhere(state.History,h=>h.SeasonId==season.Id);
             changes.RemoveWhere(state.Captures,c=>c.SeasonId==season.Id);
             changes.RemoveWhere(state.FolderRules,r=>r.SeasonId==season.Id);
