@@ -494,6 +494,33 @@ internal static class Examples
                     }
                     """);
                 break;
+            case "safe-mini-job":
+                scan.Add("src/MiniSession.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class MiniSession {
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern nint CreateJobObjectW(nint attributes,string name);
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool SetInformationJobObject(nint job,int kind,nint info,uint size);
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool AssignProcessToJobObject(nint job,nint process);
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool CloseHandle(nint handle);
+                    }
+                    """);
+                break;
+            case "forbidden-mini-kernel32":
+                scan.Add("src/MiniSession.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class MiniSession {
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern nint OpenProcess(uint access,bool inherit,uint id);
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool CloseHandle(nint handle);
+                    }
+                    """);
+                break;
             case "native-search-path":
                 scan.Add("mini/MiniWindow.Native.cs","""
                     using System.Runtime.InteropServices;

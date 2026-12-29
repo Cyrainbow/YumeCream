@@ -115,6 +115,11 @@ Test-CheckerExample engine 1 'Forbidden decoder access.*PlaybackLaunch.cs:'
 Test-CheckerExample engine-alias 1 'Forbidden decoder access.*PlaybackLaunch.cs:2'
 Test-CheckerExample interop 1 'Forbidden host -> native import.*Late.cs:'
 Test-CheckerExample safe-native-search 0 'PASS'
+Test-CheckerExample safe-mini-job 0 'PASS'
+Test-CheckerExample forbidden-mini-kernel32 1 @(
+    'Forbidden application -> native import.*MiniSession.cs:5',
+    'Forbidden application -> unsafe native search path.*MiniSession.cs:6'
+)
 Test-CheckerExample native-search-path 1 'Forbidden mini -> unsafe native search path.*MiniWindow.Native.cs:3'
 Test-CheckerExample direct-http 1 @(
     'direct HTTP.*Rule.cs:2', 'direct HTTP.*Rule.cs:3', 'direct HTTP.*Rule.cs:4', 'direct HTTP.*Rule.cs:5'

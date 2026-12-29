@@ -80,10 +80,14 @@ internal sealed partial class Shell
                 var settings=passUnavailable?miniOptions with {PassKey="按住 Ctrl 解锁"}:miniOptions;
                 session.Send(new("open",clip,settings,bossHidden,UseMiSans:!profile.Test&&Design.UsesMiSans));
             }
+            bool opened=false;
             void Receive(MiniEvent msg)
             {
                 if(ending||session!=mini)return;
-                if(msg.Kind=="ready"){_=OpenAsync();return;}
+                if(msg.Kind=="ready"){
+                    if(!opened){opened=true;_=OpenAsync();}
+                    return;
+                }
                 if(handoff.Presentation(miniOptions,msg.Settings) is {} updated&&TryWriteMiniOptions(updated))
                     miniOptions=updated;
                 if(msg.Kind=="boss"){BossHide();return;}
@@ -105,8 +109,9 @@ internal sealed partial class Shell
         if(action=="return"){
             try{
                 if(!LocalPlayerCore.IsLoaded){
+                    int returnIntent=navigation.Intent;
                     var loaded=await LocalPlayerCore.LoadAsync();
-                    if(ending)return;
+                    if(ending||restore||player!=null||mini!=null||returnIntent!=navigation.Intent)return;
                     if(bossHidden){resumeWindow=()=>ReturnToLibrary(season,false);return;}
                     if(!loaded.Loaded)throw new InvalidOperationException();
                 }

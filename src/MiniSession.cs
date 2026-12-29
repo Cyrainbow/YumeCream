@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -11,6 +12,45 @@ namespace AnimeDesk;
 // fresh pipes; stale children cannot address a later session.
 internal sealed class MiniSession : IDisposable
 {
+    const int JobObjectExtendedLimitInformation=9;
+    const uint JobObjectLimitKillOnJobClose=0x2000;
+    [StructLayout(LayoutKind.Sequential)]
+    struct JobBasicLimitInfo
+    {
+        public long PerProcessUserTimeLimit,PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public nuint MinimumWorkingSetSize,MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public nuint Affinity;
+        public uint PriorityClass,SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters
+    {
+        public ulong ReadOperationCount,WriteOperationCount,OtherOperationCount;
+        public ulong ReadTransferCount,WriteTransferCount,OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct JobExtendedLimitInfo
+    {
+        public JobBasicLimitInfo BasicLimitInformation;
+        public IoCounters IoInfo;
+        public nuint ProcessMemoryLimit,JobMemoryLimit,PeakProcessMemoryUsed,PeakJobMemoryUsed;
+    }
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern nint CreateJobObjectW(nint attributes,string? name);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
+    static extern bool SetInformationJobObject(nint job,int infoClass,in JobExtendedLimitInfo info,uint length);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
+    static extern bool AssignProcessToJobObject(nint job,nint process);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    static extern bool CloseHandle(nint handle);
+
+    nint job;
     readonly Process child;
     readonly StreamWriter input;
     readonly StreamReader output;
@@ -41,16 +81,40 @@ internal sealed class MiniSession : IDisposable
         };
         child=Process.Start(info)??throw new IOException();
         try{
+            AttachJob(child);
             input=child.StandardInput;
             output=child.StandardOutput;
             writing=Task.Run(Write);
         }catch{
             StopProcess();
-            input?.Dispose();
-            output?.Dispose();
-            child.Dispose();
-            lifetime.Dispose();
+            try{
+                input?.Dispose();
+                output?.Dispose();
+            }finally{
+                CloseProcess();
+                lifetime.Dispose();
+            }
             throw;
+        }
+    }
+    void AttachJob(Process process)
+    {
+        // A restrictive parent job may prevent assignment. Keep stdio EOF as fallback.
+        var h=CreateJobObjectW(0,null);
+        if(h==0)return;
+        try{
+            JobExtendedLimitInfo info=new();
+            info.BasicLimitInformation.LimitFlags=JobObjectLimitKillOnJobClose;
+            if(SetInformationJobObject(h,JobObjectExtendedLimitInformation,in info,(uint)Marshal.SizeOf<JobExtendedLimitInfo>())&&
+                AssignProcessToJobObject(h,process.Handle))job=h;
+        }finally{if(job==0)CloseHandle(h);}
+    }
+    void CloseProcess()
+    {
+        try{child.Dispose();}
+        finally{
+            var h=Interlocked.Exchange(ref job,0);
+            if(h!=0)CloseHandle(h);
         }
     }
     async Task Write()
@@ -140,7 +204,7 @@ internal sealed class MiniSession : IDisposable
             // A timeout may still have a read in flight. Do not race that read
             // or wait on the dispatcher to release the pipe.
             pipesClosed=ClosePipesAsync(reading);
-            child.Dispose();
+            CloseProcess();
         }
     }
     async Task ClosePipesAsync(Task<string?>? pending)

@@ -170,7 +170,13 @@ internal static class Checks
         string? library=argument==null?null:(model.GetConstantValue(argument).Value as string)?.ToLowerInvariant();
         bool allowed=library switch{
             "libmpv-2.dll"=>source=="player"&&owner=="AnimeDesk.MpvClient"||source=="mini"&&owner=="YumeCream.Mini.SilentVideo",
-            "kernel32.dll"=>source=="media"&&owner=="AnimeDesk.LocalPlayerCore",
+            "kernel32.dll"=>source=="media"&&owner=="AnimeDesk.LocalPlayerCore"||
+                source=="application"&&owner=="AnimeDesk.MiniSession"&&node.SyntaxTree.FilePath=="src/MiniSession.cs"&&
+                node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is {} jobMethod&&
+                model.GetDeclaredSymbol(jobMethod) is IMethodSymbol {Name:"CreateJobObjectW" or "SetInformationJobObject"
+                    or "AssignProcessToJobObject" or "CloseHandle"} jobFunction&&
+                jobFunction.GetDllImportData() is {ExactSpelling:true} data&&
+                (data.EntryPointName==null||data.EntryPointName==jobFunction.Name),
             "icu.dll"=>source=="library"&&owner=="AnimeDesk.SearchIndex",
             "dwmapi.dll"=>source=="mini"&&owner=="YumeCream.Mini.MiniWindow"&&
                 node.SyntaxTree.FilePath=="mini/MiniWindow.Native.cs"&&
@@ -182,7 +188,7 @@ internal static class Checks
             _=>false
         };
         if(!allowed)return "native import";
-        if(library is "icu.dll" or "dwmapi.dll" or "shcore" or "shcore.dll"){
+        if(library is "icu.dll" or "dwmapi.dll" or "shcore" or "shcore.dll"||library=="kernel32.dll"&&source=="application"){
             if(node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not {} declaration||
                 model.GetDeclaredSymbol(declaration) is not IMethodSymbol import)return "unsafe native search path";
             var paths=import.GetAttributes().Concat(import.ContainingType.GetAttributes())
