@@ -33,7 +33,7 @@ partial class PlayerWindow
             int result=0;
             try{await player.ExerciseAv(seconds,device);}
             catch(Exception ex){Log("FAIL "+ex);result=1;}
-            finally{player.Close();app.Shutdown(result);}
+            finally{player.Close();await player.ClosedTask;app.Shutdown(result);}
         };
         return app.Run(player);
     }

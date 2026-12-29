@@ -28,7 +28,11 @@ internal sealed partial class Shell
         switchingPlayer=true;
         try{
             try{return owner.SuspendForHandoff();}
-            finally{owner.Close();}
+            finally{
+                if(player==owner)bossReturn=null;
+                DetachPlayer(owner);
+                owner.Close();
+            }
         }catch(Exception){return null;}
         finally{switchingPlayer=false;}
     }
@@ -45,8 +49,12 @@ internal sealed partial class Shell
         var point=owner!=null?previousPlayer:new PlaybackPoint(request.Index,
             request.StartSeconds??request.Items[request.Index].ResumeSeconds,true,request.Rate,"",
             track.SubtitleHidden,track.Delay,prefs.AutoNext,prefs.Software,[],request.Items[request.Index].Id,Guid.NewGuid().ToString("N"));
+        switchingPlayer=true;
+        try{await closingPlayer;}
+        finally{switchingPlayer=false;}
+        if(ending||bossHidden||mini!=null)return;
         if(!durable||point==null||player!=null){
-            if(!bossHidden){Show();Toast("没有成功交接，播放已暂停。请检查本地存储。");}
+            Show();Toast("没有成功交接，播放已暂停。请检查本地存储。");
             return;
         }
         using var handoff=new MiniHandoff(request.Items,point,request.Private,report,acquire);

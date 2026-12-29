@@ -62,6 +62,7 @@ internal sealed partial class Shell : Window
     double bodyWidth=>Math.Max(320,viewWidth-railWidth-86);
     int columnCount=>Math.Clamp((int)((bodyWidth+14)/182),bodyWidth<500?2:3,10);
     PlayerWindow? player;
+    Task closingPlayer=Task.CompletedTask;
     readonly TrayIcon trayIcon;
     Forms.NotifyIcon? tray=>trayIcon.Icon;
     readonly AppProfile profile;
@@ -191,7 +192,7 @@ internal sealed partial class Shell : Window
         imports.Cancel();folders.Dispose();warmup.Dispose();
         fontRetry.Dispose();hub.Dispose();
         resizer.Stop();delayedSave.Stop();toastTimer.Stop();
-        var stop=backups.StopAsync();
+        var stop=Task.WhenAll(backups.StopAsync(),closingPlayer);
         if(stop.IsCompletedSuccessfully)return;
         e.Cancel=draining=true;
         IsEnabled=false;

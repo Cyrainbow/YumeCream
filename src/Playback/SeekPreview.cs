@@ -53,6 +53,7 @@ internal sealed class SeekPreview : IDisposable
         catch(Exception) { /* The time label remains available when the secondary decoder cannot read. */ }
         finally {try{File.Delete(temp);}catch(Exception){}}
     }
+    internal Task DisposeAsync(){Dispose();return _worker;}
     public void Dispose()
     {
         if(Interlocked.Exchange(ref _disposed,1)!=0)return;

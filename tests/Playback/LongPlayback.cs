@@ -49,12 +49,13 @@ partial class PlayerWindow
                     Check(Math.Abs(reopen._track.Delay-2)<.01,"subtitle sync survives reopening the player");
                     Check(Math.Abs(reopen.Core.Number("speed")-1)<.01,"new playback window starts at normal speed");
                 }
-                finally {reopen.Close();}
+                finally {reopen.Close();await reopen.ClosedTask;}
             }
             catch(Exception ex) {Log("FAIL "+ex);result=1;}
             finally
             {
                 if(!player._closed) player.Close();
+                await player.ClosedTask;
                 app.Shutdown(result);
             }
         };

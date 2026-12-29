@@ -357,7 +357,7 @@ partial class PlayerWindow
     w.Progress+=data=>finalProgress=data;
     w.Loaded+=async (_,_)=>{int result=0;
         try{await w.Exercise();}catch(Exception e){Log("FAIL "+e);result=1;}
-        finally { w.Close(); Log("closed"); }
+        finally { w.Close(); await w.ClosedTask; Log("closed"); }
         if(result==0)
         {
             var privacy=new PlayerWindow(new PlayerRequest(items,0,Path.GetFullPath("privacy"),Path.GetFullPath("captures"),Private:true,StartSeconds:4,Silent:true));
@@ -372,6 +372,7 @@ partial class PlayerWindow
                 await Task.Delay(1500);
                 privacy.TogglePause();
                 privacy.Close();
+                await privacy.ClosedTask;
                 Check(reports==0&&!File.Exists(Path.GetFullPath("privacy/player.json")),"private session no progress/preferences");
             }catch(Exception ex){ Log("FAIL "+ex); result=1; }
         }
