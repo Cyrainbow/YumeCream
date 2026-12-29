@@ -52,15 +52,13 @@ def require(test, message):
 
 
 def check_commits(tip):
-    # Raw author/committer fields (no mailmap). Never echo a rejected address
-    # or commit message into a terminal or a public workflow log.
-    fields = git('log', '-z', '--format=%H%x00%ae%x00%ce%x00%B', tip).split(b'\0')
-    require(fields.pop() == b'' and len(fields) % 4 == 0, 'unexpected commit metadata')
-    for i in range(0, len(fields), 4):
-        oid, author, committer, message = fields[i:i+4]
+    # Contributors choose their public Git identity. Inspect every message
+    # (including trailers) without requesting addresses or logging the text.
+    fields = git('log', '-z', '--format=%H%x00%B', tip).split(b'\0')
+    require(fields.pop() == b'' and len(fields) % 2 == 0, 'unexpected commit metadata')
+    for i in range(0, len(fields), 2):
+        oid, message = fields[i:i+2]
         short = oid[:10].decode('ascii')
-        require(NOREPLY.fullmatch(author) and NOREPLY.fullmatch(committer),
-                'use your GitHub noreply address for author and committer at ' + short)
         require(not SECRET.search(message) and all(NOREPLY.fullmatch(m) for m in MAIL.findall(message)),
                 'review private information in the commit message at ' + short)
 
