@@ -353,9 +353,18 @@ internal sealed partial class Shell
                 Require(originalStar.Favorite&&state.Captures.Single().Favorite&&File.Exists(originalShot),
                     "gallery favorite rollback after SQLite interruption retains image");
                 var favorite=sample.Favorite;
-                try{Favorite(sample);throw new Exception("save unexpectedly succeeded");}
-                catch(Microsoft.Data.Sqlite.SqliteException ex)when(ex.Message.Contains("test failure")){}
-                Require(sample.Favorite==favorite,"failed favorite write rolls back");
+                bool StoredFavorite(){
+                    using var reader=new Store(profile.Root);
+                    return reader.Load().Seasons.Single(s=>s.Id==sample.Id).Favorite;
+                }
+                Require(StoredFavorite()==favorite,"favorite matches the checkpoint before fault injection");
+                // The shell handles persistence errors. A stale toast from a
+                // previous failed operation must not satisfy this check.
+                var previousNotice=message.Child;
+                Favorite(sample);
+                Require(message.IsVisible&&message.Child!=previousNotice&&message.Child is SharpText notice&&
+                    notice.Text.Contains("未能保存"),"failed favorite write reports the failure");
+                Require(sample.Favorite==favorite&&StoredFavorite()==favorite,"failed favorite rolls back in memory and on disk");
                 OpenDetail(sample,"我的评价");UpdateLayout();
                 var reviewView=currentReview!.Value;
                 var previousText=sample.Review;
@@ -374,6 +383,7 @@ internal sealed partial class Shell
                     var durable=verified.Load();
                     var savedSeason=durable.Seasons.Single(s=>s.Id==sample.Id);
                     Require(savedSeason.Review==sample.Review,"save retry succeeds");
+                    Require(savedSeason.Favorite==favorite,"unrelated save cannot commit failed favorite");
                     Require(durable.Captures.Single().Favorite,"unrelated save cannot commit failed gallery favorite");
                     Require(savedSeason.Name==originalName&&savedSeason.Cover==originalCover&&savedSeason.Tags.SequenceEqual(priorTags)&&
                         savedSeason.Locked.SetEquals(priorLocks)&&durable.Prefs.Private==originalPrivacy&&
@@ -395,6 +405,8 @@ internal sealed partial class Shell
                 latest.Editor.Text="保存后的短评";
                 CommitReview(sample,latest.Editor,latest.Status);
                 Require(sample.Review==latest.Editor.Text && !sample.DraftActive && sample.Draft=="","finalize review clears draft");
+                Favorite(sample);
+                Require(sample.Favorite!=favorite&&StoredFavorite()==sample.Favorite,"explicit favorite retry persists exactly once");
                 var finalGate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _=backups.Inspect(()=>{finalGate.Task.GetAwaiter().GetResult();return true;});
                 try{
