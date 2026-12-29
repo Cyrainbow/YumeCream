@@ -21,7 +21,7 @@ MiSans 由用户按[小米许可](https://hyperos.mi.com/font-download/MiSans字
 ## 播放内核与对应源码
 
 - [mpv](https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/Copyright) 使用 GPL 构建。[FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/a08586ab61540afbf523538f6896af8969a22483/LICENSE.md) 启用 GPL 与 version3，配置检查要求 nonfree 关闭。播放器动态链接自编库。测试视频编码使用的 x264 和 x265 不随应用分发。
-- 核验了 7 个自编 DLL 和 28 个锁定运行库。内核目录包含 58 份许可和清单文件。额外提取了 [PCRE2 的 SLJIT](https://github.com/PCRE2Project/pcre2/blob/pcre2-10.50/LICENCE.md) 与 [HarfBuzz 的 Microsoft USE](https://github.com/harfbuzz/harfbuzz/blob/15.2.0/src/ms-use/COPYING) 原文。另附 Rust 标准库中 core_arch、core_simd 与 libm 的声明。逐组件证据见[内核分发核验](build/native/DISTRIBUTION.md)。
+- 核验了 7 个自编 DLL 和 28 个锁定运行库。内核目录包含 58 份许可文件和 1 份清单文件。额外提取了 [PCRE2 的 SLJIT](https://github.com/PCRE2Project/pcre2/blob/pcre2-10.50/LICENCE.md) 与 [HarfBuzz 的 Microsoft USE](https://github.com/harfbuzz/harfbuzz/blob/15.2.0/src/ms-use/COPYING) 原文。另附 Rust 标准库中 core_arch、core_simd 与 libm 的声明。逐组件证据见[内核分发核验](build/native/DISTRIBUTION.md)。
 - [源码归档脚本](build/native/Sources.py)核对上游源码、MSYS2 构建记录和配方、补丁、Rust crate 及二进制清单。本次材料包括 3 个上游归档、30 条软件包记录、29 份对应配方、10 份补充配方及 38 个 Rust crate。应保留同一轮编译的清单、源码和工具版本。锁定散列用于校验一致性，不替代上游签名验证。
 - shaderc 的构建记录指向 glslang 16.7.0、SPIRV-Tools 和 Headers 1.4.363.0、[GCC 16.2.0-7](https://repo.msys2.org/mingw/sources/mingw-w64-gcc-16.2.0-7.src.tar.zst)。静态运行库可能来自这套环境。对应于随包动态库的 16.2.0-9 另行保留，两套来源各自核对。
 - libdovi 的构建记录与 [Rust 1.101.0-1](https://repo.msys2.org/mingw/sources/mingw-w64-rust-1.101.0-1.src.tar.zst) 对应。源码材料中已核对标准库入口、上游许可和 MSYS2 配方及补丁。随应用附加声明见 `licenses/native/supplementary/`。构建记录只能证明构建时安装了这些版本，无法单独证明静态链接的完整内容或各项许可例外均适用。

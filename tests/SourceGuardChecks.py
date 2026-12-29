@@ -23,6 +23,15 @@ class PrivacyChecks(unittest.TestCase):
         self.verify(committer=b'1+github-actions[bot]@users.noreply.github.com',
                     message=b'Co-authored-by: Example <' + PUBLIC + b'>')
 
+    def test_secret_headers_and_urls(self):
+        for kind in (b'ENCRYPTED PRIVATE KEY', b'DSA PRIVATE KEY', b'PGP PRIVATE KEY BLOCK'):
+            with self.assertRaises(SystemExit):
+                self.verify(message=b'-----BEGIN ' + kind + b'-----')
+        for scheme in (b'http', b'https'):
+            with self.assertRaises(SystemExit):
+                self.verify(message=scheme + b'://user:sample@example.invalid')
+        self.verify(message=b'https://example.invalid:443/path')
+
     def test_reject_without_logging_personal_info(self):
         for item in [dict(author=PRIVATE), dict(committer=PRIVATE),
                      dict(message=b'Co-authored-by: Example <' + PRIVATE + b'>'),

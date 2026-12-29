@@ -10,7 +10,8 @@ if (Test-Path "$target/nsis-3.13") { throw 'An NSIS toolchain already exists. Us
 foreach ($mirror in 'downloads','netix','pilotfiber','phoenixnap','versaweb') {
     $hostName = if ($mirror -eq 'downloads') { 'downloads.sourceforge.net' } else { "$mirror.dl.sourceforge.net" }
     $uri = "https://$hostName/project/nsis/NSIS%203/3.13/nsis-3.13.zip"
-    & curl.exe --disable --proto '=https' --fail --silent --show-error --location --max-time 60 --output $archive $uri
+    & curl.exe --disable --proto '=https' --proto-redir '=https' --max-redirs 4 --max-filesize 20000000 `
+        --fail --silent --show-error --location --max-time 60 --output $archive $uri
     if (!$LASTEXITCODE -and (Get-FileHash -LiteralPath $archive).Hash -eq $sha) {
         Expand-Archive -LiteralPath $archive -DestinationPath $target
         if (!(Test-Path "$target/nsis-3.13/Bin/makensis.exe")) { throw 'Unexpected NSIS layout' }

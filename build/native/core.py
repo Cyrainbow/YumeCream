@@ -43,6 +43,7 @@ def download(url, target, expected, offline):
                 'https://mirrors.tuna.tsinghua.edu.cn/msys2/'))
         for site in sites:
             p = subprocess.run(['curl.exe', '--disable', '-fsSL', '--proto', '=https',
+                                '--proto-redir', '=https', '--max-redirs', '4', '--max-filesize', '300000000',
                                 '--connect-timeout', '15', '--max-time', '300',
                                 '--retry', '2', '-o', str(tmp), site])
             if p.returncode == 0 and sha(tmp) == expected:
