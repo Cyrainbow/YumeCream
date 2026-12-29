@@ -10,8 +10,12 @@ internal readonly record struct PlaybackSummary(Episode? Episode,MediaFile? File
         return new(next,PlaybackSelection.ResumeCut(next));
     }
 
-    internal bool Continuing=>File is {Position:>0};
-    internal double Ratio=>RatioOf(File);
+    // The queue starts a finished cut at zero. Keep the episode's actual
+    // progress for its checkmark, but don't advertise that as a resume point.
+    internal bool Restarting=>File!=null&&PlaybackSelection.AtEnd(File);
+    internal bool Continuing=>File is {Position:>0}&&!Restarting;
+    internal string ActionText(string initial)=>Restarting?"从头播放":Continuing?"继续观看":initial;
+    internal double Ratio=>Continuing?RatioOf(File):0;
     internal static double RatioOf(MediaFile? file)=>file==null||file.Duration<=0?0:Math.Clamp(file.Position/file.Duration,0,1);
 }
 
@@ -27,7 +31,7 @@ internal sealed record HomeQuery(Season? Hero,IReadOnlyList<HomeQuery.Row> Rows)
         foreach(var name in prefs.HomeRows){
             bool wide=name=="继续观看";
             var items=name switch{
-                "继续观看"=>recent.Where(s=>s!=hero&&(s.Status!="看完"||PlaybackSummary.For(s).Ratio>0)),
+                "继续观看"=>recent.Where(s=>s!=hero&&CanContinue(s)),
                 "我的收藏"=>seasons.Where(s=>s.Favorite),
                 "正在追番"=>seasons.Where(s=>s.Status=="在看"),
                 _=>seasons.OrderByDescending(s=>s.AddedUtc)
@@ -37,6 +41,12 @@ internal sealed record HomeQuery(Season? Hero,IReadOnlyList<HomeQuery.Row> Rows)
             if(visible.Count>0)rows.Add(new(name,visible,wide));
         }
         return new(hero,rows);
+    }
+
+    static bool CanContinue(Season s)
+    {
+        var playback=PlaybackSummary.For(s);
+        return playback.File!=null&&!playback.Restarting&&(s.Status!="看完"||playback.Continuing);
     }
 
     static Season? ChooseHero(IReadOnlyList<Season> seasons,Settings prefs,int seed,Season? recent)

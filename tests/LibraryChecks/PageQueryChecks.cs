@@ -5,6 +5,7 @@ static class PageQueryChecks
     internal static void Run(Action<bool,string> check)
     {
         MissingEpisodes(check);
+        ReplayAtEnd(check);
         var stamp=new DateTime(2025,1,2,12,0,0,DateTimeKind.Utc);
         var preferred=new MediaFile{Duration=90,Position=5,UpdatedUtc=stamp.AddHours(-2)};
         var recent=new MediaFile{Duration=90,Position=45,UpdatedUtc=stamp};
@@ -71,6 +72,39 @@ static class PageQueryChecks
             "unknown duration and bounded progress");
         check(season is {Status:"看完",Manual:true}&&recent.Position==45&&main.PreferredFileId==preferred.Id&&season.Episodes[1]==ova,
             "presentation never mutates order, preferences or progress");
+    }
+
+    static void ReplayAtEnd(Action<bool,string> check)
+    {
+        var now=new DateTime(2025,1,2,12,0,0,DateTimeKind.Utc);
+        var s=new Season{Status="看完",Finished=true,Total=3,Round=2};
+        for(int i=1;i<=3;i++)s.Episodes.Add(new(){Number=i,Watched=true,Files=[
+            new(){Position=90,Duration=90,UpdatedUtc=now.AddMinutes(i),EndedNaturally=true}]});
+        var first=s.Episodes[0].Files[0];
+        var last=s.Episodes[2].Files[0];
+        var prefs=new Settings{Hero="关闭",HomeRows=["继续观看","最近添加"]};
+        bool OnContinueRow()=>HomeQuery.Read([s],prefs,0,3,3).Rows.Any(row=>row.Title=="继续观看");
+        PlaybackSummary Detail()=>new SeasonDetail(s,false,false,false).Playback;
+        var queue=PlaybackQueue.Create(s,null,null,_=>"episode",out _);
+        check(Detail().Episode==s.Episodes[0]&&Detail().File==first&&!Detail().Continuing&&
+            Detail().Ratio==0&&Detail().ActionText("播放")=="从头播放"&&queue?.Start.File==first&&queue.Items[queue.Index].ResumeSeconds==0,
+            "fully finished season offers replay with the same zero start as the queue");
+        check(!OnContinueRow()&&PlaybackSummary.RatioOf(first)==1&&s.Episodes.All(e=>e.Watched)&&
+            s.Status=="看完"&&s.Round==2&&first.Position==90,"replay does not hide episode completion or change the round");
+        s.Status="在看";
+        check(!OnContinueRow(),"an end-only position is not a resumable cut even with manual status");
+        first.Position=89.5;
+        check(!Detail().Continuing&&Detail().Ratio==0,"use the queue end tolerance for rounded timestamps");
+        s.Status="看完";s.Manual=true;last.Position=43;last.EndedNaturally=false;
+        check(Detail().Continuing&&Detail().File==last&&Detail().ActionText("播放")=="继续观看"&&OnContinueRow()&&s.Manual&&s.Status=="看完",
+            "manual completion keeps an active rewatch and its position");
+        last.Duration=0;
+        check(Detail().Continuing&&Detail().Ratio==0,"unknown duration is not end evidence");
+        last.Duration=90;last.UpdatedUtc=default;last.Position=0;s.Episodes[2].Watched=false;
+        s.Status="在看";
+        check(Detail().File==last&&!Detail().Continuing&&Detail().ActionText("播放")=="播放"&&OnContinueRow(),"fresh next episode still offered on home");
+        last.Pending=true;
+        check(Detail().File!=last,"a pending next episode cannot be promoted to a playback target");
     }
 
     static void MissingEpisodes(Action<bool,string> check)
