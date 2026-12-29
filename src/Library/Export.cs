@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -9,7 +10,8 @@ namespace AnimeDesk;
 
 public sealed partial class Store
 {
-    static readonly Regex ExcelTextEscapes=new(@"_(?=x[0-9A-Fa-f]{4}_)|[\x00-\x08\x0B-\x0D\x0E-\x1F\uFFFE\uFFFF]",RegexOptions.CultureInvariant);
+    static readonly Regex ExcelTextEscapes=new(@"_(?=x[0-9A-Fa-f]{4}_)|[\x00-\x08\x0B-\x0D\x0E-\x1F\uFFFE\uFFFF]|"+
+        @"[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]",RegexOptions.CultureInvariant);
 
     public static void Export(LibraryState state,string path)
     {
@@ -68,10 +70,11 @@ public sealed partial class Store
     static IEnumerable<string[]> Table(LibraryState state)
     {
         yield return ["系列","季度名称","季","年份","总集数","已看正片","状态","收藏","个人评分","Bangumi 评分","标签","收藏夹","评价"];
+        var culture=CultureInfo.InvariantCulture;
         foreach(var s in state.Seasons){
-            yield return [s.Series,s.Name,s.Number.ToString(),s.Year>0?s.Year.ToString():"",s.Total>0?s.Total.ToString():"",
-                s.Episodes.Count(e=>e.Kind=="正片"&&e.Watched).ToString(),s.Status,s.Favorite?"是":"否",
-                s.Rating>0?s.Rating.ToString():"",s.Score>0?s.Score.ToString("0.0"):"",
+            yield return [s.Series,s.Name,s.Number.ToString(culture),s.Year>0?s.Year.ToString(culture):"",s.Total>0?s.Total.ToString(culture):"",
+                s.Episodes.Count(e=>e.Kind=="正片"&&e.Watched).ToString(culture),s.Status,s.Favorite?"是":"否",
+                s.Rating>0?s.Rating.ToString(culture):"",s.Score>0?s.Score.ToString("0.0",culture):"",
                 string.Join("、",s.Tags),string.Join("、",s.Collections),s.Review];
         }
     }

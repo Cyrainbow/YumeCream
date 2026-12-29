@@ -142,7 +142,7 @@ internal sealed class PlayerCaptureUi : IDisposable
     }
 
     bool Confirm(bool copy)=>DialogFrame.Confirm(ui,
-        copy?"复制后图片会进入系统剪贴板，仍要继续吗？":"截图会保存在本地，仍要继续吗？","隐私播放");
+        copy?"复制后图片会进入系统剪贴板，仍要继续吗？":"隐私播放不会记录观看进度，但确认截图会保存到本地并记入本季截图库，仍要继续吗？","隐私播放");
 
     internal async Task TakeAsync(CaptureSource source,CaptureMode mode,bool clipboard)
     {

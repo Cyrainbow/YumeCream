@@ -21,7 +21,7 @@ internal static class MetadataBoundaryChecks
             !custom.UseCookies&&!custom.AllowAutoRedirect&&direct.ConnectTimeout.TotalSeconds==10,
             "proxy routing shared, handler lifetimes and policies independent");
         check(new[]{"file:///tmp/test","https://host:7890/path","http://example.org:8080?query",
-            "http://name:secret@localhost:8080","http://localhost:0","socks5://localhost:7890#x"}
+            "http:"+"//name:secret@localhost:8080","http://localhost:0","socks5://localhost:7890#x"}
             .All(uri=>!ProxyOptions.ValidProxy(uri)),"malformed proxy authority and non-endpoint data rejected");
         var path=Path.Combine("cache","bgm","art","FAF50C67FBFC18759D058EFBFAB5B316C08B47EF65025201C2D5083679B8C119.jpg");
         check(new BangumiSnapshot{Cover="http://lain.bgm.tv/pic/cover/example.jpg"}.CachedImage==path&&

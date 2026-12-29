@@ -2,6 +2,8 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using AnimeDesk;
 
 static class MetadataFailures
@@ -49,6 +51,17 @@ static class MetadataFailures
             catch(ArgumentException){}
         }
         check(hits==1,"block private inputs before sending");
+        var original=pixels;
+        foreach(var (encoder,width) in new (BitmapEncoder,int)[]{(new BmpBitmapEncoder(),1),(new PngBitmapEncoder(),8193)}){
+            using var output=new MemoryStream();
+            encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(width,1,96,96,PixelFormats.Gray8,null,new byte[width],width)));
+            encoder.Save(output);
+            pixels=output.ToArray();
+            try{await client.PictureAsync(pic,default,true);throw new Exception("unsafe image accepted");}
+            catch(InvalidDataException){}
+            check(File.ReadAllBytes(art).SequenceEqual(original),"reject image without replacing cache: "+encoder.GetType().Name);
+        }
+        pixels=original;
         var incoming=await catalog.LoadAsync(9,default);
         var season=new Season{BangumiId=9,Metadata=new(){Id=9,Original="原名",Votes=63,Summary="已保存",Chapters=[new(1,1,"归来","","")]}};
         BgmMerge.Apply(season,incoming,root,true);

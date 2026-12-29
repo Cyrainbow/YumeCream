@@ -30,6 +30,20 @@ internal static class SeasonScanChecks
         var folder=Directory.CreateDirectory(Path.Combine(tmp,"season-scan","fixture")).FullName;
         var paths=new[]{1,2}.Select(n=>Path.Combine(folder,$"星海来信 S01E{n:00}.mkv")).ToArray();
         for(int n=0;n<2;n++)File.WriteAllText(paths[n],"episode "+n);
+        {
+            var file=new MediaFile{Path=paths[0]};
+            var episode=new Episode{Files=[file,new(){Path=paths[1]}]};
+            var season=new Season{Series="星海来信",Number=1,Episodes=[episode]};
+            var state=new LibraryState{Seasons=[season]};
+            MediaChanges.Run(c=>LibraryScanner.Remember(state,file,season,season,5,"正片",c,Timeout(paths,1)));
+            check(state.FolderRules.Single() is {Offset:0,FileSeason:null},"timeout keeps neutral folder rule");
+            foreach(int mask in new[]{1,2}){
+                try{
+                    _=new CorrectionPlan(state,new(season,episode,file,season.Series,1,"正片",5,true,false),Timeout(paths,mask));
+                    check(false,"batch timeout accepted");
+                }catch(ArgumentException ex){check(ex.Message=="部分文件名识别超时，请取消批量修改后单独调整。","batch timeout message");}
+            }
+        }
         foreach(int mask in new[]{0,1,2,3}){
             string tag=$"season scan {mask}";
             var state=new LibraryState();

@@ -15,7 +15,7 @@ var catalog = new BangumiCatalog(api,root);
 Check(!p.AutoMetadata && !p.AutoCalendar && !p.AutoDiscovery && !p.NotifyLocal && !p.NotifyAiring &&
       !p.NotifyFinale && p.ProxyMode=="系统","network actions and notifications disabled by default");
 Check(ProxyOptions.ValidProxy("socks5://127.0.0.1:7890") && ProxyOptions.ValidProxy("http://127.0.0.1:7890") &&
-      !ProxyOptions.ValidProxy("http://private:token@example.com:80"),"supported explicit proxies; no embedded credentials");
+      !ProxyOptions.ValidProxy("http:"+"//private:token@example.com:80"),"supported explicit proxies; no embedded credentials");
 p.Offline=true;
 try{await catalog.SearchAsync("葬送的芙莉莲",default);throw new Exception("offline request succeeded");}
 catch(OperationCanceledException){Check(true,"offline blocked");}

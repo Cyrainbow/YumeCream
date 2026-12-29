@@ -50,7 +50,9 @@ internal sealed partial class LocalMiSans
     {
         if(!SafeRoot(true,true))throw new IOException();
         // Portable copies and the installer may run in separate processes.
-        return new FileStream(RetryPath+".lock",FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+        string path=RetryPath+".lock";
+        if(new FileInfo(path).LinkTarget!=null)throw new IOException();
+        return new FileStream(path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
     }
 }
 
@@ -67,6 +69,8 @@ internal sealed class FontRetry(LocalMiSans fonts, Settings settings, Action? ch
     DateTimeOffset Now=>clock?.Invoke()??DateTimeOffset.UtcNow;
     internal bool Pending=>!fonts.Selected&&!fonts.PendingRemoval&&fonts.ReadRetry()!=null;
     internal bool Busy=>running!=null;
+    bool AutomaticPaused=>settings.Offline||settings.Private||
+        settings.ProxyMode=="自定义"&&!ProxyOptions.ValidProxy(settings.ProxyEndpoint);
 
     internal void Pause()=>timer.Stop();
 
@@ -74,7 +78,7 @@ internal sealed class FontRetry(LocalMiSans fonts, Settings settings, Action? ch
     {
         timer.Stop();
         timer.Tick-=Tick;
-        if(disposed||Busy||settings.Offline||!Pending)return;
+        if(disposed||Busy||AutomaticPaused||!Pending)return;
         // Check only local connectivity until it returns. No network probes.
         timer.Interval=TimeSpan.FromSeconds(30);
         timer.Tick+=Tick;
@@ -105,7 +109,7 @@ internal sealed class FontRetry(LocalMiSans fonts, Settings settings, Action? ch
     }
     internal async Task<FontAttempt> ResumeAsync()
     {
-        if(disposed||Busy||settings.Offline)return FontAttempt.Skipped;
+        if(disposed||Busy||AutomaticPaused){timer.Stop();return FontAttempt.Skipped;}
         if(fonts.Selected||fonts.PendingRemoval||fonts.ReadRetry() is not {} retry){timer.Stop();return FontAttempt.Skipped;}
         if(retry.At>Now||!Connected())return FontAttempt.Skipped;
         try{
@@ -131,7 +135,8 @@ internal sealed class FontRetry(LocalMiSans fonts, Settings settings, Action? ch
         CancellationToken cancel,bool automatic=false)
     {
         bool online=archive==null||license==null;
-        if(disposed||Busy||fonts.Selected||fonts.PendingRemoval||online&&settings.Offline)return FontAttempt.Skipped;
+        if(disposed||Busy||fonts.Selected||fonts.PendingRemoval||online&&settings.Offline||automatic&&AutomaticPaused)
+            return FontAttempt.Skipped;
         cancel.ThrowIfCancellationRequested();
         using var lease=fonts.HoldDownload();
         var prior=fonts.ReadRetry();

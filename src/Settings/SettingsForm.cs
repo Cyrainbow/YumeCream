@@ -35,5 +35,13 @@ internal sealed class SettingsForm(StackPanel cards,Action persist,Action failur
         Add(Line(label,choice));
     }
     internal void ActionButton(string label,Action fn)=>Add(Btn(label,fn).LeftAlign().Pad(0,3,0,4));
-    internal static void OpenFolder(string dir){Directory.CreateDirectory(dir);Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});}
+    internal static void OpenFolder(string dir)
+    {
+        try{
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});
+        }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException){
+            DialogFrame.Alert(null,"无法打开目录，请检查路径是否存在及访问权限。");
+        }
+    }
 }

@@ -22,6 +22,7 @@ public sealed partial class PlayerWindow
         _tick.Stop();_mouseTimer.Stop();_holdTimer.Stop();
         _load.Cancel();
         _capture.Reset();
+        bool muted=_mpv!=null?Core.Flag("mute"):(_request.StartMuted||_prefs.Muted);
         if(_mpv!=null){
             // A failed command is never permission to leave an old stream running.
             // The coordinator closes and joins the renderer before starting a replacement.
@@ -37,7 +38,7 @@ public sealed partial class PlayerWindow
         var position=!_loaded?_start:_inspection.Active?_current:Position;
         var snapshot=new PlaybackPoint(_index,Math.Max(0,position),playing,_speed,preferred,
             _track.SubtitleHidden,_track.Delay,_prefs.AutoNext,_prefs.Software,
-            tracks.Where(t=>t.External).Select(t=>t.File).ToArray(),Current.Id,_session);
+            tracks.Where(t=>t.External).Select(t=>t.File).ToArray(),Current.Id,_session,Muted:muted);
         if(_mpv!=null)Core.Command("set","aid","no");
         return snapshot;
     }

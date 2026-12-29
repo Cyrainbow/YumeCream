@@ -22,7 +22,10 @@ internal sealed partial class Shell
         if(player!=null||mini!=null||switchingPlayer){
             Warn("请先关闭当前播放窗口，避免本次会话混入隐私记录。");Render(true);return;
         }
-        if(TryCommit(()=>preferences.Privacy(enabled))&&enabled)hub.Cancel();
+        if(TryCommit(()=>preferences.Privacy(enabled))){
+            if(enabled)hub.Cancel();
+            fontRetry.ConnectionChanged();
+        }
         Render(true);
     }
     void RefreshZoomControl()

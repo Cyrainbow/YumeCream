@@ -179,6 +179,7 @@ FunctionEnd
 Section "${PRODUCT}（必选）" SecApp
   SectionIn RO
   ; Stage all files on the destination volume before replacing any previous build.
+  StrCpy $R1 ""
   CreateDirectory "$LOCALAPPDATA\Programs"
   !include "${BUILD}\folders.nsh"
   IfFileExists "$INSTDIR\*.*" 0 prepare
@@ -247,9 +248,21 @@ Section "${PRODUCT}（必选）" SecApp
       Rename "$R2" "$INSTDIR"
     ${EndIf}
   failed:
+    ${If} $R1 != ""
+    ${AndIf} ${FileExists} "$R1\*.*"
+      SetOutPath "$LOCALAPPDATA\Programs"
+      StrCpy $R3 $INSTDIR
+      StrCpy $INSTDIR $R1
+      !include "${BUILD}\folders.nsh"
+      !include "${BUILD}\files.nsh"
+      Delete "$INSTDIR\Uninstall.exe"
+      RMDir "$INSTDIR"
+      StrCpy $INSTDIR $R3
+    ${EndIf}
     MessageBox MB_ICONSTOP|MB_OK "程序更新未完成。请关闭播放器，并检查磁盘空间和目录权限。个人资料未修改。" /SD IDOK
     Abort
   register:
+    StrCpy $R1 ""
     SetOutPath "$INSTDIR"
     WriteRegStr HKCU "${UNREG}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${UNREG}" "DisplayVersion" "${VERSION}"

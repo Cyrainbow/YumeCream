@@ -709,6 +709,7 @@ internal sealed partial class Shell
             var itemWidth=(opt.PointToScreen(new Point(opt.ActualWidth,0))-opt.PointToScreen(new Point())).Length;
             var density=itemWidth/opt.ActualWidth;
             Print($"Picker scale={density:0.###} text={itemLabel.RenderedScale:0.###}");
+            Require(Math.Abs(density-VisualTreeHelper.GetDpi(this).DpiScaleX*1.25)<.04,"drop-down follows UI zoom");
             Require(Math.Abs(density-itemLabel.RenderedScale)<.04,"drop-down ink matches popup scale");
             picker.IsDropDownOpen=false;
             Press(controls.smaller);UpdateLayout();

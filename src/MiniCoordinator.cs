@@ -28,7 +28,11 @@ internal sealed partial class Shell
         switchingPlayer=true;
         try{
             try{return owner.SuspendForHandoff();}
-            finally{owner.Close();}
+            finally{
+                if(player==owner)bossReturn=null;
+                DetachPlayer(owner);
+                owner.Close();
+            }
         }catch(Exception){return null;}
         finally{switchingPlayer=false;}
     }
@@ -45,8 +49,12 @@ internal sealed partial class Shell
         var point=owner!=null?previousPlayer:new PlaybackPoint(request.Index,
             request.StartSeconds??request.Items[request.Index].ResumeSeconds,true,request.Rate,"",
             track.SubtitleHidden,track.Delay,prefs.AutoNext,prefs.Software,[],request.Items[request.Index].Id,Guid.NewGuid().ToString("N"));
+        switchingPlayer=true;
+        try{await closingPlayer;}
+        finally{switchingPlayer=false;}
+        if(ending||bossHidden||mini!=null)return;
         if(!durable||point==null||player!=null){
-            if(!bossHidden){Show();Toast("没有成功交接，播放已暂停。请检查本地存储。");}
+            Show();Toast("没有成功交接，播放已暂停。请检查本地存储。");
             return;
         }
         using var handoff=new MiniHandoff(request.Items,point,request.Private,report,acquire);
@@ -72,10 +80,14 @@ internal sealed partial class Shell
                 var settings=passUnavailable?miniOptions with {PassKey="按住 Ctrl 解锁"}:miniOptions;
                 session.Send(new("open",clip,settings,bossHidden,UseMiSans:!profile.Test&&Design.UsesMiSans));
             }
+            bool opened=false;
             void Receive(MiniEvent msg)
             {
                 if(ending||session!=mini)return;
-                if(msg.Kind=="ready"){_=OpenAsync();return;}
+                if(msg.Kind=="ready"){
+                    if(!opened){opened=true;_=OpenAsync();}
+                    return;
+                }
                 if(handoff.Presentation(miniOptions,msg.Settings) is {} updated&&TryWriteMiniOptions(updated))
                     miniOptions=updated;
                 if(msg.Kind=="boss"){BossHide();return;}
@@ -97,8 +109,9 @@ internal sealed partial class Shell
         if(action=="return"){
             try{
                 if(!LocalPlayerCore.IsLoaded){
+                    int returnIntent=navigation.Intent;
                     var loaded=await LocalPlayerCore.LoadAsync();
-                    if(ending)return;
+                    if(ending||restore||player!=null||mini!=null||returnIntent!=navigation.Intent)return;
                     if(bossHidden){resumeWindow=()=>ReturnToLibrary(season,false);return;}
                     if(!loaded.Loaded)throw new InvalidOperationException();
                 }

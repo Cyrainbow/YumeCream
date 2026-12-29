@@ -20,6 +20,15 @@ internal static class OverwriteChecks
 
     internal static async Task Run(string tmp,Action<bool,string> check)
     {
+        var cut=new MediaFile{Path=Path.Combine(tmp,"cut.mkv"),Fingerprint="current"};
+        var episode=new Episode{Files=[cut],PreferredFileId=cut.Id,DetachedVersions=[new(new(){Fingerprint="old"},true)]};
+        var state=new LibraryState{Seasons=[new(){Episodes=[episode]}]};
+        MediaChanges.Run(c=>{
+            var cuts=new OverwrittenCuts();
+            cuts.Displace(cut,cut.Path,c);
+            cuts.Finish(state,c);
+        });
+        check(episode.DetachedVersions.Single(v=>v.Preferred).File==cut,"only latest overwritten default retained");
         foreach(var directed in new[]{false,true})
             await Alternate(Path.Combine(tmp,directed?"overwrite-linked":"overwrite-auto"),directed,check);
         await ManualAndDuplicate(Path.Combine(tmp,"overwrite-manual"),check);

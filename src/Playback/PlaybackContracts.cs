@@ -10,4 +10,4 @@ public sealed record PlayerCapture(PlayerItem Item, double Position, string Path
 
 // A snapshot can outlive the normal player. It contains no live renderer, HWND or callbacks.
 internal sealed record PlaybackPoint(int Index, double Position, bool Playing, double Rate, string Preferred,
-    bool SubHidden, double Delay, bool AutoNext, bool Software, string[] Sidecars, string FileId, string SessionId);
+    bool SubHidden, double Delay, bool AutoNext, bool Software, string[] Sidecars, string FileId, string SessionId, bool Muted = false);

@@ -60,14 +60,17 @@ internal sealed partial class Shell
     {
         if(bossHidden||ending)return;
         bossHidden=true;
+        if(ActiveFlyout is {} flyout)flyout.Close();
         navigation.NextIntent();
         trayIcon.CloseMenu();
         if(mini!=null)mini.Send(new("hide"));
         if(player is { } active){
             var back=bossReturn;
             var paused=Detach(active);
-            if(back!=null&&paused!=null)
-                resumeWindow=()=>back(paused,miniOptions.ResumeOnShow&&paused.Playing?"play":"pause");
+            if(back!=null&&paused!=null){
+                string mode=!miniOptions.ResumeOnShow||!paused.Playing?"pause":paused.Muted?"mute":"play";
+                resumeWindow=()=>back(paused,mode);
+            }
         }
         foreach(var target in Application.Current.Windows.Cast<Window>().Where(w=>w.IsVisible).ToArray()){
             if(target!=this)covered.Add(target);

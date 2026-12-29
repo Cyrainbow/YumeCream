@@ -36,8 +36,16 @@ SUFFIXES = {'.cs', '.csproj', '.manifest', '.md', '.ps1', '.py', '.props', '.xam
             '.nsi', '.sh', '.txt'}
 NOREPLY = re.compile(rb'(?:[a-z0-9+._\[\]-]+@users\.noreply\.github\.com|noreply@github\.com)', re.I)
 MAIL = re.compile(rb'[a-z0-9+._\[\]-]+@[a-z0-9.-]+\.[a-z]{2,}', re.I)
+# Reviewed historical proxy and download tests used literal dummy credentials.
+# Any edit creates a new blob and must pass the full URL check.
+LEGACY_URL_TESTS = {
+    '4b06bd8d682ebb3b6fd64db25b50dd489f7a6051', 'e13868839e76ea1b66f6146c382d254a0797ebad',
+    '713eeadf8922fb39cf04178259105b2a8bc30d62', '45cf88ea2ef162caf6d3564b4c5e77b3fa67c5ab',
+    '1cbeb521735b9b83c190c6c4bc4b8d54cd09c670', '2b15a6c49a03446f616e55e77fd840182a97ae7e',
+}
 SECRET = re.compile(rb'gh[pousr]_[A-Za-z0-9_]{32,}|github_pat_[A-Za-z0-9_]{44,}|'
-                    rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|'
+                    rb'-----BEGIN (?:(?:RSA |EC |OPENSSH |ENCRYPTED |DSA )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|'
+                    rb'(?P<url>(?i:https?://[^/\s:@]+:[^/\s@]+@))|'
                     rb'(?i:[a-z]:[\\/]+(?:users|documents and settings)[\\/]+|/(?:home|Users)/[^/\s]+/)')
 os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
 
@@ -122,7 +130,9 @@ def check(revision, archive=None):
             offset = header + 1 + int(size)
             body = data[header+1:offset]
             offset += 1
-            require(b'\0' not in body and not SECRET.search(body), 'binary, secret or profile path: ' + path)
+            require(b'\0' not in body and all(oid in LEGACY_URL_TESTS and match.lastgroup == 'url'
+                                              for match in SECRET.finditer(body)),
+                    'binary, secret or profile path: ' + path)
             body.decode('utf-8-sig')
     inventory = files(tip)
     if archive:
@@ -166,8 +176,9 @@ if __name__ == '__main__':
                 check(local)
                 tag = re.fullmatch(r'refs/tags/v(\d+\.\d+\.\d+)', ref)
                 if tag:
-                    project = ElementTree.fromstring(git('show', local + '^{commit}:src/AnimeDesk.csproj'))
-                    require(project.findtext('PropertyGroup/Version') == tag[1],
-                            'release tag does not match the project version at this commit')
+                    for path in ('src/AnimeDesk.csproj', 'mini/YumeCream.Mini.csproj'):
+                        project = ElementTree.fromstring(git('show', local + '^{commit}:' + path))
+                        require(project.findtext('PropertyGroup/Version') == tag[1],
+                                'release tag does not match the project version at this commit: ' + path)
     else:
         check(git('rev-parse', 'HEAD').strip().decode(), args.archive)

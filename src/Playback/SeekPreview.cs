@@ -11,6 +11,7 @@ internal sealed class SeekPreview : IDisposable
         {SingleReader=true, SingleWriter=true,FullMode=BoundedChannelFullMode.DropOldest});
     readonly CancellationTokenSource _cancel=new();
     readonly Task _worker;
+    int _disposed;
     public SeekPreview(string path,Action<int,BitmapImage> ready)
     {
         _worker=Task.Run(()=>Loop(path,ready,_cancel.Token));
@@ -52,8 +53,10 @@ internal sealed class SeekPreview : IDisposable
         catch(Exception) { /* The time label remains available when the secondary decoder cannot read. */ }
         finally {try{File.Delete(temp);}catch(Exception){}}
     }
+    internal Task DisposeAsync(){Dispose();return _worker;}
     public void Dispose()
     {
+        if(Interlocked.Exchange(ref _disposed,1)!=0)return;
         _requests.Writer.TryComplete();
         _cancel.Cancel();
         _=_worker.ContinueWith(_=>_cancel.Dispose(),TaskScheduler.Default);

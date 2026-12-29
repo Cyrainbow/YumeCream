@@ -95,13 +95,17 @@ internal sealed partial class LocalMiSans
     // instance still holds a file, and leave foreign or modified files alone.
     void FinishRemoval(bool legacy)
     {
+        PendingRemoval=true;
         foreach(var f in Faces){
             string file=Path.Combine(folder,f.Name);
             if(Verified(file,f.Bytes,f.Hash))File.Delete(file);
         }
         string agreement=Path.Combine(folder,Agreement);
         if(!legacy&&Verified(agreement,AgreementBytes,AgreementHash))File.Delete(agreement);
-        File.Delete(Path.Combine(folder,Remove));
+        string marker=Path.Combine(folder,Remove);
+        if(Directory.EnumerateFileSystemEntries(folder).Any(path=>!string.Equals(path,marker,StringComparison.OrdinalIgnoreCase)))return;
+        File.Delete(marker);
         Directory.Delete(folder,false);
+        PendingRemoval=false;
     }
 }

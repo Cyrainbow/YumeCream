@@ -21,6 +21,7 @@ internal sealed partial class Shell {
   void Assert(bool ok,string label){if(!ok)throw new InvalidOperationException(label);}
   void Click(DependencyObject node,string name)=>All<Button>(node).First(b=>AutomationProperties.GetName(b)==name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   try {
+   Assert(SoftBorder.Outline(new Size(20,20),0).IsFrozen,"unfrozen rectangular outline");
    Width=1060;Height=690;
    if(int.TryParse(Environment.GetEnvironmentVariable("ANIME_TEST_ZOOM"),out var zoom))ApplyZoom(zoom);
    Log("Dialog UI zoom "+pref.UiZoomPercent+"%");
@@ -63,6 +64,19 @@ internal sealed partial class Shell {
              Assert(frame.Opacity>.99,"search frame stayed transparent");
              var search=All<TextBox>(frame).Single();
              Assert(search.IsKeyboardFocusWithin,"search did not accept immediate keyboard input");
+           }
+           if(name=="filter"){
+             var combo=All<ComboBox>(frame).First();
+             combo.IsDropDownOpen=true;
+             combo.UpdateLayout();
+             var item=(ComboBoxItem)combo.ItemContainerGenerator.ContainerFromIndex(0);
+             Assert(item.Focus()&&combo.IsDropDownOpen,"dropdown item focus");
+             var escape=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(item),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+             target.RaiseEvent(escape);
+             Assert(!escape.Handled&&target.IsVisible,"dialog intercepted dropdown Escape");
+             escape.RoutedEvent=Keyboard.KeyDownEvent;
+             item.RaiseEvent(escape);
+             Assert(!combo.IsDropDownOpen&&target.IsVisible,"Escape did not dismiss just the dropdown");
            }
            if(name=="match"){
              var query=All<TextBox>(frame).Single();
@@ -182,6 +196,14 @@ internal sealed partial class Shell {
     Test("alert",()=>Warn("请检查名称、年份、季度和总集数。"),Key.Enter,"知道了");
     Test("search",QuickFind);
     Test("searchClose",QuickFind,Key.None);
+    var beforeHide=stage.Children.Count;
+    QuickFind();
+    await Task.Delay(240);
+    var searchBox=ActiveFlyout??throw new Exception("missing search before boss hide");
+    if(skin=="深灰")searchBox.Close(); // Interrupt the fade as well as a fully open search.
+    BossHide();
+    RestorePrivacy();
+    Assert(ActiveFlyout==null&&!searchBox.IsVisible&&stage.Children.Count==beforeHide,"boss hide left a search shield");
     // Clicking in the search body must not dismiss. A later press on the
     // shield must neither activate a page button nor change the selection.
     var originalPage=page;

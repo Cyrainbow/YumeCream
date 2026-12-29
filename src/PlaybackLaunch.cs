@@ -31,6 +31,13 @@ internal sealed partial class Shell
         try{Play(season,ep,file);}catch(Exception ex){Toast("暂时无法续播。"+ex.GetBaseException().Message);}
     }
 
+    void DetachPlayer(PlayerWindow owner)
+    {
+        if(player!=owner)return;
+        player=null;
+        closingPlayer=closingPlayer.IsCompleted?owner.ClosedTask:Task.WhenAll(closingPlayer,owner.ClosedTask);
+    }
+
     void Play(Season s,Episode? selected=null,MediaFile? choice=null,double? at=null,bool silent=false,bool hold=false,bool startMuted=false,double rate=1,PlaybackPoint? resume=null,bool miniOnly=false,Func<bool>? sourceCurrent=null)
     {
         if(preparingChange||switchingPlayer||mini!=null||bossHidden)return;
@@ -77,7 +84,8 @@ internal sealed partial class Shell
         void Reopen(PlaybackPoint point,string mode){
             if(s.Round!=queue.Round)throw new InvalidOperationException("已开始新一轮观看。");
             var entry=queue.Resolve(state,point)??throw new InvalidOperationException("视频归属已变化。");
-            Play(s,entry.Episode,entry.File,point.Position,silent,mode=="pause",mode=="mute",point.Rate,point);
+            Play(s,entry.Episode,entry.File,point.Position,silent,mode=="pause",
+                startMuted:mode=="mute"||(mode=="pause"&&point.Muted),rate:point.Rate,resume:point);
         }
         // The direct mini path never initializes an ordinary player, even on failure.
         if(miniOnly){EnterMini(null,request,s,Report,Reopen,Acquire);return;}
@@ -95,9 +103,11 @@ internal sealed partial class Shell
         if(resume!=null)p.ResumeSubtitle(resume);
         p.MiniRequested+=()=>EnterMini(p,request,s,Report,Reopen,Acquire);
         bossReturn=Reopen;
-        p.Closed+=(_,_)=>bossReturn=null;
+        p.Closing+=(_,_)=>DetachPlayer(p);
         p.Closed+=(_,_)=>{
-            player=null;if(ending||switchingPlayer||bossHidden)return;
+            if(bossReturn!=Reopen)return;
+            bossReturn=null;
+            if(ending||switchingPlayer||bossHidden)return;
             try{Save();}
             catch(Exception ex){Toast("进度尚未写入磁盘，已保留在窗口中。请检查存储空间。"+ex.GetBaseException().Message);}
             finally{Show();Activate();Render(true);folders.Resume();}
@@ -105,6 +115,6 @@ internal sealed partial class Shell
         player=p;
         // A failed startup must not hide the library or release the mute guard.
         try{p.Show();if(player==p&&!p.StartFailed){Hide();p.Activate();}}
-        catch{player=null;Show();p.Close();throw;}
+        catch{Show();p.Close();throw;}
     }
 }

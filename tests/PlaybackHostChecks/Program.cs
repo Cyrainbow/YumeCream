@@ -9,6 +9,44 @@ void Check(bool ok,string name)
     count++;
 }
 
+Check(SubtitleLanguage.DetectCodepage("ASCII"u8)=="" && SubtitleLanguage.DetectCodepage("字幕です"u8)=="","Unicode subtitles");
+foreach(var bom in new[]{"EFBBBF","FFFE","FEFF","FFFE0000","0000FEFF"})
+    Check(SubtitleLanguage.DetectCodepage(Convert.FromHexString(bom+"FF"))=="","subtitle BOM "+bom);
+// 你好，今天真是个好天气！ / 你好，今天真是個好天氣！ / こんにちは、アニメが好きです。
+byte[] Dialogue(string hex)=>[.. "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,"u8,.. Convert.FromHexString(hex),13,10];
+Check(SubtitleLanguage.DetectCodepage(Dialogue("C4E3BAC3A3ACBDF1CCECD5E6CAC7B8F6BAC3CCECC6F8A3A1"))=="gb18030","GBK dialogue");
+Check(SubtitleLanguage.DetectCodepage(Dialogue("81308130"))=="gb18030","GB18030 four bytes");
+Check(SubtitleLanguage.DetectCodepage(Dialogue("A741A66EA141A4B5A4D1AF75AC4FADD3A66EA4D1AEF0A149"))=="big5","Big5 dialogue");
+Check(SubtitleLanguage.DetectCodepage(Dialogue("82B182F182C982BF82CD81418341836A838182AA8D4482AB82C582B78142"))=="cp932","Shift-JIS dialogue");
+Check(SubtitleLanguage.DetectCodepage(Dialogue("B1C6D2"))=="cp932","half-width katakana");
+Check(SubtitleLanguage.DetectCodepage([0x81,0x80],"foo.big5.ass")=="cp932","invalid Big5 trail defeats hint");
+Check(SubtitleLanguage.DetectCodepage("字幕"u8,"foo.gbk.ass")=="","UTF-8 overrides filename");
+Check(SubtitleLanguage.DetectCodepage(Dialogue("B6C0B6C5"),"foo.sjis.srt")=="cp932","half-width katakana");
+Check(SubtitleLanguage.DetectCodepage(Dialogue("B6C0B6C581308130"),"foo.sjis.srt")=="gb18030","invalid candidate gets no hint");
+foreach(var (hint,expected) in new[]{("big5","big5"),("gbk","gb18030"),("jp","cp932")})
+    Check(SubtitleLanguage.DetectCodepage([0xa4,0xa4],"foo."+hint+".ass")==expected,"subtitle hint "+hint);
+var sample=new byte[65536];
+for(int n=1;n<=3;n++){
+    "𠀀"u8[..n].CopyTo(sample.AsSpan(sample.Length-n));
+    Check(SubtitleLanguage.DetectCodepage(sample)=="","partial UTF-8 scalar "+n);
+}
+sample[^1]=0xff;
+Check(SubtitleLanguage.DetectCodepage(sample)!="","invalid UTF-8 at boundary");
+var subtitlePath=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".srt");
+using(var stream=new FileStream(subtitlePath,FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete,
+    4096,FileOptions.DeleteOnClose)){
+    stream.Write("1\r\n00:00:01,000 --> 00:00:03,000\r\n"u8);
+    stream.Write(Convert.FromHexString("A741A66EA149"));
+    stream.Flush();
+    Check(SubtitleLanguage.DetectCodepage(subtitlePath)=="big5","shared SRT file");
+    stream.Position=0;
+    stream.Write(new byte[65536]);
+    stream.WriteByte(0xff);
+    stream.Flush();
+    Check(SubtitleLanguage.DetectCodepage(subtitlePath)=="","limit subtitle probe to 64 KiB");
+}
+Check(SubtitleLanguage.DetectCodepage(subtitlePath)=="","missing subtitle");
+
 var state=new LibraryState();
 var season=new Season{Name="Test",Status="看完",Manual=true};
 state.Seasons.Add(season);
@@ -88,6 +126,14 @@ Check(early==null&&mini.Point.Position==0,"ignore samples before next clip loads
 mini.Receive(new("loaded",1,0,100,true),14000,false,out _);
 mini.Receive(new("progress",1,1,100,true),15000,false,out var moved);
 Check(moved is {Elapsed:1,From:0},"fresh timing after advance");
+var beforeInvalid=mini.Point;
+foreach(var value in new[]{double.NaN,double.PositiveInfinity,double.NegativeInfinity}){
+    mini.Receive(new("progress",1,2,value,true),15300,false,out var badDuration);
+    mini.Receive(new("progress",1,value,100,true),15600,false,out var badPosition);
+    Check(badDuration==null&&badPosition==null&&mini.Point==beforeInvalid,"ignore non-finite progress");
+}
+mini.Receive(new("progress",1,2,100,true,Speed:double.NaN),16000,false,out var valid);
+Check(valid is {Elapsed:1,To:2}&&mini.Point.Rate==beforeInvalid.Rate,"invalid speed preserves rate and timing");
 
 var privateTimeline=new MiniTimeline(queue.Items,point,true);
 privateTimeline.Receive(new("hidden",0,52,100,false),18000,true,out var privateProgress);
@@ -147,6 +193,9 @@ var abandoned=cancelled.PrepareAsync("",(_,ct)=>{ct.WaitHandle.WaitOne(2000);ret
 cancelled.Dispose();
 Check(await abandoned==null&&!cancelled.Receive(new("next",0),19000,false),"retired session cannot reopen a clip");
 var guard=new MiniHideGuard();
+var cancelledHide=guard.Begin();
+guard.Cancel();
+Check(guard.Pending==0&&!guard.Acknowledge(cancelledHide),"show cancels the hide watchdog");
 var firstHide=guard.Begin();
 var lastHide=guard.Begin();
 Check(!guard.Acknowledge(firstHide)&&!guard.Acknowledge(0)&&guard.Pending==lastHide,

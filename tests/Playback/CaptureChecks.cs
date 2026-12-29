@@ -31,7 +31,7 @@ partial class PlayerWindow
                 Log("PASS CAPTURE");
             }
             catch(Exception ex){Log("FAIL "+ex);result=1;}
-            finally{if(!player._closed)player.Close();app.Shutdown(result);}
+            finally{if(!player._closed)player.Close();await player.ClosedTask;app.Shutdown(result);}
         };
         return app.Run(player);
     }
@@ -78,7 +78,7 @@ partial class PlayerWindow
             Check(shots is [{Subtitles:false}]&&File.Exists(shots[0].Path),"one confirmed private original");
             await WaitFor(()=>player._ui.CaptureThumb.Visibility==Visibility.Collapsed &&
                 player._ui.ThumbImage.Source==null,"thumbnail expires and releases bitmap");
-        }finally{player.Close();}
+        }finally{player.Close();await player.ClosedTask;}
         Check(progress==0&&!File.Exists(Path.Combine(profile,"player.json")),"private capture emits no progress or preferences");
     }
 
@@ -360,7 +360,10 @@ partial class PlayerWindow
         Jump(1);
         Capture(false);
         Close();
+        Close();
+        Check(_closed&&!IsVisible&&!ClosedTask.IsCompleted,"repeat close keeps the hidden player draining");
         await Task.Delay(250);
+        await ClosedTask;
         Check(shots.Count==beforeClose && _ui.ThumbImage.Source==null && _ui.ShotImage.Source==null &&
               _ui.CaptureThumb.Visibility==Visibility.Collapsed,"closing cancels seek capture and retires thumbnail");
     }

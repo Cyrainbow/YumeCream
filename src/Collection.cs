@@ -39,7 +39,7 @@ internal sealed partial class Shell
         };
         box.Loaded+=(_,_)=>field.Focus();
         box.Closing+=(_,e)=>{
-            if(finished||ending||box.Dispatcher.HasShutdownStarted||!box.IsVisible||
+            if(finished||ending||bossHidden||box.Dispatcher.HasShutdownStarted||!box.IsVisible||
                !SystemParameters.ClientAreaAnimation||box.Content is not FrameworkElement frame)return;
             if(dismissing){e.Cancel=true;return;}
             if(frame.Opacity<=.01)return;
@@ -49,7 +49,7 @@ internal sealed partial class Shell
             var fade=new DoubleAnimation(frame.Opacity,0,TimeSpan.FromMilliseconds(110)){AccelerationRatio=.4};
             fade.Completed+=(_,_)=>{
                 finished=true;
-                if(box.IsVisible)box.Close();
+                if(!box.Dispatcher.HasShutdownStarted&&box.IsLoaded)box.Close();
             };
             frame.BeginAnimation(UIElement.OpacityProperty,fade);
         };
@@ -226,7 +226,8 @@ internal sealed partial class Shell
         var start=new DateTime(year,1,1);int offset=((int)start.DayOfWeek+6)%7;
         for(int i=0;i<378;i++){
             var d=start.AddDays(i%54*7+i/54-offset);double v=stats.Days.GetValueOrDefault(d);
-            heat.Children.Add(new SoftBorder{Margin=new(1),Height=12,CornerRadius=new(3),Background=B("Text"),Opacity=d.Year!=year?0:v==0?.08:Math.Min(1,.28+v/7200),ToolTip=$"{d:MM-dd}  {Duration(v)}"});
+            heat.Children.Add(new SoftBorder{Margin=new(1),Height=12,CornerRadius=new(3),Background=B("Text"),Opacity=d.Year!=year?0:v==0?.08:Math.Min(1,.28+v/7200),
+                IsHitTestVisible=d.Year==year,ToolTip=d.Year==year?$"{d:MM-dd}  {Duration(v)}":null});
         }
         p.Children.Add(Txt("观看日历",19,"Text",true).Pad(0,24,0,13));p.Children.Add(heat);
         var bars=new UniformGrid{Columns=12};var month=stats.MonthHours;

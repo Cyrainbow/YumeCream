@@ -23,8 +23,10 @@ internal sealed partial class MiniWindow
     [DllImport("user32")] static extern int SetWindowLongW(nint h,int index,int value);
     [DllImport("user32")] static extern bool SetLayeredWindowAttributes(nint h,uint color,byte alpha,uint flags);
     [DllImport("user32")] static extern int SetWindowRgn(nint h,nint region,bool redraw);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("dwmapi.dll",ExactSpelling=true)] static extern int DwmSetWindowAttribute(nint h,uint attribute,in int value,int size);
     [DllImport("user32")] static extern nint MonitorFromPoint(Pixel point,int fallback);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("shcore")] static extern int GetDpiForMonitor(nint monitor,int type,out uint x,out uint y);
     [DllImport("gdi32")] static extern nint CreatePolygonRgn(Pixel[] points,int count,int mode);
     [DllImport("gdi32")] static extern nint CreateRectRgn(int left,int top,int right,int bottom);

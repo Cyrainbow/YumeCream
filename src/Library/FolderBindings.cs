@@ -143,7 +143,8 @@ internal sealed class FolderBindings
     internal HashSet<string> BoundFolders()=>rules.Where(kv=>kv.Value!=null).Select(kv=>kv.Key).ToHashSet(Comparer);
 
     internal static bool MatchesSource(SeasonSource source,ParsedName name)=>
-        source.Number==name.Season&&string.Equals(source.Series?.Normalize().Trim(),name.Title.Normalize().Trim(),StringComparison.OrdinalIgnoreCase);
+        source.Number==name.Season&&source.Series!=null&&string.Equals(MediaNames.NormalizeText(source.Series).Trim(),
+            MediaNames.NormalizeText(name.Title).Trim(),StringComparison.OrdinalIgnoreCase);
 
     internal (FolderBinding? Rule,bool Conflict) For(string folder)=>
         rules.Count>0&&rules.TryGetValue(Key(folder),out var rule)?(rule,rule==null):(null,false);

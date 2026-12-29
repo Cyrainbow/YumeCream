@@ -21,6 +21,8 @@ internal static class DialogFrame
     struct PixelRect { public int Left,Top,Right,Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     struct MonitorInfo { public int Size; public PixelRect Monitor,Work; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MinMaxInfo { public System.Drawing.Point Reserved,MaxSize,MaxPosition,MinTrackSize,MaxTrackSize; }
     [DllImport("user32.dll")] static extern nint MonitorFromWindow(nint hwnd,uint flags);
     [DllImport("user32.dll",EntryPoint="GetMonitorInfoW")] static extern bool GetMonitorInfo(nint monitor,ref MonitorInfo info);
 
@@ -142,13 +144,36 @@ internal static class DialogFrame
             GlassFrameThickness=new(0),CornerRadius=new(0),UseAeroCaptionButtons=false
         });
         win.PreviewKeyDown+=(_,e)=>{
-            if(e.Key!=Key.Escape || Keyboard.FocusedElement is ComboBox {IsDropDownOpen:true})return;
+            if(e.Key!=Key.Escape)return;
+            var node=Keyboard.FocusedElement as DependencyObject;
+            while(node!=null){
+                if(node is ComboBox {IsDropDownOpen:true} ||
+                    ItemsControl.ItemsControlFromItemContainer(node) is ComboBox {IsDropDownOpen:true})return;
+                node=LogicalTreeHelper.GetParent(node)??(node is Visual?VisualTreeHelper.GetParent(node):null);
+            }
             e.Handled=true;
             win.Close();
         };
+        nint RespectTaskbar(nint hwnd,int msg,nint wParam,nint lParam,ref bool handled)
+        {
+            const int WM_GETMINMAXINFO=0x24;
+            if(msg!=WM_GETMINMAXINFO)return 0;
+            var info=new MonitorInfo{Size=Marshal.SizeOf<MonitorInfo>()};
+            if(!GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info))return 0;
+            var limits=Marshal.PtrToStructure<MinMaxInfo>(lParam);
+            var area=info.Work;
+            limits.MaxPosition=new(area.Left-info.Monitor.Left,area.Top-info.Monitor.Top);
+            limits.MaxSize=new(area.Right-area.Left,area.Bottom-area.Top);
+            var dpi=VisualTreeHelper.GetDpi(win);
+            limits.MinTrackSize=new((int)Math.Ceiling(win.MinWidth*dpi.DpiScaleX),(int)Math.Ceiling(win.MinHeight*dpi.DpiScaleY));
+            Marshal.StructureToPtr(limits,lParam,false);
+            handled=true;
+            return 0;
+        }
         // Factories may populate Content after creating the dialog. Build its
         // header before WPF's first layout, leaving each caller's body intact.
         win.SourceInitialized+=(_,_)=>{
+            if(canResize && PresentationSource.FromVisual(win) is HwndSource source)source.AddHook(RespectTaskbar);
             if(win.Content is not UIElement content)return;
             win.Content=null;
             var layout=new DockPanel();

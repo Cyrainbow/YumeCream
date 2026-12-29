@@ -9,7 +9,7 @@ internal sealed class PlaybackTimeline
     internal double Current {get;private set;}
     internal bool HasSample {get;private set;}
     internal double? SeekTarget {get;private set;}
-    double reportedAt,flushedAt;
+    double reportedAt,flushedAt,seekAt;
     double? previewAt;
     bool discontinuity,completed;
     internal double? ResumePoint=>!HasSample?null:completed?0:Math.Max(0,Current-5);
@@ -41,8 +41,14 @@ internal sealed class PlaybackTimeline
     {
         Inspection.Reset();
         SeekTarget=target;
+        seekAt=now;
         discontinuity=true;
         reportedAt=previewAt??now;
+    }
+
+    internal void SettleSeek(double now,double position,bool seeking)
+    {
+        if(SeekTarget!=null&&!seeking&&now-seekAt>=.35)Restart(now,position);
     }
 
     internal void MarkSeek()

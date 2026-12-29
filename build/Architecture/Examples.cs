@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis.CSharp;
 using static Architecture.Checks;
 
 namespace Architecture;
@@ -21,6 +22,7 @@ internal static class Examples
         valid.Add("mini/MiniWindow.Native.cs","""
             namespace YumeCream.Mini;
             class MiniWindow {
+                [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
                 [System.Runtime.InteropServices.DllImport("dwmapi.dll",ExactSpelling=true)]
                 static extern int DwmSetWindowAttribute(nint h,uint key,in int value,int size);
             }
@@ -131,14 +133,16 @@ internal static class Examples
         }
         var scan=new Analysis("Fixture",[],[typeof(object).Assembly.Location,
             typeof(Enumerable).Assembly.Location,System.Reflection.Assembly.Load("System.Runtime").Location,
-            System.Reflection.Assembly.Load("System.Collections").Location]);
-        if(name is "collections" or "aliases" or "safe-collections" or "transaction")
+            System.Reflection.Assembly.Load("System.Collections").Location,typeof(System.Net.Http.HttpClient).Assembly.Location],
+            name=="conditional-writes"?LanguageVersion.Preview:LanguageVersion.Default);
+        if(name is "collections" or "aliases" or "conditional-writes" or "safe-collections" or "transaction")
             scan.Add("src/Models.cs","""
                 using System.Collections.Generic;
                 namespace AnimeDesk;
                 class LibraryState {
                     public List<int> History {get;set;}=[];
                     public List<Season> Seasons {get;set;}=[];
+                    public HashSet<int> Captures {get;}=[];
                 }
                 class Season { public List<Episode> Episodes {get;set;}=[]; }
                 class Episode { public List<int> Files {get;set;}=[]; }
@@ -169,6 +173,22 @@ internal static class Examples
                             prefs.Filters.Clear();
                         }
                     }
+                    """);
+                break;
+            case "conditional-writes":
+                scan.Add("src/Settings/Panel.cs","""
+                    using System.Collections.Generic;
+                    namespace AnimeDesk;
+                    class Panel {
+                        void Edit(LibraryState state,Settings prefs){
+                            state.History?[0]=1;
+                            prefs.Filters?["k"]="v";
+                            if(state.Seasons is { } list)list.Clear();
+                            if(state.Captures is HashSet<int> set)set.RemoveWhere(x=>x<0);
+                        }
+                    }
+                    class Intersection { void Edit(LibraryState state)=>state.Captures.IntersectWith([1]); }
+                    class Difference { void Edit(LibraryState state)=>state.Captures.SymmetricExceptWith([1]); }
                     """);
                 break;
             case "aliases":
@@ -212,6 +232,8 @@ internal static class Examples
                     class Read {
                         void Inspect(LibraryState state){
                             var rows=state.History;
+                            _=rows?[0];
+                            if(state.Seasons is { } seasons){seasons=[];seasons.Clear();}
                             var copy=rows.ToList();
                             copy.Clear();
                             var local=state.Seasons;
@@ -451,6 +473,60 @@ internal static class Examples
                 scan.Add("src/PlaybackLaunch.cs","""
                     using Engines=System.Collections.Generic.List<AnimeDesk.MpvClient>;
                     namespace AnimeDesk; class Shell { public Engines Clients { get; }=new(); }
+                    """);
+                break;
+            case "direct-http":
+                scan.Add("src/Library/Rule.cs","""
+                    using System.Net.Http;
+                    class Client { HttpClient Create()=>new(); }
+                    class Invoker { HttpMessageInvoker Create()=>new(null); }
+                    class Sockets { SocketsHttpHandler Create()=>new(); }
+                    class Handler { HttpClientHandler Create()=>new(); }
+                    """);
+                break;
+            case "safe-native-search":
+                scan.Add("src/Library/Search.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class SearchIndex {
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("icu.dll")] static extern void utrans_close(nint handle);
+                    }
+                    """);
+                break;
+            case "safe-mini-job":
+                scan.Add("src/MiniSession.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class MiniSession {
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern nint CreateJobObjectW(nint attributes,string name);
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool SetInformationJobObject(nint job,int kind,nint info,uint size);
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool AssignProcessToJobObject(nint job,nint process);
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool CloseHandle(nint handle);
+                    }
+                    """);
+                break;
+            case "forbidden-mini-kernel32":
+                scan.Add("src/MiniSession.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class MiniSession {
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern nint OpenProcess(uint access,bool inherit,uint id);
+                        [DllImport("kernel32.dll",ExactSpelling=true)] static extern bool CloseHandle(nint handle);
+                    }
+                    """);
+                break;
+            case "native-search-path":
+                scan.Add("mini/MiniWindow.Native.cs","""
+                    using System.Runtime.InteropServices;
+                    class MiniWindow {
+                        [DllImport("shcore")] static extern int GetDpiForMonitor();
+                    }
                     """);
                 break;
             case "interop":

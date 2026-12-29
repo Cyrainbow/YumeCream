@@ -27,6 +27,8 @@ internal sealed partial class SilentVideo : IDisposable
     ulong _generation;
     string _path="",_preference="",_language="";
     string[] _subtitles=[];
+    int _nextSubtitle;
+    Task<string>? _codepage;
 
     static bool IsFilePath(string path)=>!string.IsNullOrWhiteSpace(path) &&
         Path.IsPathFullyQualified(path) && !path.Contains('\0') && !path.Contains("://") &&
@@ -55,6 +57,9 @@ internal sealed partial class SilentVideo : IDisposable
     {
         Play(false);
         _generation++;
+        _nextSubtitle=0;
+        _codepage=null;
+        Set("sub-codepage","auto");
         _manual=_loaded=_restarted=Ready=Ended=false;
         _preferencesById.Clear();
         Tracks=[];
@@ -107,6 +112,13 @@ internal sealed partial class SilentVideo : IDisposable
         if(double.IsFinite(position))Set("sub-pos",F(Math.Clamp(position,0,100)));
     }
 
+    void ProbeSubtitle()
+    {
+        if(_nextSubtitle>=_subtitles.Length)return;
+        var path=_subtitles[_nextSubtitle];
+        _codepage=Task.Run(()=>SubtitleLanguage.DetectCodepage(path));
+    }
+
     internal void Tick()
     {
         VerifySilence();
@@ -118,8 +130,8 @@ internal sealed partial class SilentVideo : IDisposable
             if(e.Id==Event.None)break;
             if(e.Id is Event.Shutdown or Event.Overflow)
                 throw new InvalidOperationException("小窗播放服务已停止。");
-            if(e.Id==Event.StartFile)_active=Marshal.ReadInt64(e.Data);
-            if(e.Id==Event.EndFile && Marshal.ReadInt64(e.Data,8)==_entry)
+            if(e.Id==Event.StartFile && e.Data!=0)_active=Marshal.ReadInt64(e.Data);
+            if(e.Id==Event.EndFile && e.Data!=0 && Marshal.ReadInt64(e.Data,8)==_entry)
             {
                 int reason=Marshal.ReadInt32(e.Data);
                 if(reason==4 && Marshal.ReadInt32(e.Data,4) is -15 or -16){VideoFailed();return;}
@@ -133,17 +145,26 @@ internal sealed partial class SilentVideo : IDisposable
                 Duration=Math.Max(0,Number("duration"));
                 if(Duration>0 && Position>=Duration)Position=0;
                 if(Position>0)Seek(Position);
-                foreach(var sub in _subtitles)Send("sub-add",sub,"auto");
+                ProbeSubtitle();
                 captionsChanged=true;
             }
             // sub-add is abortable on playback end. An old completion must not
             // select a track on the next episode or undo a manual selection.
-            if(e.Id==Event.Reply && e.Token==_generation && e.Error>=0)captionsChanged=true;
+            if(e.Id==Event.Reply && e.Token==_generation){
+                captionsChanged|=e.Error>=0;
+                ProbeSubtitle();
+            }
             if(e.Id==Event.Restart && _loaded)_restarted=true;
         }
         if(!Ready && Environment.TickCount64-_loadStarted>30000)
             throw new InvalidOperationException("视频加载超时，请检查文件是否可用。");
         if(!_loaded)return;
+        if(_codepage is {IsCompleted:true} probe){
+            _codepage=null;
+            var codepage=probe.IsCompletedSuccessfully?probe.Result:"";
+            Set("sub-codepage",codepage.Length==0?"auto":codepage);
+            if(Send("sub-add",_subtitles[_nextSubtitle++],"auto")==0)ProbeSubtitle();
+        }
         if(captionsChanged)RefreshSubtitles();
         if(!_restarted || Read("seeking")=="yes")return;
         if(Read("vid")=="no" || Read("vo-configured")!="yes"){VideoFailed();return;}

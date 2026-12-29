@@ -1,5 +1,7 @@
 using AnimeDesk;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 
 internal static class DetailChecks
@@ -46,6 +48,20 @@ internal static class DetailChecks
         picture.SetResult("late");
         await loading;
         check(updated==0&&!jobs.Busy,"leaving cast view rejects a late portrait");
+        var incoming=new BangumiSnapshot{Id=42,Name="wish",Cast=[actor]};
+        var wish=writer.AddWish(incoming)!;
+        incoming.Cast.Clear();
+        check(!incoming.Incomplete&&wish.Metadata.Incomplete&&wish.Metadata!=incoming&&wish.Metadata.Cast.Count==1,
+            "adding a wish owns its incomplete flag and cast list");
+        season.Metadata.Cast=[actor with{Picture="missing"},actor with{Picture="invalid"},actor];
+        var portraits=new SeasonInfoSession(library,season,jobs,(url,_)=>url switch{
+            "missing"=>throw new HttpRequestException(null,null,HttpStatusCode.NotFound),
+            "invalid"=>throw new InvalidDataException(),
+            _=>Task.FromResult("saved")
+        },(_,_)=>related.Task);
+        var loaded=new List<int>();
+        await portraits.PortraitsAsync(loaded.Add);
+        check(loaded is [2],"missing and invalid portraits do not block later cast members");
         loading=page.RelatedAsync(sequel,_=>updated++);
         var preview=MetadataTarget.Capture(season);
         season.BangumiId=32;

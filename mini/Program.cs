@@ -46,7 +46,10 @@ internal sealed class Program
             while(await input.ReadLineAsync() is {Length:>0 and <=524288} line){
                 var data=JsonSerializer.Deserialize<MiniCommand>(line);
                 if(data==null||data.Version!=1)break;
-                await app.Dispatcher.InvokeAsync(()=>Receive(data),DispatcherPriority.Send);
+                if(await app.Dispatcher.InvokeAsync(()=>{
+                    try{Receive(data);}catch{Finish("error");}
+                    return closing;
+                },DispatcherPriority.Send))return;
             }
         }catch(Exception){ /* EOF or malformed input must not leave an orphaned viewer. */ }
         if(!app.Dispatcher.HasShutdownStarted)_=app.Dispatcher.BeginInvoke(()=>Finish("orphan"),DispatcherPriority.Send);
@@ -190,7 +193,15 @@ internal sealed class Program
             if(kind!="orphan")Send(kind,true);
         }catch{kind="error";}
         finally{
-            try{video?.Dispose();}finally{app.Shutdown(kind=="error"?1:0);}
+            var old=video;video=null;
+            int code=kind=="error"?1:0;
+            if(old!=null&&!app.Dispatcher.HasShutdownStarted)_=FinishShutdownAsync(old,code);
+            else{try{old?.Dispose();}finally{app.Shutdown(code);}}
         }
+    }
+    async Task FinishShutdownAsync(SilentVideo old,int code)
+    {
+        try{await Task.WhenAny(Task.Run(old.Dispose),Task.Delay(3000));}
+        finally{app.Shutdown(code);}
     }
 }

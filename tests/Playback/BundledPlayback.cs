@@ -461,7 +461,8 @@ internal sealed partial class Shell
         var session=mini!;
         weak.Add(new(session));
         using var child=Process.GetProcessById(session.Pid);
-        PlaybackProbe.Require(!child.HasExited&&normal.Released&&player==null&&!IsVisible&&File.Exists(GuardFile),
+        PlaybackProbe.Require(!child.HasExited&&normal.Released&&normal.ClosedTask.IsCompletedSuccessfully&&
+            player==null&&!IsVisible&&File.Exists(GuardFile),
             "handoff released previous player before mini");
         session.Send(new("return"));
         await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true&&child.HasExited,
@@ -473,6 +474,7 @@ internal sealed partial class Shell
         await restored.VerifyHeld(restored.ResumeTarget);
         restored.Close();
         PlaybackProbe.Require(restored.Released,"handoff released restored player");
+        await restored.ClosedTask;
     }
 
     void CheckPictures(string fileId)

@@ -21,7 +21,7 @@ internal sealed class CorrectionPlan
     readonly Version[] versions;
     readonly FolderBinding[] rules;
 
-    internal CorrectionPlan(LibraryState state,Edit input)
+    internal CorrectionPlan(LibraryState state,Edit input,LibraryScanner.ParseName? parse=null)
     {
         Input=input with{Series=input.Series.Trim()};
         var (source,episode,selected,series,seasonNumber,kind,number,batch,remember)=Input;
@@ -40,12 +40,20 @@ internal sealed class CorrectionPlan
         var folder=Path.GetDirectoryName(selected.Path);
         bool SameDirectory(string path)=>!string.IsNullOrEmpty(folder)&&Path.GetDirectoryName(path) is {} dir&&
             LibraryScanner.SameFolder(folder,dir);
-        var anchor=batch?MediaNames.Parse(selected.Path).Number:0;
+        parse??=MediaNames.Parse;
+        double EpisodeNumber(string path)
+        {
+            try{return parse(path,out _).Number;}
+            catch(System.Text.RegularExpressions.RegexMatchTimeoutException){
+                throw new ArgumentException("部分文件名识别超时，请取消批量修改后单独调整。");
+            }
+        }
+        var anchor=batch?EpisodeNumber(selected.Path):0;
         var entries=(from ep in source.Episodes
                      where ep.Kind==episode.Kind
                      from file in ep.Files
                      where file==selected||batch&&!file.Pending&&SameDirectory(file.Path)
-                     let next=file==selected?number:number+(MediaNames.Parse(file.Path).Number-anchor)
+                     let next=file==selected?number:number+(EpisodeNumber(file.Path)-anchor)
                      orderby next,file.Path
                      select (ep,file,next)).ToArray();
         if(entries.Any(x=>x.next<0||!double.IsFinite(x.next)))throw new ArgumentException("新集数包含无效值，请调整起始集数。");

@@ -120,9 +120,14 @@ internal static class Ownership
                 case IParenthesizedOperation parens:value=parens.Operand;continue;
                 case ILocalReferenceOperation reference:
                     var local=reference.Local;
-                    if(local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax decl||
+                    if(local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not {} decl||
                         decl.FirstAncestorOrSelf<BlockSyntax>() is not {} scope)return null;
-                    var source=(model.GetOperation(decl) as IVariableDeclaratorOperation)?.Initializer?.Value;
+                    var source=decl switch{
+                        VariableDeclaratorSyntax=>(model.GetOperation(decl) as IVariableDeclaratorOperation)?.Initializer?.Value,
+                        SingleVariableDesignationSyntax {Parent:PatternSyntax pattern}
+                            when model.GetOperation(pattern)?.Parent is IIsPatternOperation test=>test.Value,
+                        _=>null
+                    };
                     foreach(var assign in scope.DescendantNodes().OfType<AssignmentExpressionSyntax>()){
                         if(assign.SpanStart>=reference.Syntax.SpanStart)break;
                         if(assign.Span.End>reference.Syntax.SpanStart||
@@ -173,8 +178,12 @@ internal static class Ownership
                 case IMethodReferenceOperation reference when reference.Instance==use:
                     return Mutator(reference.Method);
                 case IConditionalAccessOperation conditional when conditional.Operation==use:
-                    return conditional.WhenNotNull is IInvocationOperation {Instance:IConditionalAccessInstanceOperation} call
-                        &&Mutator(call.TargetMethod);
+                    return conditional.WhenNotNull switch{
+                        IInvocationOperation {Instance:IConditionalAccessInstanceOperation} call=>Mutator(call.TargetMethod),
+                        IAssignmentOperation {Target:IPropertyReferenceOperation {Instance:IConditionalAccessInstanceOperation}}=>true,
+                        IIncrementOrDecrementOperation {Target:IPropertyReferenceOperation {Instance:IConditionalAccessInstanceOperation}}=>true,
+                        _=>false
+                    };
                 default:return false;
             }
         }
@@ -182,6 +191,7 @@ internal static class Ownership
         static bool Mutator(IMethodSymbol method)=>!method.IsStatic&&
             method.ContainingNamespace.ToDisplayString() is "System.Collections.Generic" or "System.Collections"&&
             method.Name is "Add" or "AddRange" or "TryAdd" or "Clear" or "Insert" or "InsertRange" or "Remove"
-                or "RemoveAll" or "RemoveAt" or "RemoveRange" or "Sort" or "Reverse" or "UnionWith" or "ExceptWith";
+                or "RemoveAll" or "RemoveAt" or "RemoveRange" or "Sort" or "Reverse" or "UnionWith" or "ExceptWith"
+                or "RemoveWhere" or "IntersectWith" or "SymmetricExceptWith";
     }
 }

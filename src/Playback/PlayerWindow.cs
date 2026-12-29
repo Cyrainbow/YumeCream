@@ -39,6 +39,10 @@ public sealed partial class PlayerWindow : Window
 
     readonly Func<PlayerItem,CancellationToken,Task<IDisposable>>? _acquire;
     IDisposable? _mediaLease;
+    Task? _retiringPreview;
+    bool _draining;
+    readonly TaskCompletionSource _closedSource=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task ClosedTask=>_closedSource.Task;
 
     public PlayerWindow(PlayerRequest request):this(request,null){}
     internal PlayerWindow(PlayerRequest request,Func<PlayerItem,CancellationToken,Task<IDisposable>>? acquire)
@@ -148,8 +152,6 @@ public sealed partial class PlayerWindow : Window
         {
             StartFailed=true;
             _tick.Stop();
-            var old=_mpv;_mpv=null;
-            old?.Dispose();
             // Let WPF finish attaching the native frame before closing it.
             _=Dispatcher.InvokeAsync(()=>{
                 if(_closed)return;
@@ -165,22 +167,59 @@ public sealed partial class PlayerWindow : Window
         CancelSeekDrag();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        try{base.OnClosed(e);}
+        finally{_closedSource.TrySetResult();}
+    }
     void Shutdown(object? sender,System.ComponentModel.CancelEventArgs e)
     {
+        if(_draining){e.Cancel=true;return;}
         if(_closed || e.Cancel) return;
         _closed=true;
         Design.ZoomChanged-=ZoomControls;
         try{
             _tick.Stop();_mouseTimer.Stop();_holdTimer.Stop();_load.Cancel();_load.Dispose();
             _capture.Dispose();
-            _preview?.Dispose();
             if(_loaded && !_ended) Sample(true);
-            if(_mpv!=null&&!StartFailed){SaveBounds();SavePreferences();}
+            if(_mpv!=null&&!StartFailed){
+                if(_loaded&&!_paused&&!_ended)Core.Set("pause",true);
+                SaveBounds();SavePreferences();
+            }
         }
         finally{
-            var old=_mpv;_mpv=null;
-            try{_ui.Close();}
-            finally{try{old?.Dispose();}finally{_mediaLease?.Dispose();_mediaLease=null;}}
+            var oldMpv=_mpv;_mpv=null;
+            var oldPreview=_preview;_preview=null;
+            var retiring=_retiringPreview;_retiringPreview=null;
+            var oldLease=_mediaLease;_mediaLease=null;
+            try{_ui.Close();Hide();}
+            finally{
+                if((oldMpv!=null||oldPreview!=null||retiring!=null)&&!Dispatcher.HasShutdownStarted){
+                    e.Cancel=_draining=true;
+                    _=FinishShutdownAsync(oldMpv,oldPreview,retiring,oldLease);
+                }else{
+                    try{oldPreview?.Dispose();}
+                    finally{try{oldMpv?.Dispose();}finally{oldLease?.Dispose();}}
+                }
+            }
+        }
+    }
+    async Task FinishShutdownAsync(MpvClient? oldMpv,SeekPreview? oldPreview,Task? retiring,IDisposable? oldLease)
+    {
+        var preview=oldPreview?.DisposeAsync()??Task.CompletedTask;
+        // Keep the HWND pumping messages and never reenter Close from Closing.
+        await Dispatcher.Yield(DispatcherPriority.Normal);
+        try{
+            if(!preview.IsCompleted||retiring!=null)
+                await Task.WhenAny(Task.WhenAll(preview,retiring??Task.CompletedTask),Task.Delay(1500));
+            if(oldMpv!=null)await Task.Run(oldMpv.Dispose);
+        }finally{
+            try{oldLease?.Dispose();}
+            finally{
+                _draining=false;
+                if(!Dispatcher.HasShutdownStarted)Close();
+                else _closedSource.TrySetResult();
+            }
         }
     }
     void SavePreferences()
@@ -205,7 +244,7 @@ public sealed partial class PlayerWindow : Window
             if(_timeline.ResumePoint is double resume) _resume[_index]=resume;
         }
         _load.Cancel();_load.Dispose();_load=new();
-        _preview?.Dispose();_preview=null;
+        RetirePreview();
         _index=index;
         if(_handoff?.FileId!=Current.Id)_handoff=null;
         _session=_handoff?.SessionId??Guid.NewGuid().ToString("N");
@@ -227,14 +266,29 @@ public sealed partial class PlayerWindow : Window
         ShowControls();
         BeginLoad();
     }
+    void RetirePreview()
+    {
+        var retiring=_preview?.DisposeAsync();_preview=null;
+        if(retiring!=null)_retiringPreview=_retiringPreview is {} prior?Task.WhenAll(prior,retiring):retiring;
+    }
     async void BeginLoad()
     {
+        _subGeneration++;
+        _pendingSubs.Clear();
+        _pendingManual=null;
+        _subReplies=0;
         _events.Expect(null);
         _opening=true;
         var token=_load.Token;
         try
         {
             Core.Set("pause",true);
+            if(_retiringPreview is {} prior){
+                // A superseding load or close must still see the same worker.
+                await Task.WhenAny(prior,Task.Delay(1500));
+                if(_closed||token.IsCancellationRequested)return;
+                _retiringPreview=null;
+            }
             if(_mediaLease!=null){
                 Core.Command("stop");
                 _mediaLease.Dispose();_mediaLease=null;
@@ -245,6 +299,7 @@ public sealed partial class PlayerWindow : Window
                 _mediaLease=lease;
             }
             Core.Set("hwdec",_prefs.Software || _recovery?"no":"auto");
+            Core.Set("sub-codepage","auto");
             Core.Set("sid","auto");Core.Set("aid",_holdForReturn?"no":"auto");
             if(_holdForReturn&&(!Core.Flag("pause")||Core.Get("aid")!="no"))
                 throw new InvalidOperationException("无法安全恢复暂停状态。");
@@ -257,15 +312,14 @@ public sealed partial class PlayerWindow : Window
         }
         catch(Exception ex){if(!_closed&&!token.IsCancellationRequested)Failed(ex.Message);}
     }
-    void Failed(string message)
+    async void Failed(string message)
     {
         if(_loaded) Sample(true);
         _opening=_loaded=false;
         _inspection.Reset();
         _capture.Reset();
-        _mediaLease?.Dispose();_mediaLease=null;
         _load.Cancel();
-        _preview?.Dispose();_preview=null;
+        RetirePreview();
         CancelSeekDrag();
         _ui.Seek.IsEnabled=false;
         _ui.Elapsed.Text="无法播放";
@@ -274,6 +328,13 @@ public sealed partial class PlayerWindow : Window
         _ui.PlayButton.Content="\uE768";
         ShowControls();
         Notify(message,12);
+        if(_retiringPreview is {} prior){
+            var load=_load;
+            await Task.WhenAny(prior,Task.Delay(1500));
+            if(_closed||load!=_load)return;
+            _retiringPreview=null;
+        }
+        _mediaLease?.Dispose();_mediaLease=null;
     }
     void Ready()
     {
@@ -302,6 +363,11 @@ public sealed partial class PlayerWindow : Window
         {
             var evt=Core.Next();
             if(evt.Id==MpvClient.Event.None)return;
+            if(evt.Id==MpvClient.Event.Reply){
+                if(evt.Token==_subGeneration && _loaded && !_load.IsCancellationRequested &&
+                    _subReplies>0 && --_subReplies==0)ContinueSubtitles();
+                continue;
+            }
             switch(_events.Route(evt,_opening,_loaded,!_recovery&&!_prefs.Software))
             {
                 case PlaybackEvents.Step.Ready: Ready();break;
@@ -335,6 +401,7 @@ public sealed partial class PlayerWindow : Window
         if(_loaded)
         {
             double pos=Core.Number("time-pos",-1);
+            _timeline.SettleSeek(Now,pos,Core.Flag("seeking"));
             if(_duration<=0)
             {
                 _duration=Core.Number("duration");

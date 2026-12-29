@@ -40,9 +40,9 @@ internal sealed partial class Shell
     static void Warn(string msg)=>DialogFrame.Alert(null,msg);
     void Status(Season s)
     {
-        var options=Statuses.Select(t=>(t+(s.Status==t?"     ✓":""),(Action)(()=>{edits.Status(s,t);Render(true);Toast("已由你指定，重播不会改动此状态");}))).ToList();
-        options.Add(("恢复自动管理",()=>{edits.Status(s,null);Render(true);Toast("已恢复自动管理");}));
-        options.Add(("重新追番",()=>{if(player!=null||mini!=null||switchingPlayer){Toast("请先关闭播放窗口。");return;}if(Confirm("开始新一轮，重置单集进度并恢复自动管理？历史和评价会保留。"))WithSnapshot(()=>{edits.Rewatch(s);Render(true);});}));
+        var options=Statuses.Select(t=>(t+(s.Status==t?"     ✓":""),(Action)(()=>{if(!TryCommit(()=>edits.Status(s,t)))return;Render(true);Toast("已由你指定，重播不会改动此状态");}))).ToList();
+        options.Add(("恢复自动管理",()=>{if(!TryCommit(()=>edits.Status(s,null)))return;Render(true);Toast("已恢复自动管理");}));
+        options.Add(("重新追番",()=>{if(player!=null||mini!=null||switchingPlayer){Toast("请先关闭播放窗口。");return;}if(Confirm("开始新一轮，重置单集进度并恢复自动管理？历史和评价会保留。"))WithSnapshot(()=>{if(TryCommit(()=>edits.Rewatch(s)))Render(true);});}));
         Choose("观看状态",options);
     }
     void Options(Season s)
@@ -70,28 +70,35 @@ internal sealed partial class Shell
     string? CopyArt(string path,bool portrait)
     {
         if(!File.Exists(path))return null;
-        var dir=Local("images");Directory.CreateDirectory(dir);
-        var rel="images/"+Guid.NewGuid().ToString("N")+".png";
-        var bm=new BitmapImage();bm.BeginInit();bm.CacheOption=BitmapCacheOption.OnLoad;bm.UriSource=new(path);bm.DecodePixelWidth=portrait?900:1920;bm.EndInit();bm.Freeze();
-        BitmapSource src=bm;
-        if(portrait){
-            int w=Math.Min(bm.PixelWidth,bm.PixelHeight*2/3),h=Math.Min(bm.PixelHeight,w*3/2);
-            var slider=new Slider{Minimum=0,Maximum=1,Value=.5,Margin=new(10,16,10,16)};
-            AutomationProperties.SetName(slider,"调整封面位置");
-            var preview=new Image{Width=190,Height=285,Source=bm,Stretch=Stretch.UniformToFill};
-            preview.SizeChanged+=(_,_)=>preview.Clip=SoftBorder.Outline(preview.RenderSize,Design.Poster);
-            RenderOptions.SetBitmapScalingMode(preview,BitmapScalingMode.HighQuality);
-            void Crop(){src=new CroppedBitmap(bm,new((int)((bm.PixelWidth-w)*slider.Value),(int)((bm.PixelHeight-h)*slider.Value),w,h));preview.Source=src;}
-            Crop();slider.ValueChanged+=(_,_)=>Crop();
-            var p=Stack(preview,slider);var dialog=Dialog("调整封面位置",p,360);
-            p.Children.Add(Btn("使用封面",()=>dialog.DialogResult=true,"","primary"));
-            if(dialog.ShowDialog()!=true)return null;
+        try{
+            var dir=Local("images");Directory.CreateDirectory(dir);
+            var rel="images/"+Guid.NewGuid().ToString("N")+".png";
+            var bm=new BitmapImage();bm.BeginInit();bm.CacheOption=BitmapCacheOption.OnLoad;bm.UriSource=new(path);bm.DecodePixelWidth=portrait?900:1920;bm.EndInit();bm.Freeze();
+            BitmapSource src=bm;
+            if(portrait){
+                if(bm.PixelWidth<2||bm.PixelHeight<2)throw new InvalidOperationException();
+                int w=Math.Min(bm.PixelWidth,bm.PixelHeight*2/3),h=Math.Min(bm.PixelHeight,w*3/2);
+                var slider=new Slider{Minimum=0,Maximum=1,Value=.5,Margin=new(10,16,10,16)};
+                AutomationProperties.SetName(slider,"调整封面位置");
+                var preview=new Image{Width=190,Height=285,Source=bm,Stretch=Stretch.UniformToFill};
+                preview.SizeChanged+=(_,_)=>preview.Clip=SoftBorder.Outline(preview.RenderSize,Design.Poster);
+                RenderOptions.SetBitmapScalingMode(preview,BitmapScalingMode.HighQuality);
+                void Crop(){src=new CroppedBitmap(bm,new((int)((bm.PixelWidth-w)*slider.Value),(int)((bm.PixelHeight-h)*slider.Value),w,h));preview.Source=src;}
+                Crop();slider.ValueChanged+=(_,_)=>Crop();
+                var p=Stack(preview,slider);var dialog=Dialog("调整封面位置",p,360);
+                p.Children.Add(Btn("使用封面",()=>dialog.DialogResult=true,"","primary"));
+                if(dialog.ShowDialog()!=true)return null;
+            }
+            var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(src));
+            var output=Local(rel);
+            var fs=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            try{using(fs)enc.Save(fs);return rel;}
+            catch{DiscardNewImage(rel);throw;}
+        }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException
+            or ArgumentException or System.Runtime.InteropServices.COMException){
+            Toast("无法读取或保存这张图片，请检查图片格式和磁盘空间。");
+            return null;
         }
-        var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(src));
-        var output=Local(rel);
-        var fs=new FileStream(output,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        try{using(fs)enc.Save(fs);return rel;}
-        catch{DiscardNewImage(rel);throw;}
     }
     // Only newly encoded copies belong to this command, never the input file.
     void DiscardNewImage(string relative)
