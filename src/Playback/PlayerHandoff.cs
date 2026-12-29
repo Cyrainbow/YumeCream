@@ -32,13 +32,17 @@ public sealed partial class PlayerWindow
                 throw new InvalidOperationException("无法暂停原播放会话");
         }
         _ui.Hide(); Hide();
+        // A second handoff can precede the last asynchronous subtitle reply.
+        // Prefer the pending session until the user makes another selection.
+        var pending=_manualSubtitle?null:_handoff;
         var tracks=_loaded?Tracks(false):[];
         var sub=tracks.FirstOrDefault(t=>t.Id.ToString()==_mpv?.Get("sid"));
-        string preferred=sub==null?"":sub.External?sub.File:"@"+sub.Id;
+        string preferred=pending?.Preferred??(sub==null?"":sub.External?sub.File:"@"+sub.Id);
+        bool hidden=pending?.SubHidden??(_loaded?!Core.Flag("sub-visibility"):_track.SubtitleHidden);
         var position=!_loaded?_start:_inspection.Active?_current:Position;
         var snapshot=new PlaybackPoint(_index,Math.Max(0,position),playing,_speed,preferred,
-            _track.SubtitleHidden,_track.Delay,_prefs.AutoNext,_prefs.Software,
-            tracks.Where(t=>t.External).Select(t=>t.File).ToArray(),Current.Id,_session,Muted:muted);
+            hidden,_track.Delay,_prefs.AutoNext,_prefs.Software,
+            pending?.Sidecars??tracks.Where(t=>t.External).Select(t=>t.File).ToArray(),Current.Id,_session,Muted:muted);
         if(_mpv!=null)Core.Command("set","aid","no");
         return snapshot;
     }

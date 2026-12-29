@@ -109,7 +109,7 @@ internal static class MiSansSetup
             if(request.IsCancellationRequested&&result!=true)result=null;
             if(result!=false)dialog.Close();
         }
-        dialog.ShowDialog();
+        DialogFrame.ShowDecision(dialog);
         return result;
     }
 }

@@ -121,6 +121,8 @@ public sealed partial class Store : IDisposable
         var state=ReadHeader(payload);
         if(state.Prefs==null||state.Roots==null||state.Seasons==null||state.History==null||state.Captures==null||
             state.FolderRules==null||state.IgnoredPaths==null)throw new InvalidDataException("媒体库资料不完整。");
+        // Treat legacy null like an omitted layout. An empty list hides all rows by choice.
+        state.Prefs.HomeRows??=new Settings().HomeRows;
         foreach(var (key,json) in rows){
             switch(key.Kind){
                 case "library" when key.Id=="main":break;
