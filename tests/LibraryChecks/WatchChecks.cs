@@ -1,9 +1,11 @@
 using AnimeDesk;
+using Microsoft.Data.Sqlite;
 
 static class WatchChecks
 {
     public static void Run(string temporaryDirectory, Action<bool, string> assert)
     {
+        CheckLegacyIntervals(temporaryDirectory, assert);
         var root = Path.Combine(temporaryDirectory, "watch-round");
         var one = new Episode { Number = 1, Files = [new(), new()] };
         var two = new Episode { Number = 2, Files = [new()] };
@@ -78,5 +80,91 @@ static class WatchChecks
         library.Prefs.AutoStart = false;
         Watch.Update(library, season, regular, regular.Files[0], current, 24.5, 26, 1440, 1.5);
         assert(season is { Status: "未标记", AutoStartSeconds: 60 }, "watch: disabling automatic start preserves current status");
+    }
+
+    static void CheckLegacyIntervals(string root, Action<bool,string> check)
+    {
+        var cut = new MediaFile { Played = [new(70, 80), null!, new(0, 30), new(20, 50), new(0, double.PositiveInfinity)] };
+        var episode = new Episode { Files = [cut] };
+        var owner = new Season { Round = 2, Episodes = [episode] };
+        var library = new LibraryState { Seasons = [owner] };
+        Watch.Update(library, owner, episode, cut, new(), 50, 60, 100, 10, privacy: true);
+        Watch.Update(library, owner, episode, cut, new() { Seconds = 1, Round = 1 }, 50, 60, 100, 10);
+        check(cut.Played.Count == 5 && library.History.Count == 0, "private and late reports cannot repair or count coverage");
+        Watch.Update(library, owner, episode, cut, new(), 50, 60, 100, 10);
+        check(cut.Played.SequenceEqual([new Coverage(0, 60), new Coverage(70, 80)]) && !episode.Watched &&
+            library.History.Single().Seconds == 10, "live recovery preserves gaps and counts new time only");
+        cut.Played = [new(0, 9000), new(80, 100.01)];
+        Watch.Update(library, owner, episode, cut, new(), 0, 1, 100, 1);
+        check(!episode.Watched && cut.Played.SequenceEqual([new Coverage(0, 1), new Coverage(80, 100.01)]),
+            "discard impossible endpoints without rejecting sub-frame duration drift");
+
+        // Change the persisted row so backup validation, restore and startup all see the same old record.
+        foreach (var kind in new[] { "missing", "null", "mixed", "wrongType" })
+        {
+            var source = Path.Combine(root, "interval-" + kind);
+            var archive = source + ".zip";
+            var restored = source + "-restore";
+            var file = new MediaFile { Position = 2, Duration = 35 };
+            var ep = new Episode { Number = 1, Files = [file], PreferredFileId = file.Id };
+            var season = new Season { Status = "看完", Manual = true, Round = 3, Episodes = [ep] };
+            var previous = new WatchSession { SeasonId = season.Id, EpisodeId = ep.Id, FileId = file.Id,
+                Round = 2, Position = 2, Seconds = 2 };
+            using (var db = new Store(source))
+            {
+                db.Save(new() { Seasons = [season], History = [previous] });
+                using var sqlite = new SqliteConnection(new SqliteConnectionStringBuilder {
+                    DataSource = Path.Combine(source, "library.sqlite3"), Pooling = false }.ToString());
+                sqlite.Open();
+                using var command = sqlite.CreateCommand();
+                const string path = "$.Episodes[0].Files[0].Played";
+                string value = kind switch {
+                    "mixed" => """[{"Start":6,"End":10},null,{"Start":0,"End":7},{"Start":12,"End":11},{"Start":-15,"End":20}]""",
+                    "wrongType" => "{}",
+                    _ => "null"
+                };
+                string update = kind == "missing" ? $"json_remove(payload,'{path}')" : $"json_set(payload,'{path}',json($value))";
+                if (kind != "missing") command.Parameters.AddWithValue("$value", value);
+                command.CommandText = $"UPDATE records SET payload={update} WHERE kind='season'";
+                check(command.ExecuteNonQuery() == 1, "coverage fixture " + kind);
+                db.Backup(archive);
+            }
+            using (var db = new Store(restored))
+            {
+                if (kind == "wrongType")
+                {
+                    db.Save(new() { Seasons = [new() { Name = "untouched" }] });
+                    bool rejected = false;
+                    try { db.Preview(archive); }
+                    catch (InvalidDataException ex) { rejected = ex.Message.Contains("观看区间"); }
+                    check(rejected && db.Load().Seasons.Single().Name == "untouched", "invalid coverage shape rejected before restore");
+                    continue;
+                }
+                _ = db.Preview(archive);
+                db.Restore(archive);
+            }
+            using (var db = new Store(restored))
+            {
+                var state = db.Load();
+                season = state.Seasons.Single();
+                ep = season.Episodes.Single();
+                file = ep.Files.Single();
+                check((kind == "mixed" ? file.Played is [{ Start: 0, End: 10 }] : file.Played is []) &&
+                    !ep.Watched && ep.PreferredFileId == file.Id && file.Position == 2 &&
+                    state.History.Single().Id == previous.Id, "recover intervals without inferring completion " + kind);
+                var session = new WatchSession();
+                Watch.Update(state, season, ep, file, session, 0, 31, 35, 15.5);
+                check(!ep.Watched && session.Seconds == 15.5, "2x playback below threshold " + kind);
+                Watch.Update(state, season, ep, file, session, 31, 31.5, 35, .25);
+                db.SavePlayback(season, session);
+            }
+            using var reopen = new Store(restored);
+            var saved = reopen.Load();
+            var reopened = saved.Seasons.Single();
+            check(reopened is { Manual: true, Status: "看完", Round: 3, AutoStartSeconds: 15.75 } &&
+                reopened.Episodes.Single() is { Watched: true, Files: [{ Position: 31.5, Played: [{ Start: 0, End: 31.5 }] }] } &&
+                saved.History.Count == 2 && saved.History.Single(s => s.Round == 3).Seconds == 15.75,
+                "90 percent watched and unique elapsed time after restart " + kind);
+        }
     }
 }
