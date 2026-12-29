@@ -18,7 +18,8 @@ internal sealed class ProfileImages(string root)
         return full;
     }
 
-    readonly Dictionary<string,(long Size,long Stamp,WeakReference<BitmapImage> Image)> bitmaps = new();
+    readonly Dictionary<string,(long Size,long Stamp,WeakReference<BitmapImage> Image,long Used)> bitmaps = new();
+    long sequence;
     internal BitmapImage? Picture(string? path,int width=480)
     {
         if(string.IsNullOrWhiteSpace(path))return null;
@@ -33,17 +34,25 @@ internal sealed class ProfileImages(string root)
                 if(File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint))return null;
             var stamp=file.LastWriteTimeUtc.Ticks;
             if(bitmaps.TryGetValue(k,out var entry)&&entry.Size==file.Length&&entry.Stamp==stamp
-                &&entry.Image.TryGetTarget(out var pic))return pic;
+                &&entry.Image.TryGetTarget(out var pic)){
+                bitmaps[k]=(entry.Size,stamp,entry.Image,++sequence);
+                return pic;
+            }
             var img=new BitmapImage();
             img.BeginInit();img.CacheOption=BitmapCacheOption.OnLoad;img.DecodePixelWidth=width;
             using var stream=new FileStream(real,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
             img.StreamSource=stream;img.EndInit();
             img.Freeze();
-            if(bitmaps.Count>=320){
-                foreach(var key in bitmaps.Keys.Where(n=>!bitmaps[n].Image.TryGetTarget(out _)).ToArray())bitmaps.Remove(key);
-                if(bitmaps.Count>=320)bitmaps.Remove(bitmaps.Keys.First());
+            if(bitmaps.Count>=320&&!bitmaps.ContainsKey(k)){
+                string? oldest=null;
+                long used=long.MaxValue;
+                foreach(var (key,value) in bitmaps){
+                    if(!value.Image.TryGetTarget(out _))bitmaps.Remove(key);
+                    else if(value.Used<used){oldest=key;used=value.Used;}
+                }
+                if(bitmaps.Count>=320)bitmaps.Remove(oldest!);
             }
-            bitmaps[k]=(file.Length,stamp,new(img));return img;
+            bitmaps[k]=(file.Length,stamp,new(img),++sequence);return img;
         }catch{bitmaps.Remove(k);return null;}
     }
 }

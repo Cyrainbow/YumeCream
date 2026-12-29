@@ -15,7 +15,10 @@ internal static class SearchIndex
     [DllImport("icu.dll", ExactSpelling=true)]
     static extern void utrans_close(IntPtr t);
     static readonly object Sync=new();
-    static readonly Dictionary<string,string[]> Keys = new(StringComparer.Ordinal);
+    const int MaxKeys=65536;
+    static readonly Dictionary<string,LinkedListNode<(string Key,string[] Value)>> Keys=new(StringComparer.Ordinal);
+    static readonly LinkedList<(string Key,string[] Value)> Order=new();
+    static readonly Regex WordRegex=new(@"[\p{L}\p{Nd}]+",RegexOptions.Compiled|RegexOptions.CultureInvariant);
     static bool unavailable;
     static IntPtr handle;
     static SearchIndex() => AppDomain.CurrentDomain.ProcessExit+=(_,_) => {
@@ -31,12 +34,15 @@ internal static class SearchIndex
     static string[] GetKeys(string original,bool latin)
     {
         lock(Sync){
-            if(Keys.TryGetValue(original,out var existing)&&(!latin||existing.Length>1))return existing;
-            var normalized=existing?[0]??Fold(original);
-            if(Keys.Count>=50000)Keys.Clear();
+            if(Keys.TryGetValue(original,out var node)){
+                Order.Remove(node);Order.AddFirst(node);
+                var existing=node.Value.Value;
+                if(!latin||existing.Length>1)return existing;
+            }
+            var normalized=node?.Value.Value[0]??Fold(original);
             // A search in the original script does not need the ICU pinyin
             // transform. Upgrade a cached title only on a Latin query.
-            if(!latin)return Keys[original]=[normalized];
+            if(!latin)return Cache([normalized]);
             var result=new List<string>{normalized};
             if(!unavailable && original.Any(c=>c>='\u3400'&&c<='\u9fff') && original.Length<=1024){
                 int code=0;
@@ -51,14 +57,27 @@ internal static class SearchIndex
                         if(code<=0 && len>=0 && len<chars.Length){
                             var py=new string(chars,0,len);
                             result.Add(Fold(py));
-                            result.Add(Fold(string.Concat(Regex.Matches(py,@"[\p{L}\p{Nd}]+").Select(m=>m.Value[0]))));
+                            result.Add(Fold(string.Concat(WordRegex.Matches(py).Select(m=>m.Value[0]))));
                         }
                     }
                 }
                 catch(Exception e)when(e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException){unavailable=true;}
             }
             if(result.Count==1)result.Add("");
-            return Keys[original]=result.ToArray();
+            return Cache(result.ToArray());
+
+            string[] Cache(string[] value)
+            {
+                if(node!=null)node.Value=(original,value);
+                else{
+                    if(Keys.Count>=MaxKeys){
+                        Keys.Remove(Order.Last!.Value.Key);
+                        Order.RemoveLast();
+                    }
+                    Keys[original]=Order.AddFirst((original,value));
+                }
+                return value;
+            }
         }
     }
     internal static void Prepare(string value)

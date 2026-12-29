@@ -25,11 +25,22 @@ internal sealed record DeferredName(Season Source,MediaFile File,bool Protected)
     internal static bool NeedsParse(MediaFile f)=>f.Pending&&f.PendingReplacement==null&&f.ConfirmedReplacementPath==null&&
         (f.NumberOrigin==NumberSource.Review||f.Reason==Timeout&&f.NumberOrigin is NumberSource.Unparsed or NumberSource.Name);
 
+    internal sealed class References(LibraryState state)
+    {
+        internal readonly HashSet<string> Seasons=SeasonRetention.SeasonReferences(state).ToHashSet();
+        internal readonly ILookup<string,(string EpisodeId,string FileId)> Versions=state.History
+            .Select(h=>(h.SeasonId,h.EpisodeId,h.FileId))
+            .Concat(state.Captures.Select(c=>(c.SeasonId,c.EpisodeId,c.FileId)))
+            .ToLookup(r=>r.SeasonId,r=>(r.EpisodeId,r.FileId));
+    }
+
+    internal static HashSet<string>? ProtectedFiles(LibraryState state,Season source)=>ProtectedFiles(new References(state),source);
+
     // A reference is local only if it identifies one version in this owner.
     // Unknown or contradictory legacy identifiers protect the entire owner.
-    internal static HashSet<string>? ProtectedFiles(LibraryState state,Season source)
+    internal static HashSet<string>? ProtectedFiles(References references,Season source)
     {
-        if(!SeasonRetention.Untouched(source)||SeasonRetention.SeasonReferences(state).Contains(source.Id))return null;
+        if(!SeasonRetention.Untouched(source)||references.Seasons.Contains(source.Id))return null;
         var files=new Dictionary<string,string>();
         var episodes=new HashSet<string>();
         foreach(var ep in source.Episodes){
@@ -38,9 +49,7 @@ internal sealed record DeferredName(Season Source,MediaFile File,bool Protected)
                 if(string.IsNullOrWhiteSpace(file.Id)||!files.TryAdd(file.Id,ep.Id))return null;
         }
         var keep=new HashSet<string>();
-        var rows=state.History.Where(h=>h.SeasonId==source.Id).Select(h=>(h.EpisodeId,h.FileId))
-            .Concat(state.Captures.Where(c=>c.SeasonId==source.Id).Select(c=>(c.EpisodeId,c.FileId)));
-        foreach(var (ep,id) in rows){
+        foreach(var (ep,id) in references.Versions[source.Id]){
             if(string.IsNullOrWhiteSpace(id)||!files.TryGetValue(id,out var actual)||!string.IsNullOrEmpty(ep)&&actual!=ep)return null;
             keep.Add(id);
         }

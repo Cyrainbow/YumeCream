@@ -345,10 +345,17 @@ public static partial class LibraryScanner
             }
         }catch(Exception e)when(IoFailure(e)){errors[path]=Explain(e,path);}
         foreach(var kv in errors)scan.Errors.Add(kv.Key+" "+kv.Value);
+        var rootKey=FolderBindings.Key(path);
+        var problems=errors.Count==0?null:errors.ToDictionary(kv=>FolderBindings.Key(kv.Key),kv=>kv.Value,Paths);
         foreach(var file in known.Values.Select(x=>x.Path)){
             if(!Under(file,path)||scan.Entries.ContainsKey(file))continue;
             ct.ThrowIfCancellationRequested();
-            var problem=errors.FirstOrDefault(kv=>Under(file,kv.Key)).Value;
+            string? problem=null;
+            if(problems!=null&&!problems.TryGetValue(rootKey,out problem)){
+                // Parents were enumerated first, so their errors take precedence.
+                for(var dir=FolderBindings.Key(file);dir!=null&&!Paths.Equals(dir,rootKey);dir=Path.GetDirectoryName(dir))
+                    if(problems.TryGetValue(dir,out var error))problem=error;
+            }
             scan.Entries[file]=new(file,Error:problem??"本地视频文件不存在");
         }
         return scan;
@@ -515,6 +522,7 @@ public static partial class LibraryScanner
         // Reconcile every known path before looking for moves. A file that
         // returned to its original location always wins over a new duplicate.
         Season? checkedOwner=null;
+        DeferredName.References? references=null;
         HashSet<string>? keep=null;
         foreach(var owner in state.Seasons)foreach(var episode in owner.Episodes)foreach(var f in episode.Files){
             files.Add(f);
@@ -541,7 +549,8 @@ public static partial class LibraryScanner
                 if(explicitTarget!=null||entry.Parsed==null||!DeferredName.NeedsParse(f)||claims.Reserved(f.Path))continue;
                 if(checkedOwner!=owner){
                     checkedOwner=owner;
-                    keep=DeferredName.ProtectedFiles(state,owner);
+                    references??=new(state);
+                    keep=DeferredName.ProtectedFiles(references,owner);
                 }
                 if(DeferredName.Review(owner,episode,f,keep) is not {} retry)continue;
                 if(entry.Parsed.Ambiguous)retry.Hold(entry.Parsed.Reason,changes);
@@ -614,6 +623,7 @@ public static partial class LibraryScanner
         // file itself is already accounted for. Never use it to relink a cut.
         if(recovered!=null)handled.ExceptWith(recovered.Keys);
         List<DeferredName.Choice>? choices=null;
+        Season? deferredOwner=null;
         List<Season>? proposed=null;
         foreach(var item in scan.Entries.Values.OrderBy(x=>x.Path,Paths)){
             if(item.Error!=""){if(!claims.Conflicted(item.Path))skipped++;continue;}
@@ -621,8 +631,8 @@ public static partial class LibraryScanner
             var reason=replaced.Contains(item.Path)?overwrites.Reason(item.Path):"";
             if(claims.Contested(item.Fingerprint))reason="路径冲突，请核对视频归属";
             if(item.RetryName){
-                var review=ReviewFolder(state,DeferredName.Owner,changes);
-                var slot=FindEpisode(review,"正片",0,changes,isolate:true);
+                deferredOwner??=ReviewFolder(state,DeferredName.Owner,changes);
+                var slot=FindEpisode(deferredOwner,"正片",0,changes,isolate:true);
                 var waiting=DeferredName.Pending(item,reason,claims.Reserved(item.Path));
                 Fill(waiting,item);
                 changes.Add(slot.Files,waiting);
