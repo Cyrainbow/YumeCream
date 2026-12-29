@@ -27,6 +27,7 @@ internal static class SeasonScanChecks
 
     internal static async Task Run(string tmp,Action<bool,string> check)
     {
+        await SeasonGuards(tmp,check);
         var folder=Directory.CreateDirectory(Path.Combine(tmp,"season-scan","fixture")).FullName;
         var paths=new[]{1,2}.Select(n=>Path.Combine(folder,$"星海来信 S01E{n:00}.mkv")).ToArray();
         for(int n=0;n<2;n++)File.WriteAllText(paths[n],"episode "+n);
@@ -311,6 +312,95 @@ internal static class SeasonScanChecks
         string path=Path.Combine(Directory.CreateDirectory(Path.Combine(root,folder)).FullName,stem+".mkv");
         File.WriteAllText(path,stem+" "+folder);
         return path;
+    }
+
+    static async Task SeasonGuards(string tmp,Action<bool,string> check)
+    {
+        foreach(var (sub,name) in new[]{("files","Example S00E01"),("files","Example 第零季 第01集"),
+            ("files","Example 第0期 第01集"),("Season 00","Example - 01")}){
+            // Keep the fixture directory itself free of titles and season tokens.
+            string folder=Path.Combine(tmp,"zero",Guid.NewGuid().ToString("N"));
+            string first=Clip(folder,"files","Example S01E01"),zero=Clip(folder,sub,name);
+            var state=new LibraryState();
+            var session=new ImportSession(state,()=>{});
+            await session.Run([first],false,null,false);
+            var original=Active(state).Single();
+            var ep=state.Seasons.Single().Episodes.Single();
+            ep.Watched=true;ep.PreferredFileId=original.Id;original.Position=84;
+            await session.Run([folder],false,null,false);
+            File.Delete(first);
+            await session.Run([],false,null,true);
+            state=Reopen(Path.Combine(folder,"db"),state);
+            var kept=state.Seasons.Single(s=>!s.IsReviewOwner&&s.Number==1).Episodes.Single(e=>e.Id==ep.Id);
+            var extra=Active(state).Single(f=>f.Path==zero);
+            check(extra.Pending&&extra.Position==0&&state.Seasons.Any(s=>s.IsReviewOwner&&s.Episodes.Any(e=>e.Files.Contains(extra))),
+                "zero season needs explicit assignment "+name);
+            check(kept.Watched&&kept.PreferredFileId==original.Id&&kept.Files is [{Position:84}]&&
+                kept.Files[0].Id==original.Id&&kept.Files[0].Problem!="","missing first season has no playable substitute "+name);
+            LibraryScanner.Reassign(state,extra,"Example",1,1,"特别篇");
+            check(!extra.Pending&&kept.Files.Count==1,"explicit zero season correction "+name);
+        }
+        {
+            string folder=Path.Combine(tmp,"zero-controls");
+            var state=new LibraryState();
+            var session=new ImportSession(state,()=>{});
+            foreach(string name in new[]{"Example S00E01","Example S01E01","Example S02E01","Example S00 SP02","Example - 03"})
+                await session.Run([Clip(folder,"files",name)],false,null,false);
+            check(Active(state).Count(f=>f.Pending)==1&&state.Seasons.Count(s=>!s.IsReviewOwner)==2&&
+                state.Seasons.Single(s=>!s.IsReviewOwner&&s.Number==1).Episodes.Count(e=>e.Kind=="正片")==2&&
+                state.Seasons.SelectMany(s=>s.Episodes).Any(e=>e.Kind!="正片"&&e.Files is [{Pending:false}]),
+                "zero first, regular, unmarked, second season and SP stay distinct");
+        }
+        foreach(bool mapped in new[]{true,false}){
+            string folder=Path.Combine(tmp,"rules",mapped.ToString());
+            string first=Clip(folder,"files","Example S01E01");
+            var state=new LibraryState();
+            await new ImportSession(state,()=>{}).Run([first],false,null,false);
+            var file=Active(state).Single();
+            int number=mapped?2:1;
+            LibraryScanner.Reassign(state,file,"Example",number,13,"正片",true);
+            var dest=state.Seasons.Single(s=>s.Number==number);
+            var rule=state.FolderRules.Single();
+            bool refused=false;
+            try{MediaChanges.Run(c=>LibraryScanner.Remember(state,file,dest,dest,13,"正片",c,Timeout([first],1)));}
+            catch(InvalidOperationException error){refused=error.Message.Contains("目录");}
+            check(refused&&state.FolderRules.Single()==rule,"rule timeout does not erase binding "+mapped);
+            state=Reopen(Path.Combine(folder,"db"),state);
+            string next=Clip(folder,"files","Example S01E02");
+            await new ImportSession(state,()=>{}).Run([folder],true,null,false);
+            check(state.FolderRules.Single()==rule&&state.Seasons.Single(s=>s.Id==dest.Id).Episodes
+                .Any(e=>e.Number==14&&e.Files is [{Pending:false} f]&&f.Path==next),"rule survives reload "+mapped);
+        }
+        {
+            string folder=Path.Combine(tmp,"mixed-series");
+            string first=Clip(folder,"files","Example S01E01"),other=Clip(folder,"files","Other S01E01");
+            string unrelated=Clip(tmp,"elsewhere","Translated S01E01");
+            var state=new LibraryState();
+            await new ImportSession(state,()=>{}).Run([first,other,unrelated],false,null,false);
+            state.Seasons.Single(s=>s.Series=="Other").Aliases.Add("Translated");
+            var dest=state.Seasons.Single(s=>s.Series=="Example");
+            LibraryScanner.Reassign(state,Active(state).Single(f=>f.Path==first),"Example",1,13,"正片",true);
+            dest.Aliases.Add("Localized");
+            string normal=Clip(folder,"files","Example S01E02");
+            await new ImportSession(state,()=>{}).Run([normal],false,null,false);
+            var watched=dest.Episodes.Single(e=>e.Number==14);
+            watched.Watched=true;watched.PreferredFileId=watched.Files.Single().Id;
+            string foreign=Clip(folder,"files","Other S01E02"),alias=Clip(folder,"files","Localized S01E03");
+            string translated=Clip(folder,"files","Translated S01E04");
+            await new ImportSession(state,()=>{}).Run([folder],true,null,false);
+            state=Reopen(Path.Combine(folder,"db"),state);
+            var owner=state.Seasons.Single(s=>s.Id==dest.Id);
+            check(Active(state).Single(f=>f.Path==foreign).Pending&&owner.Episodes.Single(e=>e.Id==watched.Id) is
+                {Watched:true,Files:[var original]}&&original.Id==watched.PreferredFileId,"foreign title cannot borrow watched episode");
+            check(owner.Episodes.Any(e=>e.Number==15&&e.Files is [{Pending:false} f]&&f.Path==alias),"bound aliases still receive offsets");
+            check(Active(state).Single(f=>f.Path==translated).Pending,"same-folder alias survives a primary title elsewhere");
+            var otherSeason=state.Seasons.Single(s=>s.Series=="Other");
+            var link=new ImportSession(state,()=>{});
+            var preview=await link.PreviewLink([foreign],otherSeason);
+            await link.Run([foreign],false,otherSeason,false,preview);
+            check(otherSeason.Episodes.Any(e=>e.Number==2&&e.Files is [{Pending:false} f]&&f.Path==foreign)&&
+                state.FolderRules.Single().Offset==12,"explicit assignment overrides a mixed folder without rebinding");
+        }
     }
 
     static async Task References(string tmp,Action<bool,string> check)
