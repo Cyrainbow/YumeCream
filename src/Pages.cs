@@ -209,7 +209,7 @@ internal sealed partial class Shell
         return item.Pad(0,0,14,page=="首页"&&Compact?12:20);
     }
     void Favorite(Season s){
-        edits.Favorite(s);
+        if(!TryCommit(()=>edits.Favorite(s)))return;
         Render(true);Toast(s.Favorite?"已加入收藏":"已取消收藏");
     }
     static string SeasonLabel(Season s)=>s.Name+"  ·  第 "+s.Number+" 季";
@@ -293,7 +293,7 @@ internal sealed partial class Shell
             var box=Stack(Pair(Txt(e.Number.ToString("00.##"),17,"Text",true),Glyph(icon,15)),Txt(subtitle,12,"Muted").Pad(0,5,0,0));
             box.Children.Add(new SoftBorder{CornerRadius=new(2),Background=B("Text"),Width=pct>0&&pct<1?(btn.Width-36)*pct:0,Height=3}.LeftAlign().Pad(0,4,0,0));
             btn.Content=box;
-            btn.MouseRightButtonUp+=(_,a)=>{a.Handled=true;Choose(Label(e),[(e.Watched?"标为未看":"标为已看",()=>{edits.ToggleWatched(s,e);Render(true);}),("从头播放",()=>Play(s,e,null,0)),("用静音小窗播放",()=>Play(s,e,miniOnly:true)),("文件与版本",()=>ManageFiles(s,e))]);};
+            btn.MouseRightButtonUp+=(_,a)=>{a.Handled=true;Choose(Label(e),[(e.Watched?"标为未看":"标为已看",()=>{if(TryCommit(()=>edits.ToggleWatched(s,e)))Render(true);}),("从头播放",()=>Play(s,e,null,0)),("用静音小窗播放",()=>Play(s,e,miniOnly:true)),("文件与版本",()=>ManageFiles(s,e))]);};
             grid.Children.Add(btn);
         }
         list.Children.Add(grid);return list;

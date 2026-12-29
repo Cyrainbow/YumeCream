@@ -29,7 +29,13 @@ internal sealed class BackupSettingsView(Window owner,BackupCoordinator backups,
         foreach(var (label,ext) in new[]{("Excel 表格","xlsx"),("CSV","csv"),("JSON 数据","json"),("长评 Markdown","md"),("分享片单","txt")})
             exports.Children.Add(Btn(label,()=>{
                 var d=new SaveFileDialog{FileName=AppProfile.ProductName+"-番剧库."+ext,Filter=$"{label}|*.{ext}"};
-                if(d.ShowDialog(owner)==true){export(d.FileName);notify("已导出 "+label);}
+                if(d.ShowDialog(owner)!=true)return;
+                try{export(d.FileName);}
+                catch(Exception ex){
+                    if(owner.IsVisible&&owner.IsEnabled)DialogFrame.Alert(owner,"导出未完成。"+ex.Message);
+                    return;
+                }
+                notify("已导出 "+label);
             }).Pad(0,4,8,0));
         form.Add(exports);
     }

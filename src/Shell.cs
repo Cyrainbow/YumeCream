@@ -155,7 +155,11 @@ internal sealed partial class Shell : Window
         };
         AllowDrop=true;
         DragOver+=(_,e)=>{if(ActiveFlyout!=null){e.Effects=DragDropEffects.None;e.Handled=true;return;}if(e.Data.GetDataPresent(DataFormats.FileDrop)){e.Effects=DragDropEffects.Copy;e.Handled=true;}};
-        Drop+=async(_,e)=>{if(ActiveFlyout==null && e.Data.GetData(DataFormats.FileDrop) is string[] paths)await Import(paths);};
+        Drop+=async(_,e)=>{
+            try{
+                if(ActiveFlyout==null && e.Data.GetData(DataFormats.FileDrop) is string[] paths)await Import(paths);
+            }catch(Exception){if(!ending)Toast("无法读取拖入的文件。");}
+        };
         Closing+=OnClosing;
         Closed+=(_,_)=>{RemoveMiniKeys();RemoveTray();db.Dispose();};
         DpiChanged+=(_,_)=>RefreshTrayIcon();
@@ -196,10 +200,11 @@ internal sealed partial class Shell : Window
 
     async Task FinishClose(Task stop)
     {
-        await stop;
-        // Never recursively close inside the first Closing notification.
-        await Dispatcher.Yield(DispatcherPriority.Normal);
-        draining=false;
+        try{
+            await stop;
+            // Never recursively close inside the first Closing notification.
+            await Dispatcher.Yield(DispatcherPriority.Normal);
+        }finally{draining=false;}
         if(!Dispatcher.HasShutdownStarted)Close();
     }
 
@@ -346,7 +351,7 @@ internal sealed partial class Shell : Window
     void Toast(string note)=>Toast(note,3600);
     void Toast(string note,int duration)
     {
-        if(!Dispatcher.CheckAccess()){Dispatcher.InvokeAsync(()=>Toast(note));return;}
+        if(!Dispatcher.CheckAccess()){Dispatcher.InvokeAsync(()=>Toast(note,duration));return;}
         if(ending||preparingChange)return;toastTimer.Stop();
         message.Child=Txt(note,14,"#FFFFFF",false,true);message.Visibility=Visibility.Visible;
         toastTimer.Interval=TimeSpan.FromMilliseconds(duration);

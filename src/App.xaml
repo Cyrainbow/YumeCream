@@ -137,7 +137,7 @@
           </ToggleButton>
           <local:SharpText IsHitTestVisible="False" Text="{Binding SelectionBoxItem, RelativeSource={RelativeSource TemplatedParent}}" Margin="15,0,34,0" VerticalAlignment="Center"/>
           <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Placement="Bottom" PopupAnimation="{DynamicResource {x:Static SystemParameters.ComboBoxPopupAnimationKey}}">
-            <local:SoftBorder MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="15" Padding="5" Margin="0,3" Background="{DynamicResource Raised}" BorderThickness="1" BorderBrush="{DynamicResource Subtle}">
+            <local:SoftBorder local:Design.ScalePopup="True" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" CornerRadius="15" Padding="5" Margin="0,3" Background="{DynamicResource Raised}" BorderThickness="1" BorderBrush="{DynamicResource Subtle}">
               <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
             </local:SoftBorder>
           </Popup>
@@ -193,7 +193,7 @@
            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
          </DockPanel>
          <Popup x:Name="PART_Popup" Placement="Right" Focusable="False" AllowsTransparency="True" IsOpen="{TemplateBinding IsSubmenuOpen}">
-           <local:SoftBorder Padding="5" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource Subtle}" Background="{DynamicResource Raised}"><ItemsPresenter/></local:SoftBorder>
+           <local:SoftBorder local:Design.ScalePopup="True" Padding="5" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource Subtle}" Background="{DynamicResource Raised}"><ItemsPresenter/></local:SoftBorder>
          </Popup>
        </Grid>
        <ControlTemplate.Triggers>

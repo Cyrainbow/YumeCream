@@ -26,11 +26,11 @@ internal sealed class ProfileImages(string root)
         try
         {
             var real=Local(path);
+            var file=new FileInfo(real);
+            if(!file.Exists){bitmaps.Remove(k);return null;}
             // A restored relative path must not escape through a directory link.
             for(var part=real;part!=null&&!part.Equals(directory,StringComparison.OrdinalIgnoreCase);part=Path.GetDirectoryName(part))
                 if(File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint))return null;
-            var file=new FileInfo(real);
-            if(!file.Exists){bitmaps.Remove(k);return null;}
             var stamp=file.LastWriteTimeUtc.Ticks;
             if(bitmaps.TryGetValue(k,out var entry)&&entry.Size==file.Length&&entry.Stamp==stamp
                 &&entry.Image.TryGetTarget(out var pic))return pic;

@@ -13,7 +13,10 @@ internal static class GeneralSettingsView
         f.Toggle("点击关闭时留在系统托盘",pref.ToTray,v=>pref.ToTray=v,tray);
         if(!test){
             var startup=new WindowsStartup();
-            f.Add(Check("登录 Windows 后自动启动",startup.Enabled(),startup.Set));
+            bool enabled;
+            try{enabled=startup.Enabled();}
+            catch(Exception ex) when(ex is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException){enabled=false;}
+            f.Toggle("登录 Windows 后自动启动",enabled,v=>enabled=v,save:()=>startup.Set(enabled));
         }
         f.Heading("隐私");
         f.Add(Check("隐私观看模式",pref.Private,privacy));

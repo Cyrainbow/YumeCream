@@ -60,6 +60,7 @@ internal sealed partial class Shell
     {
         if(bossHidden||ending)return;
         bossHidden=true;
+        if(ActiveFlyout is {} flyout)flyout.Close();
         navigation.NextIntent();
         trayIcon.CloseMenu();
         if(mini!=null)mini.Send(new("hide"));

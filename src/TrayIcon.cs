@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Interop;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -34,6 +35,7 @@ internal sealed class TrayIcon(Visual owner,Action restore,Action quitApp,Action
         normal.Click+=(_,_)=>{if(!hidden())send("return");};
         unlock.Click+=(_,_)=>send("release");
         menu.Opened+=(_,_)=>{
+            if(PresentationSource.FromVisual(menu) is HwndSource popup)SetForegroundWindow(popup.Handle);
             normal.Visibility=hasMini()&&!hidden()?Visibility.Visible:Visibility.Collapsed;
             unlock.Visibility=hasMini()?Visibility.Visible:Visibility.Collapsed;
             if(show.Header is SharpText text)text.Text=hasMini()||hidden()?"恢复窗口":"打开 "+AppProfile.ProductName;
@@ -44,6 +46,8 @@ internal sealed class TrayIcon(Visual owner,Action restore,Action quitApp,Action
         tray.BalloonTipClosed+=(_,_)=>{onBalloonClosed();};
     }
 
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern nint FindWindow(string className,string? windowName);
     [DllImport("user32.dll")]

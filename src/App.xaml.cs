@@ -7,14 +7,15 @@ namespace AnimeDesk;
 public partial class App : Application
 {
     bool Test=false;
+    bool reportingError;
     string Root="";
     FileStream? instance;
     protected override void OnStartup(StartupEventArgs e)
     {
+        ShutdownMode=ShutdownMode.OnExplicitShutdown;
         base.OnStartup(e);
         Design.ApplicationMark=AppProfile.Mark;
         if(e.Args is ["--setup-misans" or "--setup-font"]){
-            ShutdownMode=ShutdownMode.OnExplicitShutdown;
             Shutdown(MiSansSetup.Run(AppProfile.InstalledRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))));
             return;
         }
@@ -35,11 +36,16 @@ public partial class App : Application
             instance=new FileStream(Path.Combine(Root,"running.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             DispatcherUnhandledException+=(_,args)=>{
                 args.Handled=true;
-                Failure("操作未完成",args.Exception);
-                if(Test)Shutdown(2);
+                if(reportingError)return;
+                reportingError=true;
+                try{
+                    Failure("操作未完成",args.Exception);
+                    if(Test)Shutdown(2);
+                }finally{reportingError=false;}
             };
             var window=new Shell(new AppProfile(Root,Portable,Test));
             MainWindow=window;
+            ShutdownMode=ShutdownMode.OnMainWindowClose;
             if(e.Args.Contains("--quiet-left"))window.PrepareQuietLaunch();
             window.Show();
         }

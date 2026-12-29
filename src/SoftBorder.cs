@@ -17,7 +17,11 @@ public sealed class SoftBorder : Border
         var h = size.Height - 2 * inset;
         if (w <= 0 || h <= 0) return Geometry.Empty;
         var extent = Math.Min(Math.Min(w,h) / 2, (radius - inset) * 1.36);
-        if (extent <= 0) return new RectangleGeometry(new Rect(inset,inset,w,h));
+        if (extent <= 0) {
+            var rect = new RectangleGeometry(new Rect(inset,inset,w,h));
+            rect.Freeze();
+            return rect;
+        }
         var cache=outlines??=new();
         var key=(size,radius,inset);
         if(cache.TryGetValue(key,out var known))return known;
