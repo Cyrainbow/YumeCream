@@ -324,6 +324,7 @@ public static class MediaNames
         var resolution = Resolution(raw);
         var seasons = SeasonToken.Matches(clean).Select(match => Integer(match.Groups["s"].Value)).Distinct().ToArray();
         seasonInName = seasons.Any(n=>n>0);
+        bool zeroSeason = seasons.Contains(0);
         var kindToken = FindKind(clean);
         var kind = kindToken.Success ? Kind(kindToken.Value) : "正片";
         var season = seasons.FirstOrDefault();
@@ -346,6 +347,7 @@ public static class MediaNames
             if (dirSeason.Success)
             {
                 int candidateSeason = Integer(dirSeason.Groups["s"].Value);
+                zeroSeason |= candidateSeason == 0;
                 if (season < 1) season = candidateSeason;
                 else if (candidateSeason > 0 && season != candidateSeason && reason.Length == 0)
                     reason = "文件名与目录的季度不一致";
@@ -420,6 +422,10 @@ public static class MediaNames
         }
         if (titleResult.Length == 0) titleResult = raw.Trim();
         if (titleResult.Length == 0) titleResult = "未命名";
+        // A specials folder may contain several kinds of extras. Without a kind
+        // token, S00 is evidence against the ordinary season-one fallback.
+        if (zeroSeason && kind == "正片")
+            return new(titleResult, 0, number, kind, resolution, "第 0 季，请确认季度和视频类型");
         return new(titleResult, Math.Max(1, season), number, kind, resolution, reason);
     }
 }
