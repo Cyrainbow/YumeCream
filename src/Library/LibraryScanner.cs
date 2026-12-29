@@ -20,7 +20,8 @@ public sealed class LibraryScan
     internal readonly HashSet<string> Roots=new(FolderBindings.Comparer);
     internal readonly HashSet<string> ExplicitFiles=new(FolderBindings.Comparer);
     // A targeted old-path check supplies evidence for relinking, not an import.
-    internal Dictionary<MediaContent,string>? OriginalChecks;
+    internal readonly record struct OriginalCheck(string FileId,long Stamp,string Before,string After);
+    internal Dictionary<MediaContent,OriginalCheck>? OriginalChecks;
     internal readonly List<string> Errors=[];
     public int Count=>Entries.Values.Count(x=>x.Error=="");
     public IReadOnlyList<string> Warnings=>Errors;
@@ -214,24 +215,24 @@ public static partial class LibraryScanner
         =>ScanAsync(state,paths,MediaNames.Parse,cancellationToken,allowCached);
 
     internal delegate ParsedName ParseName(string path,out bool seasonInName);
+    readonly record struct KnownFile(ScanEntry Entry,string Id,string Problem);
     internal static async Task<LibraryScan> ScanAsync(LibraryState state,string[] paths,ParseName parse,
         CancellationToken cancellationToken=default,bool allowCached=false,Dictionary<string,ScanEntry>? reviewedNames=null)
     {
         List<string>? pending=null;
-        List<string>? absent=null;
         var known=Files(state).Where(f=>!string.IsNullOrWhiteSpace(f.Path)).GroupBy(f=>FolderBindings.Key(f.Path),Paths)
             .ToDictionary(g=>g.Key,g=>{
                 var f=g.First();
-                if(f.Problem==Missing&&f.Fingerprint!=""&&FolderBindings.CanUse(f.Path))
-                    (absent??=[]).Add(f.Path);
                 bool retry=DeferredName.NeedsParse(f);
                 if(retry&&reviewedNames!=null){
                     (pending??=[]).Add(f.Path);
                     if(reviewedNames.TryGetValue(f.Path,out var prior)&&prior.Path==f.Path&&prior.Size==f.Size&&
-                        prior.Stamp==f.ModifiedTicks&&prior.Fingerprint==f.Fingerprint)return prior with{RetryName=true};
+                        prior.Stamp==f.ModifiedTicks&&prior.Fingerprint==f.Fingerprint)
+                        return new KnownFile(prior with{RetryName=true},f.Id,f.Problem);
                 }
-                return new ScanEntry(f.Path,f.Size,f.ModifiedTicks,f.Fingerprint,RetryName:retry);
+                return new KnownFile(new(f.Path,f.Size,f.ModifiedTicks,f.Fingerprint,RetryName:retry),f.Id,f.Problem);
             },FolderBindings.Comparer);
+        bool offline=state.Prefs.Offline;
         var verify=Detached(state).Select(v=>v.Version.File.Overwritten).OfType<ReplacementEvidence>()
             .Where(o=>!string.IsNullOrWhiteSpace(o.Fingerprint)).Select(o=>o.Path).ToHashSet(FolderBindings.Comparer);
         var ignored=new MediaPathClaims(state).SkipFolderScan();
@@ -254,7 +255,7 @@ public static partial class LibraryScanner
                     stop.Cancel();
                     lock(result){
                         result.Errors.Add(path+" 响应超时");
-                        foreach(var p in known.Values.Select(x=>x.Path).Where(x=>Under(x,path)))result.Entries.TryAdd(p,new(p,Error:"存储设备响应超时"));
+                        foreach(var p in known.Values.Select(x=>x.Entry.Path).Where(x=>Under(x,path)))result.Entries.TryAdd(p,new(p,Error:"存储设备响应超时"));
                     }
                     return;
                 }
@@ -269,31 +270,40 @@ public static partial class LibraryScanner
             }catch(Exception e)when(IoFailure(e)){lock(result)result.Errors.Add(path+" 暂时无法读取");}
         }).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        if(absent!=null)await CheckOriginalsAsync(result,absent.Select(path=>known[path]),cancellationToken).ConfigureAwait(false);
+        if(known.Count>0)await CheckOriginalsAsync(result,known,offline,cancellationToken).ConfigureAwait(false);
         if(reviewedNames!=null){
             reviewedNames.Clear();
             if(pending!=null)foreach(var path in pending){
                 if(result.Entries.TryGetValue(path,out var entry)){
                     if(entry.Parsed!=null)reviewedNames[path]=entry;
-                }else if(known[path].Parsed!=null)reviewedNames[path]=known[path] with{RetryName=false};
+                }else if(known[path].Entry.Parsed!=null)reviewedNames[path]=known[path].Entry with{RetryName=false};
             }
         }
         return result;
     }
 
-    // A startup miss may be stale by the time a copy is found elsewhere.
-    // Only probe matching originals outside the selected paths. Never import
-    // their siblings or use an unreadable original as evidence of a move.
-    static async Task CheckOriginalsAsync(LibraryScan scan,IEnumerable<ScanEntry> absent,CancellationToken token)
+    // Both "available" and "missing" can be stale before the watcher runs.
+    // Probe only saved paths matching a newly observed cut. Never enumerate
+    // their siblings or treat a locked file or disconnected drive as a move.
+    static async Task CheckOriginalsAsync(LibraryScan scan,Dictionary<string,KnownFile> known,bool offline,CancellationToken token)
     {
-        var samples=scan.Entries.Values.Where(e=>e.Parsed!=null&&e.Error=="").Select(e=>e.Fingerprint).ToHashSet();
-        var targets=absent.Where(e=>!scan.Entries.ContainsKey(e.Path)&&samples.Contains(e.Fingerprint)).ToArray();
+        var samples=scan.Entries.Values.Where(e=>e.Parsed!=null&&e.Error==""&&e.Fingerprint!=""&&
+            (!known.TryGetValue(e.Path,out var old)||old.Entry.Fingerprint!=e.Fingerprint)).Select(e=>e.Fingerprint).ToHashSet();
+        if(samples.Count==0)return;
+        // Transient read failures expire too. Do not use this side probe
+        // to clear an unresolved ownership or migration safeguard.
+        var targets=known.Values.Where(f=>f.Problem is not ("待重新扫描" or MediaPathClaims.Problem or MediaPathClaims.Unsupported))
+            .Select(f=>f.Entry).Where(e=>
+            samples.Contains(e.Fingerprint)&&!scan.Entries.ContainsKey(e.Path)&&FolderBindings.CanUse(e.Path)&&
+            (!offline||!FolderBindings.Key(e.Path).StartsWith(@"\\",StringComparison.Ordinal))).ToArray();
         if(targets.Length==0)return;
         var results=await ProbePathsAsync(targets,true,null,token).ConfigureAwait(false);
         scan.OriginalChecks=new();
         for(int i=0;i<targets.Length;i++){
             var old=targets[i];
-            scan.OriginalChecks[new(old.Path,old.Size,old.Fingerprint)]=results[i]??"存储设备响应超时";
+            var source=known[old.Path];
+            scan.OriginalChecks[new(old.Path,old.Size,old.Fingerprint)]=
+                new(source.Id,old.Stamp,source.Problem,results[i]??"存储设备响应超时");
         }
     }
     static ScanEntry ReadName(string path,long size,long stamp,string hash,ParseName parse)
@@ -307,7 +317,7 @@ public static partial class LibraryScanner
         }
     }
 
-    static LibraryScan ScanRoot(string path,Dictionary<string,ScanEntry> known,HashSet<string> ignored,
+    static LibraryScan ScanRoot(string path,Dictionary<string,KnownFile> known,HashSet<string> ignored,
         HashSet<string> bindings,HashSet<string> verify,bool allowCached,ParseName parse,CancellationToken ct,Action heartbeat)
     {
         var scan=new LibraryScan();
@@ -326,7 +336,7 @@ public static partial class LibraryScanner
                 var info=new FileInfo(file);
                 long size=info.Length,stamp=info.LastWriteTimeUtc.Ticks;
                 if(size==0){scan.Entries[file]=new(file,Error:"文件尚未写入完成");return;}
-                var old=known.GetValueOrDefault(file);
+                var old=known.TryGetValue(file,out var prior)?prior.Entry:null;
                 bool cached=old is {RetryName:false}&&!scan.ExplicitFiles.Contains(file)&&old.Size==size&&old.Stamp==stamp&&old.Fingerprint!="";
                 if(allowCached&&cached&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
                 using var input=MediaContent.Read(file);
@@ -378,7 +388,7 @@ public static partial class LibraryScanner
         foreach(var kv in errors)scan.Errors.Add(kv.Key+" "+kv.Value);
         var rootKey=FolderBindings.Key(path);
         var problems=errors.Count==0?null:errors.ToDictionary(kv=>FolderBindings.Key(kv.Key),kv=>kv.Value,Paths);
-        foreach(var file in known.Values.Select(x=>x.Path)){
+        foreach(var file in known.Values.Select(x=>x.Entry.Path)){
             if(!Under(file,path)||scan.Entries.ContainsKey(file))continue;
             ct.ThrowIfCancellationRequested();
             string? problem=null;
@@ -442,14 +452,13 @@ public static partial class LibraryScanner
     // Folder discovery must never undo a deliberate detach. For explicit reimports
     // prefer the original path AND content. A moved cut must have a unique signature
     // across the detached versions, active library and incoming batch.
-    static int Reattach(LibraryState state,LibraryScan scan,List<MediaFile> files,
+    static int Reattach(ILookup<string,(Episode Episode,DetachedVersion Version)> bySignature,LibraryScan scan,List<MediaFile> files,
         Dictionary<string,int> counts,HashSet<string> handled,HashSet<string> replaced,FolderBindings folders,
         MediaPathClaims claims,MediaChanges changes,Season? explicitTarget,OverwrittenCuts overwrites)
     {
-        var detached=Detached(state).ToList();
-        if(detached.Count==0)return 0;
+        if(bySignature.Count==0)return 0;
+        var detached=bySignature.SelectMany(g=>g);
         var manual=detached.Where(x=>x.Version.File.Overwritten==null);
-        var bySignature=manual.ToLookup(x=>x.Version.File.Fingerprint);
         var priorPaths=manual.ToLookup(x=>FolderBindings.Key(x.Version.File.Path),Paths);
         var covered=detached.Where(x=>x.Version.File.Overwritten!=null)
             .ToLookup(x=>FolderBindings.Key(x.Version.File.Overwritten!.Path),Paths);
@@ -471,13 +480,17 @@ public static partial class LibraryScanner
             {
                 // Establish uniqueness before testing size. A contradictory
                 // record must not make a second candidate look unambiguous.
+                // A cut detached since the probe was an active original,
+                // not a parked version selected for explicit reattachment.
                 matches=group.Take(2).ToArray();
-                if(matches.Length==1&&(!MediaContent.Of(matches[0].Version.File).Matches(entry.Fingerprint,entry.Size)||
+                if(matches.Length==1&&(matches[0].Version.File.Overwritten!=null||
+                    !MediaContent.Of(matches[0].Version.File).Matches(entry.Fingerprint,entry.Size)||
+                    scan.OriginalChecks?.ContainsKey(MediaContent.Of(matches[0].Version.File))==true||
                     explicitTarget!=null&&!explicitTarget.Episodes.Contains(matches[0].Episode)))
                     matches=[];
             }
             if(matches.Length!=1||claims.Conflicted(matches[0].Version.File.Path)){
-                if(priorPaths.Contains(key)||covered.Contains(key)||group.Any())replaced.Add(path);
+                if(priorPaths.Contains(key)||covered.Contains(key)||group.Any(x=>x.Version.File.Overwritten==null))replaced.Add(path);
                 continue;
             }
             var (episode,version)=matches[0];
@@ -531,6 +544,20 @@ public static partial class LibraryScanner
 
     public static string Apply(LibraryState state,LibraryScan scan)=>MediaChanges.Run(c=>Apply(state,scan,c).Report(state));
 
+    // A surviving copy is another possible source, even if only one
+    // matching path disappeared. Keep ambiguous samples for review.
+    static Dictionary<string,MediaFile?> MissingCuts(List<MediaFile> files,MediaPathClaims claims)
+    {
+        var missing=new Dictionary<string,MediaFile?>();
+        foreach(var file in files)
+            if(file.Problem is Missing or "原视频版本已被替换"&&file.Fingerprint!=""&&!claims.Conflicted(file.Path))
+                missing[file.Fingerprint]=file;
+        if(missing.Count>0)foreach(var file in files)
+            if(missing.TryGetValue(file.Fingerprint,out var candidate)&&candidate!=file)
+                missing[file.Fingerprint]=null;
+        return missing;
+    }
+
     internal static ScanCounts Apply(LibraryState state,LibraryScan scan,MediaChanges changes,
         Season? explicitTarget=null,IReadOnlySet<string>? selected=null)
     {
@@ -547,6 +574,7 @@ public static partial class LibraryScanner
         int conflicts=0;
         var handled=new HashSet<string>(FolderBindings.Comparer);
         var replaced=new HashSet<string>(FolderBindings.Comparer);
+        HashSet<MediaFile>? verifiedMissing=null;
         var overwrites=new OverwrittenCuts();
         var folders=ScanBindings(state);
         Dictionary<string,HashSet<Season>>? mixed=null;
@@ -575,8 +603,11 @@ public static partial class LibraryScanner
                 continue;
             }
             if(f.Path==""||!scan.Entries.TryGetValue(f.Path,out var entry)){
-                if(f.Problem==Missing&&scan.OriginalChecks?.TryGetValue(MediaContent.Of(f),out var status)==true)
-                    changes.Set(f.Problem,status,p=>f.Problem=p);
+                if(scan.OriginalChecks?.TryGetValue(MediaContent.Of(f),out var check)==true&&
+                    check.FileId==f.Id&&check.Stamp==f.ModifiedTicks&&check.Before==f.Problem){
+                    if(check.After==Missing)(verifiedMissing??=[]).Add(f);
+                    changes.Set(f.Problem,check.After,p=>f.Problem=p);
+                }
                 continue;
             }
             if(ignored.Contains(entry.Path)){
@@ -606,9 +637,13 @@ public static partial class LibraryScanner
                 overwrites.Displace(f,entry.Path,changes);
             }
         }
-        var missing=files.Where(f=>(f.Problem is Missing or "原视频版本已被替换") &&
-            f.Fingerprint!=""&&!claims.Conflicted(f.Path))
-            .GroupBy(f=>f.Fingerprint).ToDictionary(g=>g.Key,g=>g.ToList());
+        var missing=MissingCuts(files,claims);
+        var parked=Detached(state).ToLookup(x=>x.Version.File.Fingerprint);
+        // An archived copy can veto a move, never authorize one. Reattach
+        // still gives an exact original path and content match precedence.
+        foreach(var group in parked)
+            if(group.Key!=""&&(group.Count()>1||missing.ContainsKey(group.Key)))missing[group.Key]=null;
+        var directedCuts=missing.Count>0?explicitTarget?.Episodes.SelectMany(e=>e.Files).ToHashSet():null;
         var counts=scan.Entries.Values.Where(x=>x.Error==""&&!handled.Contains(x.Path)&&!ignored.Contains(x.Path))
             .GroupBy(x=>x.Fingerprint).ToDictionary(g=>g.Key,g=>g.Count());
         // A confirmed grouping changes the displayed season but not the title and
@@ -676,7 +711,7 @@ public static partial class LibraryScanner
             }
             return hints.GetValueOrDefault(key);
         }
-        int relinked=Reattach(state,scan,files,counts,handled,replaced,folders,claims,changes,explicitTarget,overwrites);
+        int relinked=Reattach(parked,scan,files,counts,handled,replaced,folders,claims,changes,explicitTarget,overwrites);
         int added=0,issues=scan.Warnings.Count,skipped=0;
         // A recovered name must use the ordinary grouping rules, but the
         // file itself is already accounted for. Never use it to relink a cut.
@@ -710,14 +745,14 @@ public static partial class LibraryScanner
                 retry.Hold(reviewReason??(reason!=""?reason:"可能对应失联版本，请确认归属。"),changes);
                 continue;
             }
-            if(!directed&&reviewReason==null&&missing.TryGetValue(item.Fingerprint,out var candidates)){
+            if(reviewReason==null&&missing.TryGetValue(item.Fingerprint,out var original)){
                 // A legacy overwritten entry with no path cannot prove that
                 // this copy is a rename. Only this very scan knows its origin.
-                var original=candidates.Count==1?candidates[0]:null;
                 bool unknown=original is {Path:""}&&!overwrites.DisplacedNow(original);
-                if(original!=null&&!unknown&&counts.GetValueOrDefault(item.Fingerprint)==1&&reason==""&&
-                    (original.Path==""||scan.Entries.ContainsKey(original.Path)||
-                     scan.OriginalChecks?.GetValueOrDefault(MediaContent.Of(original))==Missing)&&
+                if(original!=null&&!unknown&&!string.IsNullOrWhiteSpace(original.Id)&&
+                    (!directed||directedCuts?.Contains(original)==true)&&
+                    counts.GetValueOrDefault(item.Fingerprint)==1&&reason==""&&
+                    (original.Path==""||scan.Entries.ContainsKey(original.Path)||verifiedMissing?.Contains(original)==true)&&
                     MediaContent.Of(original).Matches(item.Fingerprint,item.Size)){
                     Fill(original,item,changes);relinked++;continue;
                 }

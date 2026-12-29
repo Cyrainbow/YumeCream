@@ -14,6 +14,7 @@ static class RelinkChecks
     {
         await CheckEvidence(tmp,assert);
         await CheckReturnedOriginal(tmp,assert);
+        await RenameChecks.Run(tmp,assert);
         var home=Directory.CreateDirectory(Path.Combine(tmp,"relink")).FullName;
         var video=Path.Combine(home,"测试 S01E02.mkv");
         File.WriteAllText(video,"original video");
