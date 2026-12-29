@@ -37,6 +37,11 @@ Test-CheckerExample ambient-access 1 @(
 )
 Test-CheckerExample ownership 0 'PASS'
 Test-CheckerExample safe-collections 0 'PASS'
+Test-CheckerExample conditional-writes 1 @(
+    'model write LibraryState.History.*Panel.cs:5', 'model write Settings.Filters.*Panel.cs:6',
+    'model write LibraryState.Seasons.*Panel.cs:7', 'model write LibraryState.Captures.*Panel.cs:8',
+    'model write LibraryState.Captures.*AnimeDesk.Intersection', 'model write LibraryState.Captures.*AnimeDesk.Difference'
+)
 Test-CheckerExample new-query 1 'Unclassified module.*OtherQuery.cs:1'
 Test-CheckerExample collections 1 @(
     'model write LibraryState.Seasons.*Media.cs:', 'model write LibraryState.Seasons.*Panel.cs:',
@@ -109,5 +114,10 @@ Test-CheckerExample unknown 1 'Unclassified module.*Future/Rule.cs:'
 Test-CheckerExample engine 1 'Forbidden decoder access.*PlaybackLaunch.cs:'
 Test-CheckerExample engine-alias 1 'Forbidden decoder access.*PlaybackLaunch.cs:2'
 Test-CheckerExample interop 1 'Forbidden host -> native import.*Late.cs:'
+Test-CheckerExample safe-native-search 0 'PASS'
+Test-CheckerExample native-search-path 1 'Forbidden mini -> unsafe native search path.*MiniWindow.Native.cs:3'
+Test-CheckerExample direct-http 1 @(
+    'direct HTTP.*Rule.cs:2', 'direct HTTP.*Rule.cs:3', 'direct HTTP.*Rule.cs:4', 'direct HTTP.*Rule.cs:5'
+)
 & $dotnetPath $tool $root $dotnetPath $out
 if($LASTEXITCODE){throw 'Project, module or C# architecture check failed.'}

@@ -8,10 +8,13 @@ internal static class SearchIndex
 {
     // Windows ships ICU transliterators. Keep aliases searchable when the optional
     // transliterator is unavailable on a stripped-down system.
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("icu.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     static extern IntPtr utrans_openU(string id, int length, int direction, IntPtr rules, int rlen, IntPtr error, ref int code);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("icu.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     static extern void utrans_transUChars(IntPtr t,[In,Out] char[] value,ref int length,int capacity,int start,ref int limit,ref int code);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("icu.dll", ExactSpelling=true)]
     static extern void utrans_close(IntPtr t);
     static readonly object Sync=new();

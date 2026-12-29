@@ -127,8 +127,8 @@ internal static class Checks
     {
         string? assembly=type.ContainingAssembly?.Identity.Name;
         if(assembly is "YumeCream" or "YumeCream.Mini")return "other process assembly";
-        if(source is "metadata-match" or "metadata-discovery" or "metadata-ui"&&
-            assembly=="System.Net.Http"&&type.Name is "HttpClient" or "HttpMessageInvoker")
+        if(source is not ("metadata" or "fonts" or "network")&&assembly=="System.Net.Http"&&
+            type.Name is "HttpClient" or "HttpMessageInvoker" or "SocketsHttpHandler" or "HttpClientHandler")
             return "direct HTTP";
         if(assembly=="Microsoft.Win32.Registry"){
             // Theme follows the user's existing system preference. Only the
@@ -181,7 +181,17 @@ internal static class Checks
                 source is "application" or "design" or "player" or "mini",
             _=>false
         };
-        return allowed?null:"native import";
+        if(!allowed)return "native import";
+        if(library is "icu.dll" or "dwmapi.dll" or "shcore" or "shcore.dll"){
+            if(node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not {} declaration||
+                model.GetDeclaredSymbol(declaration) is not IMethodSymbol import)return "unsafe native search path";
+            var paths=import.GetAttributes().Concat(import.ContainingType.GetAttributes())
+                .Concat(import.ContainingAssembly.GetAttributes()).FirstOrDefault(a=>
+                    a.AttributeClass?.ToDisplayString()=="System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute");
+            if(paths?.ConstructorArguments is not [{Value:(int)System.Runtime.InteropServices.DllImportSearchPath.System32}])
+                return "unsafe native search path";
+        }
+        return null;
     }
 
     // Application composition may ask the verified loader to prepare the

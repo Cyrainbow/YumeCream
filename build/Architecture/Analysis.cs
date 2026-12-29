@@ -6,7 +6,7 @@ namespace Architecture;
 
 // One compilation per production project, including its own linked files and
 // generated WPF bindings. A test project's copy cannot add edges to production.
-internal sealed class Analysis(string name,string[] symbols,string[] references)
+internal sealed class Analysis(string name,string[] symbols,string[] references,LanguageVersion language=LanguageVersion.Default)
 {
     readonly List<SyntaxTree> trees=[];
     readonly HashSet<SyntaxTree> generated=[];
@@ -21,7 +21,7 @@ internal sealed class Analysis(string name,string[] symbols,string[] references)
 
     public void Add(string path,string code,bool generatedSource=false)
     {
-        var tree=CSharpSyntaxTree.ParseText(code,new CSharpParseOptions(preprocessorSymbols:symbols),path);
+        var tree=CSharpSyntaxTree.ParseText(code,new CSharpParseOptions(language,preprocessorSymbols:symbols),path);
         trees.Add(tree);
         if(generatedSource)generated.Add(tree);
     }
