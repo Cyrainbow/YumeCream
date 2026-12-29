@@ -77,6 +77,16 @@ internal static class FrameInspectionChecks
         timeline.Reset(19);
         timeline.Restart(20,20);
         Check(timeline.SeekTarget==null&&!timeline.HasSample&&timeline.Current==0,"stale restart after reset is ignored");
+        timeline.Seek(30,20);
+        timeline.SettleSeek(20.34,4,false);
+        Check(timeline.SeekTarget==30,"allow time for native seeking to start");
+        timeline.SettleSeek(20.4,12,true);
+        timeline.SettleSeek(20.5,double.NaN,false);
+        Check(timeline.SeekTarget==30&&!timeline.HasSample,"wait for a valid position after seeking stops");
+        timeline.SettleSeek(20.75,29.5,false);
+        Check(timeline.SeekTarget==null&&timeline.Current==29.5&&timeline.HasSample&&
+            timeline.Sample(21,29.75,1,100,false,false,false) is {From:29.5,Elapsed:.25},
+            "missing restart establishes a baseline without counting the jump");
 
         // No artificial pause/resume samples. Preserve both sides of the
         // preview even if a checkpoint became due while the image was open.

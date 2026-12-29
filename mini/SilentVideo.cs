@@ -118,8 +118,8 @@ internal sealed partial class SilentVideo : IDisposable
             if(e.Id==Event.None)break;
             if(e.Id is Event.Shutdown or Event.Overflow)
                 throw new InvalidOperationException("小窗播放服务已停止。");
-            if(e.Id==Event.StartFile)_active=Marshal.ReadInt64(e.Data);
-            if(e.Id==Event.EndFile && Marshal.ReadInt64(e.Data,8)==_entry)
+            if(e.Id==Event.StartFile && e.Data!=0)_active=Marshal.ReadInt64(e.Data);
+            if(e.Id==Event.EndFile && e.Data!=0 && Marshal.ReadInt64(e.Data,8)==_entry)
             {
                 int reason=Marshal.ReadInt32(e.Data);
                 if(reason==4 && Marshal.ReadInt32(e.Data,4) is -15 or -16){VideoFailed();return;}

@@ -46,7 +46,10 @@ internal sealed class Program
             while(await input.ReadLineAsync() is {Length:>0 and <=524288} line){
                 var data=JsonSerializer.Deserialize<MiniCommand>(line);
                 if(data==null||data.Version!=1)break;
-                await app.Dispatcher.InvokeAsync(()=>Receive(data),DispatcherPriority.Send);
+                if(await app.Dispatcher.InvokeAsync(()=>{
+                    try{Receive(data);}catch{Finish("error");}
+                    return closing;
+                },DispatcherPriority.Send))return;
             }
         }catch(Exception){ /* EOF or malformed input must not leave an orphaned viewer. */ }
         if(!app.Dispatcher.HasShutdownStarted)_=app.Dispatcher.BeginInvoke(()=>Finish("orphan"),DispatcherPriority.Send);

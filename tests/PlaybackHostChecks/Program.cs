@@ -88,6 +88,14 @@ Check(early==null&&mini.Point.Position==0,"ignore samples before next clip loads
 mini.Receive(new("loaded",1,0,100,true),14000,false,out _);
 mini.Receive(new("progress",1,1,100,true),15000,false,out var moved);
 Check(moved is {Elapsed:1,From:0},"fresh timing after advance");
+var beforeInvalid=mini.Point;
+foreach(var value in new[]{double.NaN,double.PositiveInfinity,double.NegativeInfinity}){
+    mini.Receive(new("progress",1,2,value,true),15300,false,out var badDuration);
+    mini.Receive(new("progress",1,value,100,true),15600,false,out var badPosition);
+    Check(badDuration==null&&badPosition==null&&mini.Point==beforeInvalid,"ignore non-finite progress");
+}
+mini.Receive(new("progress",1,2,100,true,Speed:double.NaN),16000,false,out var valid);
+Check(valid is {Elapsed:1,To:2}&&mini.Point.Rate==beforeInvalid.Rate,"invalid speed preserves rate and timing");
 
 var privateTimeline=new MiniTimeline(queue.Items,point,true);
 privateTimeline.Receive(new("hidden",0,52,100,false),18000,true,out var privateProgress);
@@ -147,6 +155,9 @@ var abandoned=cancelled.PrepareAsync("",(_,ct)=>{ct.WaitHandle.WaitOne(2000);ret
 cancelled.Dispose();
 Check(await abandoned==null&&!cancelled.Receive(new("next",0),19000,false),"retired session cannot reopen a clip");
 var guard=new MiniHideGuard();
+var cancelledHide=guard.Begin();
+guard.Cancel();
+Check(guard.Pending==0&&!guard.Acknowledge(cancelledHide),"show cancels the hide watchdog");
 var firstHide=guard.Begin();
 var lastHide=guard.Begin();
 Check(!guard.Acknowledge(firstHide)&&!guard.Acknowledge(0)&&guard.Pending==lastHide,

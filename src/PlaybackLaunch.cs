@@ -77,7 +77,8 @@ internal sealed partial class Shell
         void Reopen(PlaybackPoint point,string mode){
             if(s.Round!=queue.Round)throw new InvalidOperationException("已开始新一轮观看。");
             var entry=queue.Resolve(state,point)??throw new InvalidOperationException("视频归属已变化。");
-            Play(s,entry.Episode,entry.File,point.Position,silent,mode=="pause",mode=="mute",point.Rate,point);
+            Play(s,entry.Episode,entry.File,point.Position,silent,mode=="pause",
+                startMuted:mode=="mute"||(mode=="pause"&&point.Muted),rate:point.Rate,resume:point);
         }
         // The direct mini path never initializes an ordinary player, even on failure.
         if(miniOnly){EnterMini(null,request,s,Report,Reopen,Acquire);return;}

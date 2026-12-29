@@ -109,7 +109,8 @@ internal sealed partial class MiniWindow
     {
         seek=view.Duration*Math.Clamp(e.GetPosition(ui.Scrub).X/Math.Max(1,ui.Scrub.ActualWidth),0,1);
         PaintSeek(seek);
-        static string Time(double t)=>$"{(int)(t/60):00}:{(int)(t%60):00}";
+        static string Time(double t)=>t>=3600?$"{(int)(t/3600)}:{(int)(t/60%60):00}:{(int)(t%60):00}"
+            :$"{(int)(t/60):00}:{(int)(t%60):00}";
         Hint($"{Time(seek)}   /   {Time(view.Duration)}");
     }
     int HitEdge(Point p)=>

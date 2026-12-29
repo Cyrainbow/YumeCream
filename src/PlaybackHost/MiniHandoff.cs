@@ -74,6 +74,7 @@ internal sealed class MiniHideGuard
     long sequence;
     internal long Pending {get;private set;}
     internal long Begin()=>Pending=++sequence;
+    internal void Cancel()=>Pending=0;
     internal bool Acknowledge(long request)
     {
         if(request==0||request!=Pending)return false;

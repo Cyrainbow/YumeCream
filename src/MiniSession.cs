@@ -72,7 +72,7 @@ internal sealed class MiniSession : IDisposable
         if(message.Kind=="hide"){
             message=message with{HideRequest=concealment.Begin()};
             _=CheckConcealed(message.HideRequest);
-        }
+        }else if(message.Kind=="show")concealment.Cancel();
         var data=JsonSerializer.Serialize(message);
         if(data.Length>524288||!outbound.Writer.TryWrite(data))StopProcess();
     }
@@ -126,10 +126,13 @@ internal sealed class MiniSession : IDisposable
     public void Dispose()
     {
         if(disposed)return;
-        Send(new("shutdown"));
+        bool ready=connected.Task.IsCompleted;
+        if(ready)Send(new("shutdown"));
         disposed=true;
         outbound.Writer.TryComplete();
-        try{if(!child.WaitForExit(1200))StopProcess();}
+        try{
+            if(!ready||!child.WaitForExit(1200))StopProcess();
+        }
         catch(InvalidOperationException){StopProcess();}
         finally{
             lifetime.Cancel();

@@ -116,7 +116,8 @@ internal sealed class MpvClient : IDisposable
     internal void Set(string key, bool value) => Set(key, value ? "yes" : "no");
     internal long Load(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.Contains("://", StringComparison.Ordinal))
+        if (!Path.IsPathFullyQualified(path) || path.Contains('\0') || path.Contains("://", StringComparison.Ordinal) ||
+            path.StartsWith(@"\\.\", StringComparison.Ordinal))
             throw new InvalidOperationException("只能播放本地文件或已连接的共享目录");
         var code = Run(["loadfile", path, "replace"], true, out var result);
         try

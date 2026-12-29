@@ -84,8 +84,13 @@ internal sealed class PlayerPrefs
     {
         var file=Path.Combine(root,"player.json");
         Directory.CreateDirectory(root);
-        File.WriteAllText(file+".tmp",JsonSerializer.Serialize(this));
-        File.Move(file+".tmp",file,true);
+        var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllText(temp,JsonSerializer.Serialize(this));
+            File.Move(temp,file,true);
+        }finally{
+            try{File.Delete(temp);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){}
+        }
     }
 }
 

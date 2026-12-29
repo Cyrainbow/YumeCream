@@ -335,6 +335,7 @@ public sealed partial class PlayerWindow : Window
         if(_loaded)
         {
             double pos=Core.Number("time-pos",-1);
+            _timeline.SettleSeek(Now,pos,Core.Flag("seeking"));
             if(_duration<=0)
             {
                 _duration=Core.Number("duration");

@@ -28,7 +28,7 @@ internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint
         if(msg.Index!=point.Index||msg.Kind=="settings")return false;
         if(msg.Kind=="loaded")awaitingLoad=false;
         if(awaitingLoad)return false;
-        if(msg.Duration>0&&msg.Position>=0){
+        if(double.IsFinite(msg.Duration)&&double.IsFinite(msg.Position)&&msg.Duration>0&&msg.Position>=0){
             var to=msg.Ended?msg.Duration:Math.Min(msg.Position,msg.Duration);
             var elapsed=(now-last)/1000d;
             var diff=to-point.Position;
@@ -44,7 +44,7 @@ internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint
             var selected=msg.Preferred;
             if(selected.Length>0&&!selected.StartsWith('@')&&!point.Sidecars.Contains(selected,StringComparer.OrdinalIgnoreCase))
                 selected="";
-            Point=point with{Position=to,Playing=msg.Playing,Rate=Math.Clamp(msg.Speed,.25,4),
+            Point=point with{Position=to,Playing=msg.Playing,Rate=double.IsFinite(msg.Speed)?Math.Clamp(msg.Speed,.25,4):point.Rate,
                 Preferred=selected,SubHidden=msg.SubHidden};
         }
         int index=point.Index+1;
