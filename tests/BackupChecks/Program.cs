@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Text.Json.Nodes;
 using AnimeDesk;
 using Microsoft.Data.Sqlite;
 
@@ -28,6 +29,8 @@ string run=Directory.CreateDirectory(Path.Combine(args[0],"cases-"+Guid.NewGuid(
 Console.WriteLine(run);
 string source=Path.Combine(run,"source");
 string backup=Path.Combine(run,"incoming.zip");
+CheckHomeRows();
+CheckDailyRotation();
 using(var store=new Store(source)){
     Write(source,"images/cover.png","new cover");
     Write(source,"images/legacy.png/more.png","nested");
@@ -226,6 +229,108 @@ using(var store=new Store(committed)){
 AssertClean(committed);
 CheckSnapshot(committed);
 Console.WriteLine("PASS killed child after SQLite commit preserves new data and cleans pending restore on reopen");
+
+void CheckHomeRows()
+{
+    foreach(string layout in new[]{"null","missing","[]","custom"}){
+        string profile=Path.Combine(run,"home-"+layout),copy=profile+"-copy",path=profile+".zip";
+        string[] expected=layout switch{"[]"=>[],"custom"=>["正在追番","我的收藏"],_=>["继续观看","最近添加"]};
+        void Check(LibraryState state)
+        {
+            Assert(state.Prefs.HomeRows?.SequenceEqual(expected)==true&&state.Prefs.Collapsed&&
+                state.Seasons.Single().Name=="Example","home rows or unrelated settings lost: "+layout);
+        }
+        using(var store=new Store(profile)){
+            store.Save(new(){Prefs=new(){Collapsed=true,HomeRows=["正在追番","我的收藏"]},Seasons=[new(){Name="Example"}]});
+            if(layout!="custom"){
+                using var db=OpenRaw(profile);
+                using var change=db.CreateCommand();
+                var value=layout switch{
+                    "missing"=>"json_remove(payload,'$.Prefs.HomeRows')",
+                    "[]"=>"json_set(payload,'$.Prefs.HomeRows',json('[]'))",
+                    _=>"json_set(payload,'$.Prefs.HomeRows',null)"
+                };
+                change.CommandText=$"UPDATE records SET payload={value} WHERE kind='library';";
+                Assert(change.ExecuteNonQuery()==1,"failed to prepare legacy home settings");
+            }
+            store.Backup(path);
+            Check(store.Load());
+        }
+        using(var store=new Store(copy)){
+            _=store.Preview(path);
+            Check(store.Restore(path));
+        }
+        using var reopened=new Store(copy);
+        Check(reopened.Load());
+    }
+    Console.WriteLine("PASS null, absent, intentionally empty and customized home rows through load, recovery and restart");
+}
+
+void CheckDailyRotation()
+{
+    string profile=Path.Combine(run,"daily");
+    using var store=new Store(profile);
+    store.Save(new(){Seasons=[new(){Name="Example"}]});
+    Write(profile,"images/sample.png","sample");
+    foreach(string damage in new[]{"seven","today","asset","tampered","sqlite","older","oldest","foreign","healthy"}){
+        string folder=Path.Combine(run,"daily-"+damage);
+        store.AutoBackup(folder);
+        var today=Directory.GetFiles(folder,"*.zip").Single();
+        var paths=new List<string>{today};
+        // Seven historical days in one month. The two oldest share a week,
+        // so neither a weekly nor a monthly slot masks the daily minimum.
+        for(int day=9;day>=3;day--){
+            var path=today[..^14]+$"2024-12-{day:00}.zip";
+            File.Copy(today,path);
+            paths.Add(path);
+            using var zip=ZipFile.Open(path,ZipArchiveMode.Update);
+            TagDaily(zip,Path.GetFileName(path));
+        }
+        Assert(paths.All(p=>store.Preview(p).Length>0),"invalid rotation fixture");
+        if(damage=="foreign")File.Copy(today,paths[1],true);
+        else if(damage!="healthy"){
+            int first=damage switch{"older"=>1,"oldest"=>7,_=>0};
+            foreach(var path in paths.Skip(first).Take(damage=="seven"?7:1)){
+                using var zip=ZipFile.Open(path,ZipArchiveMode.Update);
+                if(damage is "asset" or "tampered"){
+                    const string image="images/sample.png";
+                    zip.GetEntry(image)!.Delete();
+                    if(damage=="tampered"){
+                        using var replacement=zip.CreateEntry(image).Open();
+                        replacement.Write("edited"u8);
+                    }
+                    continue;
+                }
+                const string db="library.sqlite3";
+                zip.GetEntry(db)!.Delete();
+                byte[] broken=[0,1,2,3];
+                using(var output=zip.CreateEntry(db).Open())output.Write(broken);
+                if(damage=="sqlite")TagDaily(zip,Path.GetFileName(path),Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(broken)));
+            }
+        }
+        bool rejected=false;
+        try{store.AutoBackup(folder);}catch(IOException){rejected=true;}
+        bool todayBad=damage is "seven" or "today" or "asset" or "tampered" or "sqlite";
+        Assert(File.Exists(paths[^1])==(damage!="healthy"),"wrong retention of oldest recovery point: "+damage);
+        Assert(rejected==todayBad&&paths.Take(7).All(File.Exists),"daily validation or retention failed: "+damage);
+        if(damage is not ("healthy" or "oldest"))Assert(store.Preview(paths[^1]).Length>0,"last known good ZIP damaged");
+        Assert(store.Load().Seasons.Single().Name=="Example","daily verification modified live data");
+    }
+    AssertClean(profile);
+    Console.WriteLine("PASS daily rotation, damaged and foreign ZIPs, protected last known good recovery point");
+
+    static void TagDaily(ZipArchive zip,string name,string? hash=null)
+    {
+        var entry=zip.GetEntry("manifest.json")!;
+        JsonNode manifest;
+        using(var input=entry.Open())manifest=JsonNode.Parse(input)!;
+        manifest["ManagedSnapshot"]=name;
+        if(hash!=null)manifest["Files"]!["library.sqlite3"]=hash;
+        entry.Delete();
+        using var output=zip.CreateEntry("manifest.json").Open();
+        System.Text.Json.JsonSerializer.Serialize(output,manifest);
+    }
+}
 
 string Seed(string name)
 {
