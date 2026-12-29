@@ -548,6 +548,8 @@ public static partial class LibraryScanner
         var handled=new HashSet<string>(FolderBindings.Comparer);
         var replaced=new HashSet<string>(FolderBindings.Comparer);
         var overwrites=new OverwrittenCuts();
+        var folders=ScanBindings(state);
+        Dictionary<string,HashSet<Season>>? mixed=null;
         Dictionary<string,DeferredName>? recovered=null;
         List<MediaFile>? contested=null;
         // Reconcile every known path before looking for moves. A file that
@@ -557,6 +559,14 @@ public static partial class LibraryScanner
         HashSet<string>? keep=null;
         foreach(var owner in state.Seasons)foreach(var episode in owner.Episodes)foreach(var f in episode.Files){
             files.Add(f);
+            // Record confirmed neighbours before applying this batch. A title in
+            // some other folder is not evidence against a deliberate binding.
+            if(state.FolderRules.Count!=0&&!f.Pending&&Path.GetDirectoryName(f.Path) is {} directory&&
+                folders.For(directory).Rule is {} binding&&binding.SeasonId!=owner.Id){
+                mixed??=new(FolderBindings.Comparer);
+                if(!mixed.TryGetValue(directory,out var neighbours))mixed.Add(directory,neighbours=[]);
+                neighbours.Add(owner);
+            }
             if(f.Pending&&f.ContestedSlot!=null)(contested??=[]).Add(f);
             if(claims.Conflicted(f.Path)){
                 if(!Covers(scan,f.Path))continue;
@@ -634,7 +644,21 @@ public static partial class LibraryScanner
             foreach(var alias in season.Aliases??[])Alias(alias);
         }
         var byId=state.FolderRules.Count==0&&contested==null?null:state.Seasons.ToDictionary(s=>s.Id);
-        var folders=ScanBindings(state);
+        string? ReviewReason(string directory,bool named,ParsedName parsed,string key,Season? bound,FolderBinding? rule,bool conflict){
+            if(parsed.Season==0)return parsed.Reason;
+            if(conflict)return Season.FolderConflict;
+            if(bound==null)return null;
+            const string different="文件名与目录规则的季度不同，请确认归属";
+            if(named&&rule?.FileSeason is {} source)
+                return FolderBindings.MatchesSource(source,parsed)?null:different;
+            if(named&&parsed.Season!=bound.Number)return different;
+            if(parsed.Ambiguous||mixed?.GetValueOrDefault(directory) is not {} neighbours)return null;
+            var names=seasons.GetValueOrDefault(key);
+            var alternate=aliases.GetValueOrDefault(key);
+            if(names?.Contains(bound)==true||alternate?.Contains(bound)==true)return null;
+            return names?.Any(neighbours.Contains)==true||alternate?.Any(neighbours.Contains)==true
+                ?"片名指向另一部已入库番剧，请确认归属":null;
+        }
         Dictionary<string,Season>? reviewSeasons=null;
         Dictionary<string,Dictionary<Season,string>>? legacySamples=null;
         var legacyHints=new Dictionary<string,Dictionary<string,List<Season>>>(FolderBindings.Comparer);
@@ -679,17 +703,14 @@ public static partial class LibraryScanner
             var folder=Path.GetDirectoryName(item.Path)??"";
             var (rule,conflict)=folders.For(folder);
             var bound=rule==null?null:byId?.GetValueOrDefault(rule.SeasonId);
-            // Season 1 is also the parser's fallback for unmarked releases.
-            // Only explicit, contradictory filename evidence overrides a binding.
-            bool wrongSeason=bound!=null&&item.SeasonInName&&(rule?.FileSeason is {} sourceSeason
-                ?!FolderBindings.MatchesSource(sourceSeason,parsed):parsed.Season!=bound.Number);
+            string key=Key(parsed.Title,parsed.Season);
+            var reviewReason=ReviewReason(folder,item.SeasonInName,parsed,key,bound,rule,conflict);
             bool directed=explicitTarget!=null&&selected?.Contains(FolderBindings.Key(item.Path))==true;
-            if(retry!=null&&(conflict||wrongSeason||reason!=""||missing.ContainsKey(item.Fingerprint))){
-                retry.Hold(conflict?Season.FolderConflict:wrongSeason?"文件名与目录规则的季度不同，请确认归属":
-                    reason!=""?reason:"可能对应失联版本，请确认归属。",changes);
+            if(retry!=null&&(reviewReason!=null||reason!=""||missing.ContainsKey(item.Fingerprint))){
+                retry.Hold(reviewReason??(reason!=""?reason:"可能对应失联版本，请确认归属。"),changes);
                 continue;
             }
-            if(!directed&&!conflict&&!wrongSeason&&missing.TryGetValue(item.Fingerprint,out var candidates)){
+            if(!directed&&reviewReason==null&&missing.TryGetValue(item.Fingerprint,out var candidates)){
                 // A legacy overwritten entry with no path cannot prove that
                 // this copy is a rename. Only this very scan knows its origin.
                 var original=candidates.Count==1?candidates[0]:null;
@@ -706,18 +727,17 @@ public static partial class LibraryScanner
             Season? dest=null;
             double number=parsed.Number;
             string origin=NumberSource.Name;
-            string key=Key(parsed.Title,parsed.Season);
             if(directed){
                 // Stage new files alone, never in an existing watched episode.
                 // The explicit assignment owns numbering and merging.
                 dest=explicitTarget;
-            }else if(conflict||wrongSeason){
+            }else if(reviewReason!=null){
                 reviewSeasons??=[];
                 if(!reviewSeasons.TryGetValue(key,out dest)){
                     dest=ReviewFolder(state,new(parsed.Title,parsed.Season),changes);
                     reviewSeasons.Add(key,dest);
                 }
-                reason=wrongSeason?"文件名与目录规则的季度不同，请确认归属":Season.FolderConflict;
+                reason=reviewReason;
             }else if(rule!=null&&bound!=null){
                 dest=bound;
                 if(parsed.Kind=="正片"){number+=rule.Offset;origin=NumberSource.Folder;}
@@ -868,7 +888,10 @@ public static partial class LibraryScanner
             else if(!explicitSeason&&!file.Pending&&file.NumberOrigin==NumberSource.Name&&
                 source is {IsReviewOwner:false}&&source.Number!=dest.Number)
                 mapping=new(source.Series,source.Number);
-        }catch(System.Text.RegularExpressions.RegexMatchTimeoutException){}
+        }catch(System.Text.RegularExpressions.RegexMatchTimeoutException){
+            if(state.FolderRules.Any(r=>SameFolder(r.Folder,folder)))
+                throw new InvalidOperationException("文件名识别超时，原目录规则已保留。请重试，或取消勾选“记住此目录”后再调整。");
+        }
         Unbind(state,folder,changes);
         changes.Add(state.FolderRules,new FolderBinding(Canonical(folder),dest.Id,offset){
             FileSeason=mapping
