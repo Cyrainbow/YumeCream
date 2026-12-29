@@ -64,6 +64,41 @@ internal static class DialogFrame
 
     internal static Window? GetFlyout(Window owner)=>(Window?)owner.GetValue(FlyoutProperty);
 
+    // Hiding ends WPF's ShowDialog call. A decision must be cancelled with
+    // its caller, whereas an editor owns its draft and can resume separately.
+    static readonly DependencyProperty DecisionProperty = DependencyProperty.RegisterAttached(
+        "Decision",typeof(bool),typeof(DialogFrame));
+    static readonly DependencyProperty PrivacyProperty = DependencyProperty.RegisterAttached(
+        "Privacy",typeof(bool),typeof(DialogFrame));
+
+    internal static void SetPrivacy(Window owner,bool hidden)=>owner.SetValue(PrivacyProperty,hidden);
+
+    internal static bool ShowDecision(Window dialog)
+    {
+        // A late callback (e.g. a failed backup) must not expose a hidden library.
+        if(Application.Current?.MainWindow?.GetValue(PrivacyProperty) is true){dialog.Close();return false;}
+        dialog.SetValue(DecisionProperty,true);
+        return dialog.ShowDialog()==true;
+    }
+
+    internal static void Answer(Window dialog,bool accepted)
+    {
+        // A queued click can outlive the modal call, even after Close.
+        if(!dialog.IsVisible||dialog.GetValue(DecisionProperty) is not true)return;
+        dialog.ClearValue(DecisionProperty);
+        dialog.DialogResult=accepted;
+    }
+
+    internal static bool CancelDecision(Window dialog)
+    {
+        if(dialog.GetValue(DecisionProperty) is not true)return false;
+        dialog.ClearValue(DecisionProperty);
+        dialog.Close();
+        // Font installation can defer Close while cancelling an active download.
+        if(dialog.IsVisible)dialog.Hide();
+        return true;
+    }
+
     internal static void ShowFlyout(Window dialog, System.Action? afterClose=null)
     {
         if(dialog.Owner is not {Content:Grid stage} owner){
@@ -268,10 +303,10 @@ internal static class DialogFrame
             }
         };
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new(0,22,0,0)};
-        var accept=Action(confirm?"确认":"知道了",()=>dlg.DialogResult=true,true);
+        var accept=Action(confirm?"确认":"知道了",()=>Answer(dlg,true),true);
         var initial=accept;
         if(confirm){
-            initial=Action("取消",()=>dlg.DialogResult=false);
+            initial=Action("取消",()=>Answer(dlg,false));
             initial.Margin=new(0,0,10,0);
             actions.Children.Add(initial);
         }
@@ -282,6 +317,6 @@ internal static class DialogFrame
         body.Children.Add(text);
         dlg.Content=body;
         dlg.Loaded+=(_,_)=>initial.Focus();
-        return dlg.ShowDialog()==true;
+        return ShowDecision(dlg);
     }
 }

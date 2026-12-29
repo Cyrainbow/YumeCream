@@ -60,6 +60,7 @@ internal sealed partial class Shell
     {
         if(bossHidden||ending)return;
         bossHidden=true;
+        DialogFrame.SetPrivacy(this,true);
         if(ActiveFlyout is {} flyout)flyout.Close();
         navigation.NextIntent();
         trayIcon.CloseMenu();
@@ -72,8 +73,9 @@ internal sealed partial class Shell
                 resumeWindow=()=>back(paused,mode);
             }
         }
-        foreach(var target in Application.Current.Windows.Cast<Window>().Where(w=>w.IsVisible).ToArray()){
-            if(target!=this)covered.Add(target);
+        foreach(var target in Application.Current.Windows.Cast<Window>().Reverse()){
+            if(target==this||!target.IsVisible||DialogFrame.CancelDecision(target))continue;
+            covered.Add(target);
             target.Hide();
         }
         Hide();
@@ -88,6 +90,7 @@ internal sealed partial class Shell
     {
         if(ending||exitAfterHide)return;
         bossHidden=false;quietExit=false;
+        DialogFrame.SetPrivacy(this,false);
         if(mini!=null){mini.Send(new("show"));return;}
         var back=resumeWindow;resumeWindow=null;
         if(back!=null){
@@ -97,8 +100,14 @@ internal sealed partial class Shell
             Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
             Activate();
         }
-        foreach(var w in covered)if(w.IsLoaded&&!w.IsVisible)w.Show();
-        covered.Clear();
+        // Restore owners before children. Keep pending entries until actually
+        // shown so a second boss key can suppress a queued restore.
+        foreach(var w in covered.AsEnumerable().Reverse().ToArray()){
+            _=Dispatcher.InvokeAsync(()=>{
+                if(ending||bossHidden||!covered.Remove(w)||!w.IsLoaded||w.IsVisible)return;
+                w.ShowDialog();
+            });
+        }
         if(!pref.ToTray)RemoveTray();
     }
     void ExitQuietly()

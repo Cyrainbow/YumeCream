@@ -340,7 +340,20 @@ internal sealed partial class Shell
         mini.Send(new("return"));
         await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"return from cold direct start");
         await player!.VerifyHeld(player.ResumeTarget);
+        var settings=Local("player.json");
+        var before=File.ReadAllBytes(settings);
+        var extra=Local("manual.cht.srt");
+        File.WriteAllText(extra,"1\n00:00:00,000 --> 00:00:29,900\nPrivate sidecar\n");
+        await player.VerifyPrivateSubtitle(extra,select:true);
+        player.ClickMini();
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Duration:>0},"hidden private subtitle handed to mini");
+        PlaybackProbe.Require(mini!.Latest is {SubHidden:true} report&&report.Preferred==extra,
+            "mini keeps the hidden external track identity");
+        mini.Send(new("return"));
+        await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"hidden subtitle return");
+        await player!.VerifyPrivateSubtitle(extra,select:false);
         player.Close();
+        PlaybackProbe.Require(before.SequenceEqual(File.ReadAllBytes(settings)),"private subtitle overrides stay out of saved preferences");
         PlaybackProbe.Require(file.Position==oldPosition&&state.History.Count==oldCount,"private viewing leaves progress alone");
         pref.Private=false;
         Play(season,intro,at:0,silent:true);
@@ -511,6 +524,18 @@ public sealed partial class PlayerWindow
     internal bool NormalRunning=>CanSwitch&&!Core.Flag("pause")&&Core.Number("aid")>0;
     internal bool Released=>_closed&&_mpv==null;
     internal void ClickMini()=>_ui.MiniButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    internal async Task VerifyPrivateSubtitle(string path,bool select)
+    {
+        await PlaybackProbe.Wait(()=>_handoff==null&&_subReplies==0&&_pendingSubs.Count==0,"subtitle discovery complete");
+        if(select){AddSubtitle(path);ToggleSub();}
+        var chosen=Tracks(false).Single(t=>string.Equals(t.File,path,StringComparison.OrdinalIgnoreCase));
+        PlaybackProbe.Require(!Core.Flag("sub-visibility")&&Core.Get("sid")==chosen.Id.ToString(),
+            "hidden selection stays separate from the saved season default");
+        if(select)return;
+        ToggleSub();
+        await PlaybackProbe.Wait(()=>Core.Flag("sub-visibility")&&Core.Get("sub-text").Contains("Private sidecar"),
+            "re-enabling subtitles displays the hand-selected track");
+    }
     internal void QueueCaptureAndSwitch()
     {
         Jump(15);

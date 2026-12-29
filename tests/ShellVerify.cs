@@ -713,25 +713,51 @@ internal sealed partial class Shell
             await Shot("zoom-125");
             Require(controls.value.Text=="125%"&&controls.value.RenderedScale==VisualTreeHelper.GetDpi(this).DpiScaleX*1.25 &&
                 controls.value.IsLoaded,"zoom + repaints live labels");
-            var picker=Descendants(pageHost).OfType<ComboBox>().First();
-            picker.IsDropDownOpen=true;
-            await Task.Delay(260);
-            var opt=(ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(0);
-            var itemLabel=Descendants(opt).OfType<SharpText>().First(t=>t.RenderedSamples>0);
-            var itemWidth=(opt.PointToScreen(new Point(opt.ActualWidth,0))-opt.PointToScreen(new Point())).Length;
-            var density=itemWidth/opt.ActualWidth;
-            Print($"Picker scale={density:0.###} text={itemLabel.RenderedScale:0.###}");
-            Require(Math.Abs(density-VisualTreeHelper.GetDpi(this).DpiScaleX*1.25)<.04,"drop-down follows UI zoom");
-            Require(Math.Abs(density-itemLabel.RenderedScale)<.04,"drop-down ink matches popup scale");
-            picker.IsDropDownOpen=false;
+            static double ScreenWidth(FrameworkElement element)=>
+                (element.PointToScreen(new Point(element.ActualWidth,0))-element.PointToScreen(new Point())).Length;
+            void CheckScale(FrameworkElement option,int percent,string tag){
+                var label=Descendants(option).OfType<SharpText>().First(t=>t.RenderedSamples>0);
+                var density=ScreenWidth(option)/option.ActualWidth;
+                Print($"{tag} zoom={percent} scale={density:0.###} text={label.RenderedScale:0.###}");
+                Require(Math.Abs(density-VisualTreeHelper.GetDpi(option).DpiScaleX*percent/100d)<.04,tag+" follows UI zoom");
+                Require(Math.Abs(density-label.RenderedScale)<.04,tag+" ink matches popup scale");
+            }
+            async Task CheckPicker(int percent){
+                var picker=Descendants(pageHost).OfType<ComboBox>().First();
+                picker.IsDropDownOpen=true;
+                try{
+                    await Task.Delay(260);
+                    var popup=(Popup)picker.Template.FindName("PART_Popup",picker);
+                    var opt=(ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(0);
+                    CheckScale(opt,percent,"drop-down");
+                    Require(Math.Abs(ScreenWidth((FrameworkElement)popup.Child)-ScreenWidth(picker))<=2,
+                        "settings drop-down matches the anchor width at "+percent);
+                }finally{picker.IsDropDownOpen=false;}
+            }
+            await CheckPicker(125);
+            var standalone=new ContextMenu{Placement=PlacementMode.MousePoint};
+            var parent=new MenuItem{Header=new SharpText{Text="菜单"}};
+            var child=new MenuItem{Header=new SharpText{Text="子菜单"}};
+            parent.Items.Add(child);standalone.Items.Add(parent);
+            standalone.IsOpen=true;
+            try{
+                await Task.Delay(200);
+                parent.IsSubmenuOpen=true;
+                await Task.Delay(260);
+                CheckScale(parent,125,"standalone menu");
+                CheckScale(child,125,"nested menu");
+            }finally{standalone.IsOpen=false;}
             Press(controls.smaller);UpdateLayout();
             Require(pref.UiZoomPercent==120,"zoom - decreases by five");
             Press(controls.reset);UpdateLayout();
             Require(pref.UiZoomPercent==100&&!controls.reset.IsEnabled,"reset to 100%");
+            await CheckPicker(100);
             ChangeZoom(160);await Shot("zoom-150");
             Require(pref.UiZoomPercent==150&&!controls.larger.IsEnabled,"upper zoom limit");
+            await CheckPicker(150);
             ChangeZoom(60);await Shot("zoom-80");
             Require(pref.UiZoomPercent==80&&!controls.smaller.IsEnabled,"lower zoom limit");
+            await CheckPicker(80);
             ChangeZoom(125);
             FlushEdits();
             Print("PASS FIRST");Close();
