@@ -25,13 +25,23 @@ public static class MediaNames
     const string EpisodeWord = @"E(?:P(?:ISODE)?)?";
     const string Revision = @"(?:[ ._-]*v[0-9]{1,2})?";
     const string FinalWord = @"(?:(?:[ ._-]*(?:END|FIN|完|终|終|最终话|最終話))(?=$|[ ._-]))?";
-    const string NumberEnd = @"(?![a-z0-9]|\.[0-9])";
+    // E07.1080p is delimited even when an unknown release suffix prevents
+    // trimming all metadata. Keep rejecting partial decimals such as E07.123.
+    const string NumberEnd = @"(?:(?![a-z0-9]|\.[0-9])|(?=\." + PixelPattern + "))";
     const string PixelPattern = @"(?<![a-z0-9])(?:[0-9]{3,4}[X×*](?<height>4320|2160|1440|1080|900|720|576|480|360)(?:[pi])?|(?<height>4320|2160|1440|1080|900|720|576|480|360)[pi]|(?<uhd>[48])K)(?![a-z0-9])";
     const string DatePattern = @"(?<![0-9])(?:19|20)[0-9]{2}[-.](?:0?[1-9]|1[0-2])[-.](?:0?[1-9]|[12][0-9]|3[01])(?![0-9])";
     const string Segment = @"(?:第\s*|" + EpisodeWord + @"[ ._#-]*|#\s*)?(?:" + DecimalNumber + "|" + HanNumber + @")(?:\s*[话話集回])?";
     static readonly Regex Pixels = Rx(PixelPattern);
+    // A channel count belongs to its audio/source tag. Matching 2.0 or 5.1
+    // independently would discard legitimate fractional episode numbers.
+    const string Channels = @"[1257][. ][01](?:CH)?";
+    const string AudioPattern =
+        @"(?:DTS(?:[ ._-]?(?:HD|X)(?:[ ._-]?MA)?)?|TRUEHD|E?AC[ ._-]?3|DDP|" +
+        @"(?:[1-9][0-9]?\s*[x×*]\s*)?(?:AAC|OPUS|FLAC|ALAC))(?:[ ._]*" + Channels + @")?(?:\s*[x×*]\s*[1-9][0-9]?)?";
     const string TechPattern =
-        @"(?<![a-z0-9])(?:[xh][ .]?26[456]|HEVC|AVC|AV1|VC-?1|VP[89]|MPEG[ ._-]?[24]|DTS(?:[ ._-]?(?:HD|X)(?:[ ._-]?MA)?)?|TRUEHD|ATMOS|AC[ ._-]?3|EAC[ ._-]?3|DDP(?:[257]\.1)?|[257]\.1CH|HI10P?|(?:[1-9][0-9]?\s*[x×*]\s*)?(?:AAC|OPUS|FLAC|ALAC)(?:\s*[257]\.[01](?:CH)?)?(?:\s*[x×*]\s*[1-9][0-9]?)?|VORBIS|MP3|WEB[ ._-]?(?:DL|RIP)|BLU[ ._-]?RAY|DVD(?:[ ._-]?RIP)?|BD(?:MV|RIP)|HDTV|HDR(?:10\+?)?|SDR|UHD|DOLBY[ ._-]?VISION|(?:8|10|12)[ ._-]?BIT|[0-9]{2,3}(?:\.[0-9]+)?FPS|MP4|MKV|GB|BIG5|CH[ST]|ZH(?:[-_]?(?:HANS?|HANT|CN|TW))?|JPN|ENG|MULTI(?:[ ._-]?SUBS?)?|DUAL[ ._-]?AUDIO|REPACK|PROPER|REMUX|V[0-9]{1,2}|[0-9A-F]{8})(?![a-z0-9])|(?:简繁日|繁简日|简繁|繁简|简日|繁日|日简|日繁|双语|雙語|简体|簡體|繁体|繁體|內嵌|内嵌|外挂|外掛|中字|无字幕|無字幕|日语|日語|修正版|重制版|重製版|动画版|動畫版|字幕|内封|內封)";
+        @"(?<![a-z0-9])(?:[xh][ .]?26[456]|HEVC(?:[ ._-]MAIN10)?|AVC|AV1|VC-?1|VP[89]|MPEG[ ._-]?[24]|" +
+        AudioPattern + @"|ATMOS|[257]\.1CH|HI10P?|VORBIS|MP3|WEB[ ._-]?(?:DL|RIP)(?:[ ._]+(?:DV|" + Channels + @"))?|" +
+        @"BLU[ ._-]?RAY|DVD(?:[ ._-]?RIP)?|BD(?:MV|RIP)|HDTV|HDR(?:10\+?)?|SDR|UHD|DOLBY[ ._-]?VISION|(?:8|10|12)[ ._-]?BIT|[0-9]{2,3}(?:\.[0-9]+)?FPS|MP4|MKV|GB|BIG5|CH[ST]|ZH(?:[-_]?(?:HANS?|HANT|CN|TW))?|JPN|ENG|MULTI(?:[ ._-]?SUBS?)?|DUAL[ ._-]?AUDIO|REPACK|PROPER|REMUX|V[0-9]{1,2}|[0-9A-F]{8})(?![a-z0-9])|(?:简繁日|繁简日|简繁|繁简|简日|繁日|日简|日繁|双语|雙語|简体|簡體|繁体|繁體|內嵌|内嵌|外挂|外掛|中字|无字幕|無字幕|日语|日語|修正版|重制版|重製版|动画版|動畫版|字幕|内封|內封)";
     static readonly Regex Metadata = Rx(@"(?:" + PixelPattern + "|" + DatePattern + "|" + TechPattern + ")");
     static readonly Regex ShortMetadata = Rx(@"^(?:BD|WEB|DV|RAW|GB|BIG5|CRC32?|简|簡|繁|日|中|英|完|END|FIN)$");
     static readonly Regex Bracket = Rx(@"\[(?<square>[^\[\]]+)\]|\((?<round>[^()]+)\)");
@@ -48,6 +58,8 @@ public static class MediaNames
     static readonly Regex Range = Rx(
         @"(?<![a-z0-9.])(?=(?<a>" + Segment + @")(?<separator>\s*(?<sign>[-~〜～至到&+、,]|\bto\b|\band\b)\s*)(?<b>" + Segment + @")" + Revision + NumberEnd + ")");
     static readonly Regex JoinedEpisodes = Rx(@"(?<![a-z0-9])" + EpisodeWord + DecimalNumber + @"(?:" + EpisodeWord + DecimalNumber + @")+" + NumberEnd);
+    // Without an audio tag, a second number after "- 07" is ambiguous.
+    static readonly Regex AdjacentNumbers = Rx(@" - " + DecimalNumber + Revision + @" +" + Channels + "$");
     static readonly Regex Batch = Rx(
         @"(?<![a-z0-9])(?:BATCH|COMPLETE(?:[ ._-]+(?:SERIES|SEASON))?|BOX[ ._-]+SET|BD[ ._-]*BOX)(?![a-z0-9])|(?:全\s*(?:[0-9]{1,3}|" + HanNumber + @")\s*[集话話回]|全集|合[集辑輯]|一挙放送|双[集话]|雙[集話]|兩集|两集)(?=$|[ ._-])");
     static readonly Regex MarkedBatch = Rx(
@@ -255,7 +267,13 @@ public static class MediaNames
                 var bare = Bare.Match(value);
                 if (bare.Success || Explicit.IsMatch(value) || Range.IsMatch(value))
                     firstNumber = Math.Min(firstNumber, match.Index);
-                return " " + (bare is { Success: true, Index: 0 } ? "E" + value : value) + " ";
+                if (bare is not { Success: true, Index: 0 }) return " " + value + " ";
+                // Preserve both candidates in "- 07 [12.01]" for the existing
+                // multi-episode check. Do not reinterpret explicit SxxExx tokens.
+                var prefix = raw[..match.Index];
+                var prior = Bare.Match(prefix);
+                bool second = prior.Success && prefix[..prior.Index].TrimEnd().EndsWith('-');
+                return (second ? " + E" : " E") + value + " ";
             }
             if (Subpart.Match(value) is { Success: true, Index: 0 }) return " " + value + " ";
             if (match.Groups["square"].Success) bracketTitles.Add((match.Index, value));
@@ -274,10 +292,19 @@ public static class MediaNames
     static string Remove(string value, Match token) => token.Success ?
         value[..token.Index] + new string(' ', token.Length) + value[(token.Index + token.Length)..] : value;
 
-    static Match FindEpisode(string value)
+    static Match FindEpisode(string value, Match? kind = null)
     {
         var episode = Explicit.Match(value);
         if (episode.Success) return episode;
+        // Some releases keep a group name after the codec. In that case
+        // "- 07" and "SP02" before a resolution still outrank trailing audio
+        // numbers. A numeric title alone (e.g. Area 88) is not such a marker.
+        if (Pixels.Match(value) is { Success: true } resolution)
+        {
+            var before = Bare.Match(value[..resolution.Index]);
+            if (before.Success && (value[..before.Index].TrimEnd().EndsWith('-') ||
+                kind is { Success: true } && kind.Index < before.Index)) return before;
+        }
         episode = BareMarked.Match(value);
         return episode.Success ? episode : Bare.Match(value);
     }
@@ -315,7 +342,7 @@ public static class MediaNames
             if (prefix.Length > 0 || Integer(first) <= Integer(second) || first[0] == '0')
                 return range;
         }
-        return Match.Empty;
+        return AdjacentNumbers.Match(value);
     }
 
     public static ParsedName Parse(string path)=>Parse(path,out _);
@@ -405,7 +432,7 @@ public static class MediaNames
         var candidate = Remove(SeasonToken.Replace(clean, match => new string(' ', match.Length)), kindToken);
         var subpart = Subpart.Match(candidate);
         candidate = Remove(candidate, subpart);
-        var episode = FindEpisode(candidate);
+        var episode = FindEpisode(candidate, kindToken);
         var explicitEpisodes = Explicit.Matches(candidate);
         if (kindToken.Success && episode.Success && explicitEpisodes.Count == 0 && episode.Index < kindToken.Index)
             episode = Match.Empty;

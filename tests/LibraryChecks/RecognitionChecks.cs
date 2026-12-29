@@ -156,6 +156,32 @@ static class RecognitionChecks
         assert(MediaNames.Parse(@"E:\Anime\天空邮局\Season 1 & 3\S02E07.mkv").Ambiguous, "separate seasons do not imply a range");
         Check("保留标题", @"E:\Anime\TV Days\Season 2\07.mkv", "TV Days", 2, 7, "正片", "");
 
+        foreach (var tags in new[]
+        {
+            "WEB-DL.AAC.2.0.H264", "WEB-DL.AAC.5.1.x265", "WEB-DL.DDP5.1.H.264", "WEB-DL.DDP.7.1.HEVC",
+            "BluRay.x265.AC3.5.1", "BluRay.DTS-HD.MA.5.1.x265", "BluRay.HEVC.Main10.FLAC.2.0",
+            "WEB-DL.DV.HDR10.HEVC", "WEB-DL.5.1.HEVC"
+        })
+        {
+            Check("音视频标签", $@"E:\Anime\Area.88.S02E07.1080p.{tags}.mkv", "Area 88", 2, 7, "正片", "1080p");
+            Check("音视频标签", $@"E:\Anime\天空邮局 第2季 - 07 1080p {tags.Replace('.', ' ')}.mkv", "天空邮局", 2, 7, "正片", "1080p");
+        }
+        Check("音视频标签", @"E:\Anime\86.S02E00.1080p.WEB-DL.DDP5.1.H.264-Team.mkv", "86", 2, 0, "正片", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声.S02E07.5.1080p.WEB-DL.H265-Team.mkv", "海岸回声", 2, 7.5, "正片", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声.S02E07.1080p.Unknown.2.0.H264.mkv", "海岸回声", 2, 7, "正片", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声.S02.SP02.1080p.AAC.2.0.H264.mkv", "海岸回声", 2, 2, "SP", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声.S02.SP02.1080p.H.264-Team.mkv", "海岸回声", 2, 2, "SP", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声 - 07 1080p WEB-DL H 264-Team.mkv", "海岸回声", 1, 7, "正片", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声 - 07.1080p.Unknown.2.0.H264.mkv", "海岸回声", 1, 7, "正片", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声 - 05.1.1080p.AAC.2.0.H264.mkv", "海岸回声", 1, 5.1, "正片", "1080p");
+        Check("音视频标签", @"E:\Anime\海岸回声 - 2.0.H264.mkv", "海岸回声", 1, 2, "正片", "");
+        Check("音视频标签", @"E:\Anime\海岸回声 [12.01][AAC 2.0].mkv", "海岸回声", 1, 12.01, "正片", "");
+        Check("音视频标签", @"E:\Anime\86 [07][AAC 5.1].mkv", "86", 1, 7, "正片", "");
+        Check("音视频标签", @"E:\Anime\Show - 02_S01E03.1080p.AAC.2.0.H264.mkv", "Show - 02", 1, 3, "正片", "1080p");
+        foreach (var label in new[] { "海岸回声 - 07 [12.01]", "海岸回声 - 07 2 0 H264",
+            "海岸回声.S02E07-S02E08.1080p.AAC.2.0.H.264-Team", "海岸回声.S02E07.123.1080p.AAC.2.0" })
+            assert(MediaNames.Parse($@"E:\Anime\{label}.mkv").Ambiguous, "conflicting or invalid episode numbers: " + label);
+
         foreach (var (file, number, kind) in DiscEpisodes())
         {
             assert(!MediaNames.IsNonEpisodeAsset(file), $"keep playable disc video {file}");
@@ -296,20 +322,25 @@ static class RecognitionChecks
         }
     }
 
+    static void SaveProfile(string root, LibraryState library)
+    {
+        using var writer = new Store(Path.Combine(root, "profile"));
+        writer.Save(library);
+    }
+
+    static async Task<LibraryState> ScanAndReopen(string root, LibraryState library, bool automatic = false)
+    {
+        await new ImportSession(library, () => SaveProfile(root, library)).Run([root], automatic, null, false);
+        using var reader = new Store(Path.Combine(root, "profile"));
+        return reader.Load();
+    }
+
     static async Task ScanReleaseFolders(string temporaryDirectory, Action<bool, string> assert)
     {
         foreach (var order in new[] { "forward", "reverse", "together" })
         {
             var root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "folders-" + order)).FullName;
-            var db = Path.Combine(root, "profile");
             var library = new LibraryState();
-            void Save() { using var store = new Store(db); store.Save(library); }
-            async Task Scan(bool automatic = false)
-            {
-                await new ImportSession(library, Save).Run([root], automatic, null, false);
-                using var store = new Store(db);
-                library = store.Load();
-            }
             var titles = new[] { ("海岸回声", 2), ("远星岛", 3), ("海岸回声", 3) };
             if (order == "reverse") Array.Reverse(titles);
             var first = "";
@@ -317,7 +348,7 @@ static class RecognitionChecks
             {
                 string folder = Directory.CreateDirectory(Path.Combine(root, title, $"第{number}季", "BD")).FullName;
                 File.WriteAllText(Path.Combine(folder, "07.mkv"), title + number);
-                if (order != "together") await Scan();
+                if (order != "together") library = await ScanAndReopen(root, library);
                 if (order == "together" || first != "") continue;
                 var season = library.Seasons.Single();
                 var episode = season.Episodes.Single();
@@ -326,10 +357,10 @@ static class RecognitionChecks
                 Watch.Update(library, season, episode, file, new(), 0, 6, 6, 6);
                 season.Favorite = true;
                 season.Rating = 8;
-                Save();
+                SaveProfile(root, library);
             }
-            await Scan();
-            await Scan(true);
+            library = await ScanAndReopen(root, library);
+            library = await ScanAndReopen(root, library, automatic: true);
             assert(library.Seasons.Count == titles.Length && (first == "" || library.History is [{ } h] && h.FileId == first),
                 $"release folders {order} separate seasons and keep the original history");
             foreach (var (title, number) in titles)
@@ -345,9 +376,34 @@ static class RecognitionChecks
         }
     }
 
+    static async Task ScanReleaseTags(string temporaryDirectory, Action<bool, string> assert)
+    {
+        foreach (var order in new[] { "forward", "reverse", "together" })
+        {
+            var root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "tags-" + order)).FullName;
+            var library = new LibraryState();
+            var numbers = Enumerable.Range(1, 6);
+            var paths = new Dictionary<string, int>();
+            foreach (int i in order == "reverse" ? numbers.Reverse() : numbers)
+            {
+                var path = Path.Combine(root, $"海岸回声.S02E{i:00}.1080p.WEB-DL.AAC.2.0.H264.mkv");
+                File.WriteAllText(path, Path.GetFileName(path));
+                paths.Add(path, i);
+                if (order != "together") library = await ScanAndReopen(root, library);
+            }
+            library = await ScanAndReopen(root, library);
+            library = await ScanAndReopen(root, library, automatic: true);
+            assert(library.Seasons is [{ Series: "海岸回声", Number: 2, Episodes.Count: 6 } season] &&
+                season.Episodes.All(ep => ep is { Kind: "正片", Files: [{ Pending: false, Resolution: "1080p" } file] } &&
+                    paths.Remove(file.Path, out int n) && ep.Number == n) && paths.Count == 0,
+                $"release tags {order} retain each episode number and path after rescan and restart");
+        }
+    }
+
     public static async Task Scan(string temporaryDirectory, Action<bool, string> assert)
     {
         await ScanReleaseFolders(temporaryDirectory, assert);
+        await ScanReleaseTags(temporaryDirectory, assert);
         await ScanEnglishSeason(temporaryDirectory, assert);
         var root = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "recognition-integration")).FullName;
         var filenames = new[]
