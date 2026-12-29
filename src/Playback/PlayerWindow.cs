@@ -346,9 +346,9 @@ public sealed partial class PlayerWindow : Window
         if(!_holdForReturn)SelectPreferred(true);
         SelectPreferred(false);
         _readyAt=Now;
-        _timeline.Reset(_readyAt);
-        if(_start>0 && (_duration<=0 || _start<_duration)) Seek(_start);
         _paused=_holdForReturn || (WindowState==WindowState.Minimized && _prefs.PauseMin);
+        _timeline.Reset(_readyAt,_paused);
+        if(_start>0 && (_duration<=0 || _start<_duration)) Seek(_start);
         Core.Set("pause",_paused);
         _ui.Seek.IsEnabled=_duration>0;
         PaintProgress();
@@ -458,7 +458,7 @@ public sealed partial class PlayerWindow : Window
     {
         if(_mpv==null || !_loaded || _ended) return;
         var pos=Core.Number("time-pos",-1);
-        if(_timeline.Sample(Now,pos,Core.Number("speed",1),_duration,Core.Flag("seeking"),flush,ended) is not {} sample)return;
+        if(_timeline.Sample(Now,pos,Core.Number("speed",1),_duration,Core.Flag("seeking"),flush,ended,_paused) is not {} sample)return;
         if(_request.Private || (sample.Position==0 && _start>0 && !ended)) return;
         try { Progress?.Invoke(new(Current,sample.Position,_duration,sample.Elapsed,sample.From,sample.Position,flush,ended,_session)); }
         catch(Exception) { Notify("没有保存本次进度，请检查存储空间"); }

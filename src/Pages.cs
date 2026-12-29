@@ -87,7 +87,7 @@ internal sealed partial class Shell
         var subtitle=new List<string>{$"第 {s.Number} 季"};
         if(ep!=null)subtitle.Add(Label(ep));
         else subtitle.Add(Files(s).Any(f=>f.Pending)?"视频归属待确认":Files(s).Any()?"本地视频不可用":"已加入个人档案");
-        if(file?.Position>0)subtitle.Add(Time(file.Position)+(file.Duration>0&&(image==null||bodyWidth>=590)?" / "+Time(file.Duration):""));
+        if(playback.Continuing&&file!=null)subtitle.Add(Time(file.Position)+(file.Duration>0&&(image==null||bodyWidth>=590)?" / "+Time(file.Duration):""));
         info.Children.Add(Txt(string.Join("   ·   ",subtitle),15,"Muted").Pad(0,8,0,0));
         double ratio=playback.Ratio;
         if(ratio>0&&ratio<1){
@@ -96,7 +96,7 @@ internal sealed partial class Shell
             info.Children.Add(progress.LeftAlign().Pad(0,12,0,0));
         }
         var actions=Row();
-        if(ep!=null)actions.Children.Add(Btn(playback.Continuing?"继续观看":"开始播放",()=>Play(s),"\uE768","primary").Pad(0,0,10,0));
+        if(ep!=null)actions.Children.Add(Btn(playback.ActionText("开始播放"),()=>Play(s),"\uE768","primary").Pad(0,0,10,0));
         actions.Children.Add(Btn("查看详情",()=>OpenDetail(s),"",ep==null?"primary":""));
         foreach(Button c in actions.Children){c.Padding=new(18,11,18,11);c.Resources["ControlRadius"]=new CornerRadius(Design.Action);}
         info.Children.Add(actions.Pad(0,Compact?15:22,0,0));
@@ -221,7 +221,7 @@ internal sealed partial class Shell
             gallery.HasCaptures(s.Id));
         var ep=view.Playback.Episode;
         var actions=Row();
-        if(ep!=null)actions.Children.Add(Btn((view.Playback.Continuing?"继续观看  ":"播放  ")+Label(ep),()=>Play(s),"\uE768","primary"));
+        if(ep!=null)actions.Children.Add(Btn(view.Playback.ActionText("播放")+"  "+Label(ep),()=>Play(s),"\uE768","primary"));
         else if(Files(s).Any(f=>f.Pending))actions.Children.Add(Btn("确认视频归属",()=>ManageFiles(s),"\uE946","primary"));
         else actions.Children.Add(Btn("关联本地视频",()=>LinkFile(s),"\uE8B7","primary"));
         actions.Children.Add(Btn("",()=>Favorite(s),s.Favorite?"\uEB52":"\uEB51","",s.Favorite?"取消收藏":"收藏").Pad(10,0,10,0));

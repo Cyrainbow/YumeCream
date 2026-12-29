@@ -303,10 +303,11 @@ internal static class BangumiThrottleChecks
 
 namespace AnimeDesk
 {
-    // Supply the declaration normally linked from Library/Backup.cs.
+    // Supply the declarations normally linked from Library/Backup.cs and Store.cs.
     public sealed partial class Store
     {
         static partial void ResetRestoredNetwork(Settings settings);
+        static partial void NormalizeMetadata(Season season);
         internal static void ResetForTest(Settings settings) => ResetRestoredNetwork(settings);
     }
 }

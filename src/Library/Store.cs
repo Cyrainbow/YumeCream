@@ -114,15 +114,45 @@ public sealed partial class Store : IDisposable
         }
     }
 
+    // Missing optional values in old records have the same defaults as omitted
+    // properties. Never infer owners, version paths or manual field locks.
+    static partial void NormalizeMetadata(Season season);
+    static void NormalizeSeason(Season season,string id)
+    {
+        if(season.Id!=id||season.Name==null||season.Series==null||season.Locked==null||season.Episodes==null)
+            throw new InvalidDataException("季度资料不完整。");
+        season.Summary??="";
+        season.Cover??="";
+        season.Background??="";
+        season.Aliases??=[];
+        season.Aliases.RemoveAll(string.IsNullOrWhiteSpace);
+        (season.Tags??=[]).RemoveAll(item=>item==null);
+        (season.Collections??=[]).RemoveAll(item=>item==null);
+        (season.Genres??=[]).RemoveAll(item=>item==null);
+        foreach(var ep in season.Episodes){
+            if(ep?.Files==null||ep.Files.Any(f=>f?.Path==null||f.ExcludedDuplicate||f.Overwritten!=null)||
+                ep.DetachedVersions?.Any(v=>!ValidArchive(v))==true)
+                throw new InvalidDataException("季度资料不完整。");
+            ep.Name??="";
+            ep.PreferredFileId??="";
+            foreach(var version in Watch.AllVersions(ep))Watch.NormalizeCoverage(version,version.Duration);
+        }
+        NormalizeMetadata(season);
+    }
+
     static LibraryState Decode(Dictionary<(string Kind,string Id),string> rows)
     {
         if(rows.Count==0)return new();
         if(!rows.TryGetValue(("library","main"),out var payload))throw new InvalidDataException("找不到有效的媒体库设置。");
         var state=ReadHeader(payload);
-        if(state.Prefs==null||state.Roots==null||state.Seasons==null||state.History==null||state.Captures==null||
-            state.FolderRules==null||state.IgnoredPaths==null)throw new InvalidDataException("媒体库资料不完整。");
+        if(state.Prefs==null||state.Roots==null||state.Roots.Contains(null!)||
+            state.Seasons is not {Count:0}||state.History is not {Count:0}||state.Captures is not {Count:0}||
+            state.FolderRules==null||state.FolderRules.Any(r=>r?.Folder==null||r.SeasonId==null)||
+            state.IgnoredPaths==null||state.IgnoredPaths.Contains(null!))throw new InvalidDataException("媒体库资料不完整。");
         // Treat legacy null like an omitted layout. An empty list hides all rows by choice.
         state.Prefs.HomeRows??=new Settings().HomeRows;
+        state.Prefs.HomeRows.RemoveAll(item=>item==null);
+        state.Prefs.StartupPage??="首页";
         foreach(var (key,json) in rows){
             switch(key.Kind){
                 case "library" when key.Id=="main":break;
@@ -132,15 +162,7 @@ public sealed partial class Store : IDisposable
                     catch(JsonException error)when(error.Path?.Contains(".Played",StringComparison.Ordinal)==true){
                         throw new InvalidDataException("视频观看区间格式异常，请检查原始资料或选择其他备份。",error);
                     }
-                    if(season.Id!=key.Id||season.Episodes==null||season.Episodes.Any(e=>e?.Files==null))throw new InvalidDataException("季度资料不完整。");
-                    season.Aliases??=[];
-                    season.Aliases.RemoveAll(string.IsNullOrWhiteSpace);
-                    if(season.Name==null||season.Series==null||season.Tags==null||season.Collections==null||
-                       season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null||f.ExcludedDuplicate||f.Overwritten!=null)||
-                           e.DetachedVersions?.Any(v=>!ValidArchive(v))==true))
-                        throw new InvalidDataException("季度资料不完整。");
-                    foreach(var ep in season.Episodes)
-                        foreach(var version in Watch.AllVersions(ep))Watch.NormalizeCoverage(version,version.Duration);
+                    NormalizeSeason(season,key.Id);
                     state.Seasons.Add(season);break;
                 case "session":
                     var session=Parse<WatchSession>(json);

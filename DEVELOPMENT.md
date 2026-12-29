@@ -70,7 +70,7 @@ Set-Location YumeCream
 | src/MiniContracts.cs、MiniSession.cs、MiniCoordinator.cs、MiniShortcuts.cs | 进程间消息、生命周期、进度交接和全局快捷键 |
 | src/Playback | 普通播放窗口、libmpv 调用、字幕音轨、输入与预览。FrameCapture 负责同帧截图及状态恢复，FrameImage 只读图，CaptureExport 供即时预览与图库共用，目标目录内写完临时文件再替换 |
 | src/Playback/Capture | CaptureSession 管理定位等待、请求取消和登记重试。CaptureFiles 发布完整图片，CapturePreview 管理临时选择与恢复意图 |
-| src/Playback/PlayerState | PlaybackTimeline 与 FrameInspection 计算采样、定位、逐帧和续播状态。与截图核心一起在无 WPF、无 SQLite、无解码器的 PlaybackHostChecks 中编译 |
+| src/Playback/PlayerState | PlaybackTimeline 与 FrameInspection 计算采样、定位、逐帧和续播状态。[PlaybackClock](src/Playback/PlayerState/PlaybackClock.cs) 单独归属 playback-clock，供 PlaybackTimeline 与宿主 MiniTimeline 计算有效时长。与截图核心一起在无 WPF、无 SQLite、无解码器的 PlaybackHostChecks 中编译 |
 | src/Playback/PlayerCaptureUi.cs | 即时预览的控件绑定、剪贴板、焦点与计时器。通过播放器提供的暂停和返回操作衔接，不持有播放窗口或片库 |
 | src/Playback/PlaybackContracts.cs | 请求、位置快照、进度和截图等数据。不要传入数据库、控件或解码器对象 |
 | src/Metadata | MetadataHub 组装界面。MetadataJobs 串行调度，MetadataBatchPlanner 筛选目标，MetadataWriter 提交。NetworkSettingsViewModel 管理联网偏好，FieldSelection 暂存还原选择，SeasonInfoSession 管理详情请求 |

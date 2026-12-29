@@ -358,6 +358,16 @@ internal static class Examples
                 scan.Add("src/Metadata/Other.cs","namespace AnimeDesk; class Other(Search s) {}");
                 scan.Add("src/Metadata/Future/Rule.cs","namespace AnimeDesk; class Rule {}");
                 break;
+            case "clock":
+                scan.Add("src/Playback/PlayerState/PlaybackClock.cs","class PlaybackClock {}");
+                scan.Add("src/Playback/PlayerState/PlaybackTimeline.cs","class PlaybackTimeline(PlaybackClock clock) {}");
+                scan.Add("src/PlaybackHost/MiniTimeline.cs","class MiniTimeline(PlaybackClock clock) {}");
+                break;
+            case "clock-direction":
+                scan.Add("src/Playback/PlayerState/PlaybackClock.cs","class PlaybackClock(PlaybackTimeline normal,MiniTimeline mini) {}");
+                scan.Add("src/Playback/PlayerState/PlaybackTimeline.cs","class PlaybackTimeline {}");
+                scan.Add("src/PlaybackHost/MiniTimeline.cs","class MiniTimeline(PlaybackTimeline normal) {}");
+                break;
             case "capture":
                 scan.Add("src/Playback/PlaybackContracts.cs","class PlayerCapture {}");
                 scan.Add("src/Playback/Capture/Session.cs","class Session(Clock clock) { PlayerCapture Read()=>new(); }");

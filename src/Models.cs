@@ -62,8 +62,10 @@ public partial class Season
     public int Rating {get;set;}
     public string Status {get;set;} = "未标记";
     public bool Manual {get;set;}
-    public string Review {get;set;} = "";
-    public string Draft {get;set;} = "";
+    // A legacy null text is equivalent to an omitted value, even for an
+    // intentionally empty active draft. DraftActive is stored independently.
+    public string Review {get;set=>field=value??"";} = "";
+    public string Draft {get;set=>field=value??"";} = "";
     // A deliberately cleared draft differs from having no draft at all.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool DraftActive {get;set;}
@@ -123,9 +125,9 @@ public partial class MediaFile
 public partial class WatchSession
 {
     public string Id {get;set;} = Guid.NewGuid().ToString("N");
-    public string SeasonId {get;set;} = "";
-    public string EpisodeId {get;set;} = "";
-    public string FileId {get;set;} = "";
+    public string SeasonId {get;set=>field=value??"";} = "";
+    public string EpisodeId {get;set=>field=value??"";} = "";
+    public string FileId {get;set=>field=value??"";} = "";
     public DateTime StartedUtc {get;set;} = DateTime.UtcNow;
     public double Seconds {get;set;}
     public double Position {get;set;}
@@ -133,11 +135,11 @@ public partial class WatchSession
 
 public class Capture
 {
-    public string SeasonId {get;set;} = "";
-    public string EpisodeId {get;set;} = "";
-    public string FileId {get;set;} = "";
+    public string SeasonId {get;set=>field=value??"";} = "";
+    public string EpisodeId {get;set=>field=value??"";} = "";
+    public string FileId {get;set=>field=value??"";} = "";
     public double Position {get;set;}
-    public string Path {get;set;} = "";
+    public string Path {get;set=>field=value??"";} = "";
     public DateTime CreatedUtc {get;set;} = DateTime.UtcNow;
     public bool Favorite {get;set;}
     public bool Subtitles {get;set;}

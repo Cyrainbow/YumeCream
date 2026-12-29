@@ -83,6 +83,12 @@ Test-CheckerExample metadata-direction 1 @(
     'Forbidden write entry MetadataWriter.Merge .*Match.cs:1', 'Forbidden write entry MetadataJobs.Cancel .*Board.cs:1',
     'Forbidden write entry MetadataJobs.Cancel .*Match.cs:1'
 )
+Test-CheckerExample clock 0 'PASS'
+Test-CheckerExample clock-direction 1 @(
+    'Forbidden playback-clock -> player-state .*PlaybackClock.cs:1',
+    'Forbidden playback-clock -> host .*PlaybackClock.cs:1',
+    'Forbidden host -> player-state .*MiniTimeline.cs:1'
+)
 Test-CheckerExample capture 0 'PASS'
 Test-CheckerExample player-part 1 @(
     'Cross-module partial AnimeDesk.PlayerWindow.*PlayerCaptureUi.cs:1', 'Unclassified module.*Future/Other.cs:1'

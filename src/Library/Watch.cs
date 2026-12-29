@@ -69,7 +69,12 @@ public static class Watch
         session.Seconds+=elapsedSeconds;
         AddCoverage(file.Played,from,to);
         if(file.Pending)return;
-        if(regular)season.AutoStartSeconds=Math.Min(AutoStartThreshold,priorRegularTime+elapsedSeconds);
+        if(regular){
+            // Fractional speeds can sum to 59.99999999999995. Snap only the
+            // one-minute counter within a nanosecond, never the history row.
+            double total=priorRegularTime+elapsedSeconds;
+            season.AutoStartSeconds=total>=AutoStartThreshold-1e-9?AutoStartThreshold:total;
+        }
         if(!episode.Watched&&file.Duration>0&&file.Played.Sum(x=>x.End-x.Start)>=file.Duration*Math.Clamp(state.Prefs.WatchedPercent,1,100)/100d)
             episode.Watched=true;
         if(season.Manual||!regular)return;

@@ -30,6 +30,7 @@ Console.WriteLine(run);
 string source=Path.Combine(run,"source");
 string backup=Path.Combine(run,"incoming.zip");
 CheckHomeRows();
+RestoreRecordChecks.Run(run,OpenRaw);
 CheckDailyRotation();
 using(var store=new Store(source)){
     Write(source,"images/cover.png","new cover");
