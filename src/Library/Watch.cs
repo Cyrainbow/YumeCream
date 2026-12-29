@@ -41,13 +41,16 @@ public sealed record Coverage(double Start,double End);
 public static class Watch
 {
     internal const double AutoStartThreshold = 60;
+    const double TimingTolerance = 0.35;
 
     public static void Update(LibraryState state, Season season, Episode episode, MediaFile file,
         WatchSession session,double from,double to,double duration,double elapsedSeconds,bool privacy=false)
     {
         if(privacy||state.Prefs.Private||!double.IsFinite(to)||to<0)return;
         if(session.Seconds>0 && session.Round!=season.Round)return;
-        if(double.IsFinite(duration)&&duration>0)file.Duration=duration;
+        if(!double.IsFinite(duration)||duration<=0)duration=file.Duration;
+        NormalizeCoverage(file,duration);
+        file.Duration=duration;
         if(file.Duration>0)to=Math.Min(file.Duration,to);
         file.Position=to;
         file.UpdatedUtc=DateTime.UtcNow;
@@ -55,7 +58,7 @@ public static class Watch
         if(!double.IsFinite(from)||from<0||!double.IsFinite(elapsedSeconds)||elapsedSeconds<=0||to<=from)return;
         // Even if a discontinuity slips past the player, a single seek must not
         // turn into a huge interval. Normal playback supports up to 4x.
-        if(to-from>elapsedSeconds*4.3+0.35)return;
+        if(to-from>elapsedSeconds*4.3+TimingTolerance)return;
         bool regular=episode.Kind=="正片"&&!file.Pending;
         double priorRegularTime=regular?(season.AutoStartSeconds??PriorRegularTime(state,season)):0;
         if(session.Seconds==0){
@@ -100,6 +103,33 @@ public static class Watch
             if(elapsed>=AutoStartThreshold)return AutoStartThreshold;
         }
         return elapsed;
+    }
+
+    // Old payloads may explicitly contain null. Position and wall time cannot
+    // reconstruct watched intervals, so keep only the union of usable evidence.
+    internal static void NormalizeCoverage(MediaFile file,double duration)
+    {
+        var intervals=file.Played??=[];
+        bool ordered=true;
+        int count=0;
+        for(int i=0;i<intervals.Count;i++){
+            var r=intervals[i];
+            if(r==null||!double.IsFinite(r.Start)||!double.IsFinite(r.End)||r.Start<0||r.End<=r.Start||
+                duration>0&&(r.Start>=duration||r.End>duration+TimingTolerance))continue;
+            if(count>0&&r.Start<=intervals[count-1].End)ordered=false;
+            if(count!=i)intervals[count]=r;
+            count++;
+        }
+        if(count<intervals.Count)intervals.RemoveRange(count,intervals.Count-count);
+        if(ordered)return;
+        intervals.Sort((a,b)=>a.Start.CompareTo(b.Start));
+        count=0;
+        for(int i=0;i<intervals.Count;i++){
+            var next=intervals[i];
+            if(count==0||next.Start>intervals[count-1].End)intervals[count++]=next;
+            else if(next.End>intervals[count-1].End)intervals[count-1]=new(intervals[count-1].Start,next.End);
+        }
+        intervals.RemoveRange(count,intervals.Count-count);
     }
 
     static void AddCoverage(List<Coverage> intervals,double from,double to)

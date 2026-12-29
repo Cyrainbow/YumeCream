@@ -225,12 +225,12 @@ internal sealed partial class Shell
     {
         bool review=LibraryScanner.IsFolderReview(s);
         bool noName=DeferredName.IsPlaceholder(s);
-        var series=Field(review?"":s.Series);var season=Field(noName?"":s.Number.ToString());var num=Field(noName?"":e.Number.ToString());
+        var series=Field(review?"":s.Series);var season=Field(noName||review&&s.Number==0?"":s.Number.ToString());var num=Field(noName?"":e.Number.ToString());
         var cat=Choice(Kinds,e.Kind);var bind=Check("记住此目录与集数偏移，用于以后导入",false);
         var batch=Check("同时调整本季同目录的同类视频",false);
         var form=Stack(Txt(f.Path,13,"Muted",false,true));
         if(noName)form.Children.Add(Txt(DeferredName.Hint(f),14,"Muted",false,true).Pad(0,8,0,4));
-        else if(review)form.Children.Add(Txt($"识别为《{LibraryScanner.ReviewTitle(s)}》。目录规则有冲突，请填写已有或新建的系列名。",14,"Muted",false,true).Pad(0,8,0,4));
+        else if(review)form.Children.Add(Txt($"识别为《{LibraryScanner.ReviewTitle(s)}》。{f.Reason}。请填写已有或新建的系列名。",14,"Muted",false,true).Pad(0,8,0,4));
         form.Children.Add(Line("系列名",series));
         form.Children.Add(Line("第几季",season));
         form.Children.Add(Line("集号",num));

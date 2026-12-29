@@ -121,11 +121,17 @@ public sealed partial class Store : IDisposable
         var state=ReadHeader(payload);
         if(state.Prefs==null||state.Roots==null||state.Seasons==null||state.History==null||state.Captures==null||
             state.FolderRules==null||state.IgnoredPaths==null)throw new InvalidDataException("媒体库资料不完整。");
+        // Treat legacy null like an omitted layout. An empty list hides all rows by choice.
+        state.Prefs.HomeRows??=new Settings().HomeRows;
         foreach(var (key,json) in rows){
             switch(key.Kind){
                 case "library" when key.Id=="main":break;
                 case "season":
-                    var season=Parse<Season>(json);
+                    Season season;
+                    try{season=Parse<Season>(json);}
+                    catch(JsonException error)when(error.Path?.Contains(".Played",StringComparison.Ordinal)==true){
+                        throw new InvalidDataException("视频观看区间格式异常，请检查原始资料或选择其他备份。",error);
+                    }
                     if(season.Id!=key.Id||season.Episodes==null||season.Episodes.Any(e=>e?.Files==null))throw new InvalidDataException("季度资料不完整。");
                     season.Aliases??=[];
                     season.Aliases.RemoveAll(string.IsNullOrWhiteSpace);
@@ -133,6 +139,8 @@ public sealed partial class Store : IDisposable
                        season.Locked==null||season.Genres==null||season.Episodes.Any(e=>e.Files.Any(f=>f==null||f.ExcludedDuplicate||f.Overwritten!=null)||
                            e.DetachedVersions?.Any(v=>!ValidArchive(v))==true))
                         throw new InvalidDataException("季度资料不完整。");
+                    foreach(var ep in season.Episodes)
+                        foreach(var version in Watch.AllVersions(ep))Watch.NormalizeCoverage(version,version.Duration);
                     state.Seasons.Add(season);break;
                 case "session":
                     var session=Parse<WatchSession>(json);
