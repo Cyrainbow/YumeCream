@@ -9,8 +9,9 @@ internal static class SubtitleFiles
 {
     const string Boundary=@"(?:^|[\s._\[\(\-])";
     const string EpisodeNumber=@"(?<number>[0-9]{1,4}(?:\.[0-9]{1,3})?)(?:v[0-9]+)?(?=$|[\s._\[\]\(\)\-]|[集话話])";
-    static readonly Regex ExplicitEpisode = new(
-        @"(?:"+Boundary+@"(?:s(?<season>[0-9]{1,3})[\s._-]*e[\s._-]*|e(?:p(?:isode)?)?[\s._-]*)|第\s*(?:(?<season>[0-9]{1,3})\s*季\s*第\s*)?)"+EpisodeNumber);
+    const string EpisodeWord=@"e(?:p(?:isode)?)?[\s._-]*";
+    static readonly Regex ExplicitEpisode = new(@"(?:"+Boundary+EpisodeWord+@"|第\s*)"+EpisodeNumber);
+    static readonly Regex AfterSeason = new(@"\G[\])]?[\s._-]*(?:[\[(]\s*)?(?:"+EpisodeWord+@"|第\s*)?"+EpisodeNumber);
     static readonly Regex BareEpisode = new(Boundary+EpisodeNumber);
     static readonly Regex Extras = new(@"(?:^|[\W_])(?:ova|oad|ona|sp|specials?|pv|op|ed|ncop|nced|cm|trailer|preview|menu|extras?|bonus|tokuten|mmr)(?![a-z])"
         +@"|剧场版|劇場版|电影版|電影版|[总總総]集[篇编編]|特典|特[别別][篇编編]|番外|预告|預告|片[头頭尾]");
@@ -25,7 +26,7 @@ internal static class SubtitleFiles
         +@"ass|ssa|srt|forced|signs|songs|sdh|cc|default|commentary|"
         +@"[0-9]{3,4}[pi]|[0-9]{3,4}x[0-9]{3,4}|[0-9]{1,2}bits?|[hx]26[45]|hevc|avc|av1|hi10p|"
         +@"[1-9]?(?:aac|flac|opus|ac3|eac3|dts|truehd)(?:x[1-9])?|ma|"
-        +@"web|dl|webrip|bdrip|bd|blu|ray|bluray|hdr10|hdr|sdr|remux|v[0-9]+|[a-f0-9]{8})$");
+        +@"web|dl|webrip|baha|bahamut|bdrip|bd|blu|ray|bluray|hdr10|hdr|sdr|remux|v[0-9]+|[a-f0-9]{8})$");
     static readonly HashSet<string> VideoExtensions=new(StringComparer.OrdinalIgnoreCase){
         ".mkv",".mp4",".m4v",".avi",".ts",".m2ts",".mts",".webm",".mpg",".mpeg",".mov",
         ".wmv",".flv",".ogm",".m2v",".vob",".rmvb",".3gp",".mxf"
@@ -61,18 +62,48 @@ internal static class SubtitleFiles
     }
     static decimal Number(Match hit)=>decimal.Parse(hit.Groups["number"].Value,CultureInfo.InvariantCulture);
 
+    static int? SeasonNumber(Match marker)
+    {
+        var value=marker.Groups["season"].Value;
+        if(int.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out int season))return season;
+        // Accept ordinary Chinese ordinals up to ninety-nine, never guess a malformed label.
+        const string digits="一二三四五六七八九";
+        var parts=value.Split('十');
+        if(parts.Any(p=>p.Length>1||p.Length==1&&!digits.Contains(p[0])))return null;
+        return parts switch{
+            [var one]=>digits.IndexOf(one[0])+1,
+            [var ten,var unit]=>(ten==""?1:digits.IndexOf(ten[0])+1)*10+(unit==""?0:digits.IndexOf(unit[0])+1),
+            _=>null
+        };
+    }
+
     static Episode? Identify(string stem)
     {
-        if(Extras.IsMatch(stem)||UnparsedNumber.IsMatch(stem)||Range.IsMatch(stem))return null;
+        if(Extras.IsMatch(stem))return null;
         stem=CodecNumbers.Replace(stem," ");
-        var hit=EpisodeHits(stem).LastOrDefault();
-        if(hit==null || !DescriptorsOnly(stem[(hit.Index+hit.Length)..]))return null;
-        var title=stem[..hit.Index].Trim(' ','.','_','-');
+        var marker=SeasonMarker.Match(stem);
+        Match? hit;
+        int? season=null;
+        if(marker.Success){
+            // Read the episode immediately after the only season marker. A
+            // second number after it cannot be a language or release tag.
+            season=SeasonNumber(marker);
+            if(season==null||marker.NextMatch().Success)return null;
+            var prefix=stem[..marker.Index];
+            if(Range.IsMatch(prefix)||ExplicitEpisode.IsMatch(prefix)||UnparsedNumber.IsMatch(prefix))return null;
+            hit=AfterSeason.Match(stem,marker.Index+marker.Length);
+        }else{
+            if(UnparsedNumber.IsMatch(stem)||Range.IsMatch(stem))return null;
+            hit=EpisodeHits(stem).LastOrDefault();
+        }
+        if(hit is not {Success:true} || !DescriptorsOnly(stem[(hit.Index+hit.Length)..]))return null;
+        var title=stem[..(marker.Success?marker.Index:hit.Index)].Trim(' ','.','_','-');
         // [Group] Title [01] and [Group][Title][01] both carry a title.
-        // A lone [Title] is part of the series identity and must be retained.
-        title=Regex.Replace(title,@"^\[[^\]]+\][\s._\-]*(?=[^\s._\-])","");
+        // A bracket before a season token is not another title. Strip a
+        // leading group only when an actual title character remains.
+        title=Regex.Replace(title,@"^\[[^\]]+\](?=.*[\p{L}\p{Nd}])","");
         var key=string.Concat(title.Where(char.IsLetterOrDigit));
-        return new(Number(hit),hit.Groups["season"].Success?int.Parse(hit.Groups["season"].Value,CultureInfo.InvariantCulture):null,key);
+        return new(Number(hit),season,key);
     }
 
     // Weaker evidence can veto a number-only match, never establish one. In
@@ -83,7 +114,7 @@ internal static class SubtitleFiles
         var marker=SeasonMarker.Match(stem);
         if(marker.Success){
             if(marker.NextMatch().Success)return true;
-            if(target.Season is int season && int.TryParse(marker.Groups["season"].Value,out int other) && season!=other)return false;
+            if(target.Season is int season && SeasonNumber(marker) is int other && season!=other)return false;
             // Don't read "Season 2 - 01" as a range starting with episode 2.
             stem=stem[..marker.Index]+" "+stem[(marker.Index+marker.Length)..];
         }

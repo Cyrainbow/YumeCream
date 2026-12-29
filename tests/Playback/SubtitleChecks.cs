@@ -74,6 +74,40 @@ internal static class SubtitleChecks
             Match("chineseSeason","海岸来信 第2季 第03集.mkv",["海岸来信 S02E03.简体中文.ass","海岸来信 第2季 第03话.繁體中文.ass"],
                 "海岸来信 第1季 第03集.简日.ass","海岸来信 第2季 第13集.简日.ass",
                 "海岸来信 第2季 第03集-04集.简日.ass","海岸来信 第03集.简日.ass","海岸来信 第2季 第03集 特典.ass");
+            string[] seasons=["Series S02E01","Series Season 2 - 01","Series 第二季 第01集","Series 第2季 第01话"];
+            for(int i=0;i<seasons.Length;i++)
+            for(int j=0;j<seasons.Length;j++)
+                if(i!=j)Match($"seasonAliases-{i}-{j}",seasons[i]+".mkv",[$"Subs/{seasons[j]}.scjp.srt"],
+                    "Other Season 2 - 01.chs.ass","Series 第一季 第01集.chs.ass","Series Season 2 - 02.chs.ass",
+                    "Series Season 2 - 01.5.chs.ass","Series 第二季 第01集.剧场版.scjp.ass","Series Season 2 - 01.OVA.ass",
+                    "Series Season 2 - 01-02.chs.ass","Series 第二季 第01集-02集.cht.ass","Series - 01.chs.srt","01.chs.ass");
+            const string release="[ANi] Series - 01 [1080P][Baha][WEB-DL][AAC AVC]";
+            Match("releaseToPlain",release+".mkv",["[Subs] Series - 01.scjp.ass"],
+                "[Subs] Another - 01.scjp.ass","[Subs] Series - 01 [Unknown].chs.srt");
+            Match("plainToRelease","[Subs] Series - 01.mkv",[release+".scjp.ssa"]);
+            Match("seasonWithRelease","[A] 海岸来信 Season 12 - 03.5 [Baha].mkv",["[B] 海岸来信 第十二季 第03.5話.简日.ass"],
+                "海岸来信 第二季 第03.5話.简日.ass","海岸来信 S12E03.简日.ass");
+            Match("seasonExact","Series Season 2 - 01.mkv",["Series Season 2 - 01.scjp.ass"],
+                "Series S02E01.scjp.srt","Series 第二季 第01集.scjp.ass");
+            Match("seasonTie","Series S02E01.mkv",[],"Series Season 2 - 01.scjp.srt","Series 第二季 第01集.scjp.ass");
+            Match("uncertainSeasons","Series S02E01.mkv",[],"Series Season 2 - S01E01.scjp.srt",
+                "Series 第二二季 第01集.scjp.ass","Series Season 2 - 01 [Provider].scjp.ass","Series 第二季 SP01.scjp.ass");
+            Match("sameSeasonNumberOnly","Series 第二季 第01集.mkv",[],"Other Season 2 - 01.mkv","S02E01.scjp.srt");
+            Match("bracketSeason","[A] Series [S02][01][1080p].mkv",["[B] Series [S02][01].scjp.srt"],
+                "Other S02E01.chs.ass","Series [S01][01].chs.ass","Series [S02][01-02].chs.ass");
+            Match("singleTitleSeason","Series S02E01.mkv",["[Series][S02][01].scjp.srt"],
+                "[Other][S02][01].scjp.srt","[Other][S02E01].scjp.srt","[Other] [第二季] [第01集].scjp.srt");
+            Match("groupAndTitle","[Team][Series][S02][01].mkv",["[Group][Series][S02E01].scjp.srt"],
+                "[Other] (S02E01).chs.ass","[Group][Other][S02][01].chs.ass");
+            Match("videoTitleOnly","[Series][S02E01].mkv",["Series 第二季 第01集.scjp.srt"],
+                "Other S02E01.chs.srt");
+            Match("wrongBracketTitle","Series S02E01.mkv",[],"[Other][S02][01].scjp.srt");
+            Match("wrongBracketEpisode","Series S02E01.mkv",[],"[Other][S02E01].scjp.srt");
+            Match("wrongBracketHan","Series S02E01.mkv",[],"[Other] [第二季] [第01集].scjp.srt");
+            Match("conflictingEpisode","Series E05 Season 2 - 01.mkv",[],"S02E01.scjp.srt");
+            Match("ambiguousRange","Series [01-02] 第二季 第01集.mkv",[],"S02E01.scjp.srt");
+            Match("seasonOrdinal","Series Season 10 - 01.mkv",["Series 第十季 第01集.chs.srt"],"Series 第十一季 第01集.scjp.srt");
+            Match("differentHanSeason","Series S01E01.mkv",["S01E01.scjp.srt"],"Other 第二季 第01集.mkv");
             Match("folders","Series - 01.mkv",["字幕/繁日/Series - 01.ass","字幕/简日/Series - 01.ass"],
                 "字幕/简日/Series - 02.ass","字幕/繁日/Other - 01.ass","Other/Series - 01.chs.ass");
             Match("dates","Series - 01.mkv",["01.scjp.ass"],"20250301.chs.ass","2025-03-01.zh.ass",
