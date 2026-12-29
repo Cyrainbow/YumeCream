@@ -138,6 +138,31 @@ Check(valid is {Elapsed:1,To:2}&&mini.Point.Rate==beforeInvalid.Rate,"invalid sp
 var privateTimeline=new MiniTimeline(queue.Items,point,true);
 privateTimeline.Receive(new("hidden",0,52,100,false),18000,true,out var privateProgress);
 Check(privateProgress==null&&privateTimeline.Point.Position==52,"private handoff in memory only");
+foreach(string selected in new[]{"@2","traditional.srt","added.ass"}){
+    var selectedPoint=point with{Preferred=selected,SubHidden=true,Sidecars=["traditional.srt","added.ass"]};
+    using var exchange=new MiniHandoff(queue.Items,selectedPoint,true,_=>throw new InvalidOperationException());
+    var initial=await exchange.PrepareAsync("",(_,_)=>["default.srt"]);
+    Check(initial is {SubHidden:true}&&initial.Preferred==selected,"hidden handoff carries the chosen subtitle");
+    foreach(string kind in new[]{"loaded","progress","hidden","return"}){
+        exchange.Receive(new(kind,0,42,100,SubHidden:true),18000,false);
+        Check(exchange.Point.SubHidden&&exchange.Point.Preferred==selected,"hidden track survives an empty "+kind+" sample");
+    }
+    exchange.Receive(new("progress",0,43,100,Preferred:"default.srt"),18500,false);
+    exchange.Receive(new("progress",0,43,100,SubHidden:true),18600,false);
+    Check(exchange.Point is {SubHidden:true,Preferred:"default.srt"}&&!exchange.SaveFailed,"last mini selection wins in memory");
+    exchange.Receive(new("next",0,100,100,SubHidden:true),19000,false);
+    exchange.Receive(new("return",0,44,100,Preferred:selected),19100,false);
+    var following=await exchange.PrepareAsync("",(_,_)=>["next.srt"]);
+    Check(following is {Index:1,Preferred:"",SubHidden:true,Subtitles:["next.srt"]},"next keeps visibility only and ignores late selections");
+}
+var crowded=point with{Preferred="chosen.srt",SubHidden=true,
+    Sidecars=[..Enumerable.Range(1,12).Select(i=>i+".srt"),"chosen.srt"]};
+using(var exchange=new MiniHandoff(queue.Items,crowded,true,_=>throw new InvalidOperationException())){
+    var item=await exchange.PrepareAsync("",(_,_)=>[]);
+    Check(item?.Subtitles.Length==12&&item.Subtitles.Contains("chosen.srt"),"explicit sidecar remains within the handoff limit");
+    exchange.Receive(new("return",0,44,100,Preferred:"unknown.srt",SubHidden:true),18200,false);
+    Check(exchange.Point.Preferred!="unknown.srt","hidden handoff cannot introduce an unapproved sidecar");
+}
 var privateRecorder=new WatchRecorder(state,queue,true,point,Checkpoint,Save);
 privateRecorder.Report(Sample(43,44) with{Ended=true});
 Check(file.Position==43&&!file.EndedNaturally&&flushed==2,"private player cannot mutate end state");

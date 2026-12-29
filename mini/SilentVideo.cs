@@ -17,7 +17,8 @@ internal sealed partial class SilentVideo : IDisposable
     internal double Aspect {get;private set;}=16d/9;
     internal string SubtitleId {get;private set;}="no";
     internal (string Id,string Name)[] Tracks {get;private set;}=[];
-    internal string PreferredSubtitle=>_preferencesById.GetValueOrDefault(SubtitleId,"");
+    // "no" is a menu state. Hiding a track must not discard its path or embedded id.
+    internal string PreferredSubtitle=>_subHidden?_preference:_preferencesById.GetValueOrDefault(SubtitleId,"");
     internal bool SubtitleHidden=>_subHidden;
 
     readonly bool _software;
@@ -183,6 +184,8 @@ internal sealed partial class SilentVideo : IDisposable
     {
         if(!_loaded || (id!="no" && !Tracks.Any(t=>t.Id==id)))return;
         _manual=true;
+        if(id!="no")_preference=_preferencesById[id];
+        else if(!_subHidden&&SubtitleId!="no")_preference=PreferredSubtitle;
         _subHidden=id=="no";
         Select(id);
     }

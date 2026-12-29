@@ -20,12 +20,15 @@ internal sealed class MiniHandoff(IReadOnlyList<PlayerItem> items,PlaybackPoint 
         int opening=++generation;
         var point=Point;
         var token=lifetime.Token;
+        // A manually added track can follow twelve auto-discovered sidecars.
+        // Prioritize it only among paths supplied by the originating player.
+        var sidecars=point.Sidecars.OrderByDescending(path=>string.Equals(path,point.Preferred,StringComparison.OrdinalIgnoreCase));
         string[] files;
         try{
-            files=await Task.Run(()=>point.Sidecars.Concat(lookup(items[point.Index].Path,token))
+            files=await Task.Run(()=>sidecars.Concat(lookup(items[point.Index].Path,token))
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToArray(),token);
         }catch(OperationCanceledException){return null;}
-        catch(Exception){files=point.Sidecars;}
+        catch(Exception){files=sidecars.Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToArray();}
         bool Stale()=>token.IsCancellationRequested||opening!=generation||Point.Index!=point.Index;
         if(Stale())return null;
         if(acquire!=null){

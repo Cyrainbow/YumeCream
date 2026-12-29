@@ -303,7 +303,7 @@ public sealed partial class PlayerWindow : Window
             Core.Set("sid","auto");Core.Set("aid",_holdForReturn?"no":"auto");
             if(_holdForReturn&&(!Core.Flag("pause")||Core.Get("aid")!="no"))
                 throw new InvalidOperationException("无法安全恢复暂停状态。");
-            Core.Set("sub-visibility",!_track.SubtitleHidden);
+            Core.Set("sub-visibility",!(_handoff?.SubHidden??_track.SubtitleHidden));
             Core.Set("speed",_speed);
             Core.Set("sub-scale",_track.Scale);
             Core.Set("sub-delay",_track.Delay);

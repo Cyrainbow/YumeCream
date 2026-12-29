@@ -41,7 +41,9 @@ internal sealed class MiniTimeline(IReadOnlyList<PlayerItem> items,PlaybackPoint
             }
             last=now;
             if(flush)flushed=now;
-            var selected=msg.Preferred;
+            // A hidden sample can arrive before subtitle discovery has finished.
+            // Keep the last selection only within this clip and its allowed sidecars.
+            var selected=msg.SubHidden&&msg.Preferred==""?point.Preferred:msg.Preferred;
             if(selected.Length>0&&!selected.StartsWith('@')&&!point.Sidecars.Contains(selected,StringComparer.OrdinalIgnoreCase))
                 selected="";
             Point=point with{Position=to,Playing=msg.Playing,Rate=double.IsFinite(msg.Speed)?Math.Clamp(msg.Speed,.25,4):point.Rate,
