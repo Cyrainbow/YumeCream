@@ -50,7 +50,8 @@ public static class MediaNames
     static readonly Regex JoinedEpisodes = Rx(@"(?<![a-z0-9])" + EpisodeWord + DecimalNumber + @"(?:" + EpisodeWord + DecimalNumber + @")+" + NumberEnd);
     static readonly Regex Batch = Rx(
         @"(?<![a-z0-9])(?:BATCH|COMPLETE(?:[ ._-]+(?:SERIES|SEASON))?|BOX[ ._-]+SET|BD[ ._-]*BOX)(?![a-z0-9])|(?:全\s*(?:[0-9]{1,3}|" + HanNumber + @")\s*[集话話回]|全集|合[集辑輯]|一挙放送|双[集话]|雙[集話]|兩集|两集)(?=$|[ ._-])");
-    static readonly Regex MarkedBatch = Rx(@"(?<![a-z0-9])(?:ALL[ ._-]+(?:EPISODES?|SEASONS?)|SEASONS?[ ._-]+[0-9]{1,2}[ ._-]*[-~][ ._-]*[0-9]{1,2})(?![a-z0-9])");
+    static readonly Regex MarkedBatch = Rx(
+        @"(?<![a-z0-9])(?:ALL[ ._-]+(?:EPISODES?|SEASONS?)|SEASON(?<plural>S)?[ ._-]+[0-9]{1,2}(?<separator>[ ._-]*[-~][ ._-]*)(?<last>[0-9]{1,2}))(?![a-z0-9])");
     static readonly Regex Squeeze = Rx(@"[\s_]+");
     static readonly Regex CommonDir = Rx(
         @"^(?:animation|anime|video[s]?|downloads?|new[ _]folder(?:[ _][0-9]+)?|untitled|新建文件夹|新增資料夾|番剧库?|番劇庫?|新番|动漫|動漫|动画|動畫|下载|下載|合集|正片|正片合集|剧集|劇集|temp|video[ _]ts|stream|bdmv|credits?|extras?|specials?|sp|ova|oad|ncop|nced|movies?|附加|附录|附錄|(?:disc|disk|cd|vol(?:ume)?)[ _.-]*[0-9]+)$");
@@ -376,7 +377,16 @@ public static class MediaNames
         var range = FindRange(candidate, parentTitle);
         var joined = JoinedEpisodes.Match(candidate);
         var batch = Batch.Match(candidate);
-        if (!batch.Success) batch = MarkedBatch.Match(clean);
+        if (!batch.Success)
+        {
+            batch = MarkedBatch.Match(clean);
+            // Season tokens are blanked without shifting offsets. In "Season 2 - 01"
+            // the right-hand number is also the standalone episode, unlike "Seasons 1-3".
+            if (batch.Success && episode.Success && !batch.Groups["plural"].Success &&
+                batch.Groups["separator"].Value == " - " && batch.Groups["last"].Length == 2 &&
+                batch.Groups["last"].Index == episode.Groups["n"].Index)
+                batch = batch.NextMatch();
+        }
         var multiple = range.Success || joined.Success || explicitEpisodes.Count > 1;
         var number = 1d;
         var titleText = candidate;
