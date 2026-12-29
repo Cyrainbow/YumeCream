@@ -80,6 +80,26 @@ internal static class SubtitleChecks
                 "2025.03.01.tcjp.ass","01-02.ass","01.5.chs.srt","Series - 01.5.cht.ass","Series - 01-03.chs.ass");
             Match("extras","Series - 01.mkv",[],"Series - 01.NCED01.scjp.ass","Series - 01.PV.ass",
                 "Series - 01.OVA01.ass","Series - 01.特典.ass","Series - 01.特别篇.ass","Series - 01.第02集.ass");
+            foreach(var format in new[]{"srt","ass","ssa"})
+            {
+                Match("extraOnly-"+format,"Series - 01.mkv",[],
+                    $"Series - 01.剧场版.scjp.{format}",$"Series - 01.总集篇.scjp.{format}");
+                Match("extraPriority-"+format,"Series S01E01.mkv",[$"Series S01E01.chs.{format}"],
+                    $"Series S01E01.剧场版.scjp.{format}",$"Series S01E01.总集篇.scjp.{format}");
+            }
+            Match("otherEditions","Series - 01.mkv",[],"Series - 01【劇場版】.scjp.ass",
+                "Series - 01.电影版.ass","Series - 01.電影版.ass","Series - 01.總集篇.ass","Series - 01.総集編.ass",
+                "Series - 01.Movie.ass","Series - 01.FILM.ass","Series - 01.Recap.ass","Series - 01.scjp[Compilation].ass");
+            Match("exactMovie","Series - 01.剧场版.mkv",["Series - 01.剧场版.scjp.ass"],
+                "Series - 01.chs.ass","Series - 01.总集篇.scjp.ass");
+            Match("exactRecap","Series - 01.总集篇.mkv",["Series - 01.总集篇.scjp.ass"],"Series - 01.chs.ass");
+            Match("releaseGroup","Series - 01.mkv",["Series - 01.MovieFans.scjp.ass","Series - 01.映像组.chs.ass"]);
+            Match("extraLabels","Series S01E01.mkv",["Series S01E01.chs.srt"],
+                "Series S01E01.特別編.scjp.ass","Series S01E01.特别编.scjp.ass","Series S01E01.片頭.scjp.srt",
+                "Series S01E01.PREVIEW.ass","Series S01E01.TOKUTEN.ass","Series S01E01.ONA.ass",
+                "Series S01E01.MMR.ass","Series S01E01.剧场.ass","Series S01E01.电影.ass");
+            Match("movieInGroup","[Movie-Raws] Series - 01.mkv",["Series - 01.chs.srt"]);
+            Match("filmInTitle","Film Club - 01.mkv",["[Group] Film Club - 01.scjp.ass"]);
             Match("twoSeriesA","A 01.mkv",[],"B 01.mkv","01.ass");
             Match("twoSeriesB","B 01.mkv",[],"A 01.mkv","01.ass");
             Match("conflictingSeason","Series 01.mkv",[],"Series S02E01.mkv","01.ass","Series S02E01.scjp.ass");

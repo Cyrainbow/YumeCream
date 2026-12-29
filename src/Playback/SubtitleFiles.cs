@@ -12,7 +12,10 @@ internal static class SubtitleFiles
     static readonly Regex ExplicitEpisode = new(
         @"(?:"+Boundary+@"(?:s(?<season>[0-9]{1,3})[\s._-]*e[\s._-]*|e(?:p(?:isode)?)?[\s._-]*)|第\s*(?:(?<season>[0-9]{1,3})\s*季\s*第\s*)?)"+EpisodeNumber);
     static readonly Regex BareEpisode = new(Boundary+EpisodeNumber);
-    static readonly Regex Extras = new(@"(?:^|[\W_])(?:ova|oad|sp|specials?|pv|op|ed|ncop|nced|cm|trailer|menu|extras?|bonus)(?![a-z])|特典|特别篇|特別篇|番外|预告|預告|片头|片尾|第[一二三四五六七八九十百〇零]+[集季话話]");
+    static readonly Regex Extras = new(@"(?:^|[\W_])(?:ova|oad|ona|sp|specials?|pv|op|ed|ncop|nced|cm|trailer|preview|menu|extras?|bonus|tokuten|mmr)(?![a-z])"
+        +@"|剧场版|劇場版|电影版|電影版|[总總総]集[篇编編]|特典|特[别別][篇编編]|番外|预告|預告|片[头頭尾]|第[一二三四五六七八九十百〇零]+[集季话話]");
+    // Ambiguous words like "Film" can also be a title or release group.
+    static readonly Regex EditionSuffix = new(@"(?:^|[\W_])(?:movie|film|recap|compilation)(?![a-z])|剧场|劇場|电影|電影");
     static readonly Regex Range = new(@"(?:^|[\s\[\(._])(?:s\d+e|ep?)?\d{1,4}\s*[-~+&]\s*(?:ep?)?\d{1,4}(?=$|[\s\]\)._])");
     static readonly Regex Descriptor = new(@"^(?:字幕|双语|雙語|中日文|集|话|話|内挂|外挂|外掛|内嵌|特效|"
         +@"ass|ssa|srt|forced|signs|songs|sdh|cc|default|commentary|"
@@ -34,7 +37,7 @@ internal static class SubtitleFiles
     static bool MatchingSuffix(string suffix)
     {
         if(suffix.Length==0)return true;
-        if(!"._-[ (+{".Contains(suffix[0])||Extras.IsMatch(suffix))return false;
+        if(!"._-[ (+{".Contains(suffix[0])||Extras.IsMatch(suffix)||EditionSuffix.IsMatch(suffix))return false;
         if(DescriptorsOnly(suffix))return true;
         // Accept a release group's unrecognised suffix only on an exact stem.
         // Never allow a following number, extra, range or episode to be swallowed.

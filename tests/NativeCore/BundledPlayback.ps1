@@ -55,6 +55,8 @@ try {
     "1`n00:00:00,000 --> 00:00:29,900`nPlain simplified`n" | Set-Content -LiteralPath "$name.chs.srt" -Encoding utf8
     "1`n00:00:00,000 --> 00:00:29,900`nTraditional bilingual`n" | Set-Content -LiteralPath "$name.tcjp.srt" -Encoding utf8
     "1`n00:00:00,000 --> 00:00:29,900`nWrong episode`n" | Set-Content -LiteralPath "$name.SP01.scjp.srt" -Encoding utf8
+    "1`n00:00:00,000 --> 00:00:29,900`nWrong movie`n" | Set-Content -LiteralPath "$name.剧场版.scjp.srt" -Encoding utf8
+    "1`n00:00:00,000 --> 00:00:29,900`nWrong recap`n" | Set-Content -LiteralPath "$name.总集篇.scjp.srt" -Encoding utf8
     "1`n00:00:00,000 --> 00:00:29,900`nSECOND subtitle`n" | Set-Content -LiteralPath "$name.en.srt" -Encoding utf8
 
     # Two different, decodable raw video streams with the same container size.
