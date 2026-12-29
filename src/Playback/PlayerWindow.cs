@@ -229,6 +229,10 @@ public sealed partial class PlayerWindow : Window
     }
     async void BeginLoad()
     {
+        _subGeneration++;
+        _pendingSubs.Clear();
+        _pendingManual=null;
+        _subReplies=0;
         _events.Expect(null);
         _opening=true;
         var token=_load.Token;
@@ -245,6 +249,7 @@ public sealed partial class PlayerWindow : Window
                 _mediaLease=lease;
             }
             Core.Set("hwdec",_prefs.Software || _recovery?"no":"auto");
+            Core.Set("sub-codepage","auto");
             Core.Set("sid","auto");Core.Set("aid",_holdForReturn?"no":"auto");
             if(_holdForReturn&&(!Core.Flag("pause")||Core.Get("aid")!="no"))
                 throw new InvalidOperationException("无法安全恢复暂停状态。");
@@ -302,6 +307,11 @@ public sealed partial class PlayerWindow : Window
         {
             var evt=Core.Next();
             if(evt.Id==MpvClient.Event.None)return;
+            if(evt.Id==MpvClient.Event.Reply){
+                if(evt.Token==_subGeneration && _loaded && !_load.IsCancellationRequested &&
+                    _subReplies>0 && --_subReplies==0)ContinueSubtitles();
+                continue;
+            }
             switch(_events.Route(evt,_opening,_loaded,!_recovery&&!_prefs.Software))
             {
                 case PlaybackEvents.Step.Ready: Ready();break;

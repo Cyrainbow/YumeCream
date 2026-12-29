@@ -13,6 +13,87 @@ internal static class SubtitleLanguage
     static readonly Dictionary<string,Lang> Tags=BuildTags();
     static readonly char[] Delimiters=" ._[]()-+&/\\,，、{}【】「」『』|~·\t".ToCharArray();
     internal const int Other=10;
+    const int SampleSize=65536;
+
+    internal static string DetectCodepage(string path)
+    {
+        try
+        {
+            using var file=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            var buffer=new byte[SampleSize];
+            int count=file.ReadAtLeast(buffer,SampleSize,throwOnEndOfStream:false);
+            return DetectCodepage(buffer.AsSpan(0,count),path);
+        }
+        catch(IOException){return "";}
+        catch(UnauthorizedAccessException){return "";}
+    }
+
+    internal static string DetectCodepage(ReadOnlySpan<byte> data,string path="")
+    {
+        if(data is [0xef,0xbb,0xbf,..] or [0xff,0xfe,..] or [0xfe,0xff,..] or [0,0,0xfe,0xff,..])return "";
+        if(data.Length>SampleSize)data=data[..SampleSize];
+        var utf8=data;
+        if(data.Length==SampleSize){
+            // Only discard a possible partial scalar, never an invalid sequence.
+            for(int n=1;n<=3;n++)
+                if(Rune.DecodeFromUtf8(data[^n..],out _,out _)==System.Buffers.OperationStatus.NeedMoreData){
+                    utf8=data[..^n];
+                    break;
+                }
+        }
+        if(System.Text.Unicode.Utf8.IsValid(utf8))return "";
+
+        var hints=Lang.None;
+        foreach(var token in Tokens(Normalize(Path.GetFileNameWithoutExtension(path))))
+            hints|=Tag(token);
+        string best="gb18030";
+        int errors=int.MaxValue,score=0;
+        foreach(var language in new[]{Lang.Simplified,Lang.Traditional,Lang.Japanese}){
+            var (invalid,points)=Score(data,language);
+            if(invalid==0 && (hints&language)!=0)points+=12;
+            if(invalid>errors || invalid==errors && points<=score)continue;
+            errors=invalid;
+            score=points;
+            best=language switch{Lang.Traditional=>"big5",Lang.Japanese=>"cp932",_=>"gb18030"};
+        }
+        return best;
+    }
+
+    static (int Invalid,int Points) Score(ReadOnlySpan<byte> data,Lang language)
+    {
+        int invalid=0,points=0;
+        for(int i=0;i<data.Length;i++){
+            byte lead=data[i];
+            if(lead<0x80)continue;
+            if(language==Lang.Japanese && lead is >=0xa1 and <=0xdf){points++;continue;}
+            if(lead is <0x81 or >0xfe || i+1==data.Length){invalid++;continue;}
+            byte trail=data[i+1];
+            bool low=trail is >=0x40 and <=0x7e;
+            if(language==Lang.Simplified){
+                if(trail is >=0x30 and <=0x39 && i+3<data.Length &&
+                    data[i+2] is >=0x81 and <=0xfe && data[i+3] is >=0x30 and <=0x39){
+                    points+=10;
+                    i+=3;
+                    continue;
+                }
+                if(!low && trail is not (>=0x80 and <=0xfe)){invalid++;continue;}
+                points+=lead is >=0xa1 and <=0xf7 && trail>=0xa1?6:2;
+            }
+            else if(language==Lang.Traditional){
+                if(!low && trail is not (>=0xa1 and <=0xfe)){invalid++;continue;}
+                // High trails overlap GB2312. Low trails are stronger Big5 evidence.
+                points+=lead is >=0xa1 and <=0xc6?(low?8:6):2;
+            }
+            else{
+                if(lead is not (<=0x9f or >=0xe0 and <=0xfc) ||
+                    !low && trail is not (>=0x80 and <=0xfc)){invalid++;continue;}
+                bool kana=lead==0x82 && trail is >=0x9f and <=0xf1 || lead==0x83 && trail<=0x96;
+                points+=kana?10:3;
+            }
+            i++;
+        }
+        return (invalid,points);
+    }
 
     static Dictionary<string,Lang> BuildTags()
     {
@@ -20,7 +101,7 @@ internal static class SubtitleLanguage
         string[] sc=["sc","chs","hans","gb","gbk","gb2312","gb18030","cn","zhcn","zhsg","zhhans","zhchs","zhs"];
         string[] tc=["tc","cht","hant","big5","tw","hk","zhtw","zhhk","zhhant","zhcht","zht"];
         string[] zh=["zh","chi","zho","cmn","chinese"];
-        string[] jp=["jp","ja","jpn","jap","japanese"];
+        string[] jp=["jp","ja","jpn","jap","japanese","sjis","shiftjis","cp932"];
         string[] en=["en","eng","english"];
         void Add(Lang language,params string[] names)
         {

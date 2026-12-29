@@ -99,7 +99,8 @@ internal sealed partial class SilentVideo
         // Restrict runtime mutations here as well as at the IPC boundary.
         // In particular neither ao nor audio-device may change after init.
         if(key is not ("pause" or "speed" or "hwdec" or "sid" or "sub-delay" or
-            "sub-visibility" or "sub-scale" or "sub-pos"))
+            "sub-visibility" or "sub-scale" or "sub-pos" or "sub-codepage") ||
+            key=="sub-codepage" && value is not ("auto" or "gb18030" or "big5" or "cp932"))
             throw new InvalidOperationException("小窗不支持这项播放设置。");
         if(_handle==0 || mpv_set_property_string(_handle,key,value)<0)
             throw new InvalidOperationException("无法应用小窗播放设置。");

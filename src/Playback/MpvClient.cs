@@ -16,6 +16,7 @@ internal sealed class MpvClient : IDisposable
     [DllImport(Lib)] static extern void mpv_free(nint data);
     [DllImport(Lib)] static extern int mpv_set_option_string(nint handle, string name, [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
     [DllImport(Lib)] static extern int mpv_command(nint handle, [In] nint[] args);
+    [DllImport(Lib)] static extern int mpv_command_async(nint handle, ulong token, [In] nint[] args);
     [DllImport(Lib)] static extern int mpv_command_ret(nint handle, [In] nint[] args, out Node result);
     [DllImport(Lib)] static extern void mpv_free_node_contents(ref Node result);
     [DllImport(Lib)] static extern nint mpv_error_string(int error);
@@ -25,9 +26,9 @@ internal sealed class MpvClient : IDisposable
     struct Node { public long Value; public int Format; }
     [StructLayout(LayoutKind.Sequential)]
     struct NodeList { public int Count; public nint Values, Keys; }
-    internal enum Event { None=0, Shutdown=1, StartFile=6, EndFile=7, FileLoaded=8, Seek=20, Restart=21 }
+    internal enum Event { None=0, Shutdown=1, Reply=5, StartFile=6, EndFile=7, FileLoaded=8, Seek=20, Restart=21 }
     internal enum EndReason { Error=4 }
-    internal readonly record struct Signal(Event Id, EndReason Reason = default, int Error = 0, long Entry = 0);
+    internal readonly record struct Signal(Event Id, EndReason Reason = default, int Error = 0, long Entry = 0, ulong Token = 0);
     nint _handle;
     internal static string F(double number) => number.ToString("0.#####", CultureInfo.InvariantCulture);
     static void Check(int code, string operation)
@@ -99,7 +100,8 @@ internal sealed class MpvClient : IDisposable
         double.TryParse(Get(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) ? d : fallback;
     internal bool Flag(string name) => Get(name) == "yes";
     internal int Command(params string[] argv) => Run(argv, false, out _);
-    int Run(string[] argv, bool wantsResult, out Node result)
+    internal int CommandAsync(ulong token, params string[] argv) => Run(argv, false, out _, token);
+    int Run(string[] argv, bool wantsResult, out Node result, ulong? token = null)
     {
         result = default;
         if (_handle == 0) return -1;
@@ -107,6 +109,7 @@ internal sealed class MpvClient : IDisposable
         try
         {
             for (int i = 0; i < argv.Length; i++) args[i] = Marshal.StringToCoTaskMemUTF8(argv[i]);
+            if (token.HasValue) return mpv_command_async(_handle, token.Value, args);
             return wantsResult ? mpv_command_ret(_handle, args, out result) : mpv_command(_handle, args);
         }
         finally { foreach (var p in args) if (p != 0) Marshal.FreeCoTaskMem(p); }
@@ -143,6 +146,7 @@ internal sealed class MpvClient : IDisposable
         if (_handle == 0) return default;
         var msg = Marshal.PtrToStructure<RawEvent>(mpv_wait_event(_handle, timeout));
         var evt = (Event)msg.Id;
+        if (evt == Event.Reply) return new(evt, Error: msg.Error, Token: msg.Token);
         if (evt == Event.StartFile && msg.Data != 0)
             return new(evt, Entry: Marshal.ReadInt64(msg.Data));
         if (evt == Event.EndFile && msg.Data != 0)

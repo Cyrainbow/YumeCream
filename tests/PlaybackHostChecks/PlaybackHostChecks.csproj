@@ -7,6 +7,7 @@
   </PropertyGroup>
   <!-- Compile production coordination without WPF, SQLite, either renderer or their settings. -->
   <ItemGroup>
+    <Compile Include="../../src/Playback/SubtitleLanguage.cs" />
     <Compile Include="../../src/Models.cs;../../src/Library/Watch.cs;../../src/Library/CaptureIdentity.cs;../../src/Library/PlaybackSelection.cs" />
     <Compile Include="../../src/Playback/PlaybackContracts.cs;../../src/MiniContracts.cs" />
     <Compile Include="../../src/Playback/Capture/**/*.cs;../../src/Playback/PlayerState/**/*.cs" />

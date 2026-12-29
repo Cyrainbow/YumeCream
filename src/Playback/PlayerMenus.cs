@@ -12,6 +12,10 @@ public sealed partial class PlayerWindow
 {
     string _menu="", _binding="";
     bool _manualSubtitle;
+    ulong _subGeneration;
+    int _subReplies;
+    readonly Queue<(string Path,string Codepage)> _pendingSubs=new();
+    string? _pendingManual;
     static readonly Brush Selection = new SolidColorBrush(Color.FromArgb(38,255,255,255));
     public void OpenSettings() => Menu("播放设置",true);
     void ClosePanel()
@@ -239,30 +243,51 @@ public sealed partial class PlayerWindow
     {
         try
         {
-            var files=await Task.Run(()=>SubtitleFiles.For(path,cancel).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),cancel);
-            if(cancel.IsCancellationRequested || !_loaded)return;
-            var resume=_handoff;
-            _handoff=null;
-            if(resume!=null)files=resume.Sidecars.Concat(files).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
+            var generation=_subGeneration;
+            var sidecars=_handoff?.Sidecars??[];
+            var files=await Task.Run(()=>{
+                var paths=sidecars.Concat(SubtitleFiles.For(path,cancel)).Distinct(StringComparer.OrdinalIgnoreCase).Take(12);
+                return paths.Select(file=>{
+                    cancel.ThrowIfCancellationRequested();
+                    return (Path:file,Codepage:SubtitleLanguage.DetectCodepage(file));
+                }).ToArray();
+            },cancel);
+            if(cancel.IsCancellationRequested || !_loaded || generation!=_subGeneration)return;
             var existing=Tracks(false).Where(t=>t.External).Select(t=>t.File).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach(var file in files)
-            {
-                if(cancel.IsCancellationRequested) return;
-                if(existing.Add(file))
-                    Core.Command("sub-add",file,"auto");
-            }
-            if(!_manualSubtitle){
-                SelectPreferred(false);
-                if(resume!=null){
-                    var track=Tracks(false).FirstOrDefault(t=>resume.Preferred.Length>0 &&
-                        (t.External?string.Equals(t.File,resume.Preferred,StringComparison.OrdinalIgnoreCase):"@"+t.Id==resume.Preferred));
-                    if(track!=null)Core.Set("sid",track.Id);
-                    Core.Set("sub-visibility",!resume.SubHidden);
-                }
-            }
-            if(_menu is "字幕" or "截取画面")Menu(_menu,true);
+                if(existing.Add(file.Path))_pendingSubs.Enqueue(file);
+            ContinueSubtitles();
         }
         catch(Exception) { /* An inaccessible sidecar folder must not interrupt the video. */ }
+    }
+    void ContinueSubtitles()
+    {
+        // mpv checks Unicode first. A fallback can be shared until every command in the batch replies.
+        while(_pendingSubs.Count>0){
+            var codepage=_pendingSubs.FirstOrDefault(s=>s.Codepage.Length>0).Codepage??"auto";
+            Core.Set("sub-codepage",codepage);
+            while(_pendingSubs.TryPeek(out var sub) && (sub.Codepage.Length==0 || sub.Codepage==codepage)){
+                _pendingSubs.Dequeue();
+                if(Core.CommandAsync(_subGeneration,"sub-add",sub.Path,"auto")>=0)_subReplies++;
+            }
+            if(_subReplies>0)return;
+        }
+        if(_pendingManual is { } path){
+            _pendingManual=null;
+            AddSubtitle(path);
+        }
+        var resume=_handoff;
+        _handoff=null;
+        if(!_manualSubtitle){
+            SelectPreferred(false);
+            if(resume!=null){
+                var track=Tracks(false).FirstOrDefault(t=>resume.Preferred.Length>0 &&
+                    (t.External?string.Equals(t.File,resume.Preferred,StringComparison.OrdinalIgnoreCase):"@"+t.Id==resume.Preferred));
+                if(track!=null)Core.Set("sid",track.Id);
+                Core.Set("sub-visibility",!resume.SubHidden);
+            }
+        }
+        if(_menu is "字幕" or "截取画面")Menu(_menu,true);
     }
     void AddSubtitle(string path)
     {
@@ -271,19 +296,30 @@ public sealed partial class PlayerWindow
         if(!SubtitleFiles.IsSub(path) || !Path.IsPathFullyQualified(path)){Notify("请选择本地 SRT、ASS 或 SSA 字幕");return;}
         var existing=Tracks(false).FirstOrDefault(t=>string.Equals(t.File,path,StringComparison.OrdinalIgnoreCase));
         if(existing!=null)Core.Set("sid",existing.Id);
-        else if(Core.Command("sub-add",path,"select")<0){Notify("无法读取这份字幕");return;}
-        _manualSubtitle=true;
+        else{
+            if(_subReplies>0){_pendingManual=path;return;}
+            var codepage=SubtitleLanguage.DetectCodepage(path);
+            Core.Set("sub-codepage",codepage.Length==0?"auto":codepage);
+            if(Core.Command("sub-add",path,"select")<0){Notify("无法读取这份字幕");return;}
+        }
+        ManualSubtitle();
         _track.SubtitleHidden=false;
         Core.Set("sub-visibility",true);
         _track.Subtitle=Tracks(false).FirstOrDefault(t=>t.Id.ToString()==Core.Get("sid"))?.Identity??"";
         FitSubtitles(); Notify("已加载字幕");
         if(_menu is "字幕" or "截取画面")Menu(_menu,true);
     }
+    void ManualSubtitle()
+    {
+        // A newer track or visibility choice supersedes a delayed sub-add.
+        _pendingManual=null;
+        _manualSubtitle=true;
+    }
     void ToggleSub()
     {
         var tracks=Tracks(false);
         if(tracks.Count==0){ Menu("字幕",true); return; }
-        _manualSubtitle=true;
+        ManualSubtitle();
         bool on=!Core.Flag("sub-visibility") || Core.Get("sid")=="no";
         if(on && Core.Get("sid")=="no") Core.Set("sid",(MpvTrack.Pick(tracks,_track.Subtitle,false)??tracks[0]).Id);
         Core.Set("sub-visibility",on);
@@ -306,10 +342,13 @@ public sealed partial class PlayerWindow
         var selected=Core.Get(prop);
         if(!audio)
         {
-            Row("关闭字幕",()=>{_manualSubtitle=true;_track.SubtitleHidden=true;Core.Set("sub-visibility",false);},!on);
+            Row("关闭字幕",()=>{ManualSubtitle();_track.SubtitleHidden=true;Core.Set("sub-visibility",false);},!on);
             Row("加载本地字幕",()=>{
                 var dialog=new OpenFileDialog{Filter="字幕文件|*.ass;*.ssa;*.srt",Title="选择本地字幕",AddToRecent=!_request.Private};
-                if(dialog.ShowDialog(_ui)==true)AddSubtitle(dialog.FileName);
+                var token=_load.Token;
+                var index=_index;
+                if(dialog.ShowDialog(_ui)==true && !_closed && !token.IsCancellationRequested && index==_index)
+                    AddSubtitle(dialog.FileName);
             });
         }
         foreach(var t in tracks)
@@ -324,7 +363,7 @@ public sealed partial class PlayerWindow
             var option=Row(label,()=>{
                 Core.Set(prop,t.Id);
                 if(audio)_track.Audio=t.Identity;
-                else {_manualSubtitle=true;_track.Subtitle=t.Identity;_track.SubtitleHidden=false;Core.Set("sub-visibility",true);FitSubtitles();}
+                else {ManualSubtitle();_track.Subtitle=t.Identity;_track.SubtitleHidden=false;Core.Set("sub-visibility",true);FitSubtitles();}
             },on && selected==t.Id.ToString(),hint:hint);
             option.ToolTip=t.External?t.File:$"{label} {t.Codec}".Trim();
         }
