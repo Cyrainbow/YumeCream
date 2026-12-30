@@ -870,7 +870,7 @@ public static partial class LibraryScanner
     static Episode FindEpisode(Season season,string kind,double number,MediaChanges changes,bool isolate=false)
     {
         if(!isolate && season.Episodes.FirstOrDefault(e=>e.Kind==kind&&e.Number==number&&
-           (e.Files.Count==0||e.Files.Any(f=>!f.Pending))) is { } ep)return ep;
+           EpisodeAssignment.AcceptsVersions(e)) is { } ep)return ep;
         var added=new Episode{Kind=kind,Number=number};
         changes.Add(season.Episodes,added);
         return added;
