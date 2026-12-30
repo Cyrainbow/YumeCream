@@ -9,6 +9,7 @@ internal sealed class ImportSession(LibraryState state,Action save,Func<bool>? c
     readonly Dictionary<string,ScanEntry> reviewedNames=new(FolderBindings.Comparer);
     CancellationTokenSource? active;
     internal bool Busy=>active!=null;
+    internal string[] PendingWrites {get;private set;}=[];
     internal void Cancel()=>active?.Cancel();
 
     async Task<LibraryScan?> Observe(string[] paths,bool monitor,bool rescan,CancellationToken token)
@@ -55,9 +56,11 @@ internal sealed class ImportSession(LibraryState state,Action save,Func<bool>? c
         using var source=active=new();
         try{
             bool monitor=automatic&&link==null;
+            PendingWrites=[];
             var scan=await Observe(paths,monitor,rescan,source.Token);
             source.Token.ThrowIfCancellationRequested();
             if(scan==null)return null;
+            PendingWrites=scan.Entries.Values.Where(e=>e.RetryRead).Select(e=>e.Path).ToArray();
             // The user can start playback while a disk or share is being read.
             // Check again on the owner thread immediately before reconciliation.
             if(link!=null&&canCommitLink?.Invoke()==false)

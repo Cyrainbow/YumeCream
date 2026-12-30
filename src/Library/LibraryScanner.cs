@@ -43,7 +43,7 @@ public sealed class LibraryScan
     }
 }
 internal sealed record ScanEntry(string Path,long Size=0,long Stamp=0,string Fingerprint="",string Error="",
-    ParsedName? Parsed=null,bool SeasonInName=false,bool RetryName=false);
+    ParsedName? Parsed=null,bool SeasonInName=false,bool RetryName=false,bool RetryRead=false);
 
 public static partial class LibraryScanner
 {
@@ -51,7 +51,7 @@ public static partial class LibraryScanner
     const string Missing="本地视频文件不存在";
     internal static string Canonical(string path)=>FolderBindings.Canonical(path);
     internal static bool SameFolder(string left,string right)=>Paths.Equals(FolderBindings.Key(left),FolderBindings.Key(right));
-    static bool Under(string path,string root)
+    internal static bool Under(string path,string root)
     {
         path=FolderBindings.Key(path);root=FolderBindings.Key(root);
         return Paths.Equals(path,root)||path.StartsWith(
@@ -344,16 +344,16 @@ public static partial class LibraryScanner
             try{
                 var info=new FileInfo(file);
                 long size=info.Length,stamp=info.LastWriteTimeUtc.Ticks;
-                if(size==0){scan.Entries[file]=new(file,Error:"文件尚未写入完成");return;}
+                if(size==0){scan.Entries[file]=new(file,Error:"文件尚未写入完成",RetryRead:true);return;}
                 var old=known.TryGetValue(file,out var prior)?prior.Entry:null;
                 bool cached=old is {RetryName:false}&&!scan.ExplicitFiles.Contains(file)&&old.Size==size&&old.Stamp==stamp&&old.Fingerprint!="";
-                if(allowCached&&cached&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
+                if(allowCached&&cached&&prior.Problem==""&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
                 using var input=MediaContent.Read(file);
-                if(input.Length!=size){scan.Entries[file]=new(file,Error:"文件仍在写入");return;}
+                if(input.Length!=size){scan.Entries[file]=new(file,Error:"文件仍在写入",RetryRead:true);return;}
                 var hash=MediaContent.Sample(input,size);
                 info.Refresh();
                 if(input.Length!=size||info.LastWriteTimeUtc.Ticks!=stamp){
-                    scan.Entries[file]=new(file,Error:"文件仍在写入");return;
+                    scan.Entries[file]=new(file,Error:"文件仍在写入",RetryRead:true);return;
                 }
                 // A restored cut can have the current cut's length and timestamp.
                 // Retain the no-write fast path when the content also matches.
@@ -369,7 +369,10 @@ public static partial class LibraryScanner
                 // A full parse can still identify an asset after a fast-filter timeout.
                 if(autoDiscovery&&entry.Parsed?.Kind is "菜单" or "OVA 菜单" or "CD")return;
                 scan.Entries[file]=entry;
-            }catch(Exception e)when(IoFailure(e)){scan.Entries[file]=new(file,Error:Explain(e,file));}
+            }catch(Exception e)when(IoFailure(e)){
+                var error=Explain(e,file);
+                scan.Entries[file]=new(file,Error:error,RetryRead:error==BusyFile);
+            }
             finally{heartbeat();}
         }
         try{

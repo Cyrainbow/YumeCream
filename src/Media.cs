@@ -52,6 +52,7 @@ internal sealed partial class Shell
             var result=await imports.Run(paths,auto,link,rescan,approved);
             if(ending)return;
             ResetWatchers();
+            if(!profile.Test)folders.RetryWrites(imports.PendingWrites,auto||rescan);
             if(result==null)return;
             var (report,added,firstImport)=result.Value;
             if(detail is {} previous&&!writes.Owns(previous)&&link==null){

@@ -45,6 +45,12 @@ internal sealed class FolderSchedule : IDisposable
         }else _=monitor.Reset(roots().ToArray());
     }
 
+    internal void RetryWrites(string[] paths,bool full)
+    {
+        if(!disposed&&prefs.WatchFolders&&roots().Count>0)
+            _=monitor.RetryWrites(paths,full,()=>visible()||prefs.BackgroundScan);
+    }
+
     void MaintenanceDue(object? sender,EventArgs args)
     {
         if(disposed)return;

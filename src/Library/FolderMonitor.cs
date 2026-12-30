@@ -15,11 +15,15 @@ internal sealed class FolderMonitor(Action<Action> dispatch,Action queue)
     }
 
     readonly Dictionary<string,Subscription> watchers=new(FolderBindings.Comparer);
+    readonly HashSet<string> writers=new(FolderBindings.Comparer);
+    CancellationTokenSource? retry;
     int revision;
 
     internal void Stop()
     {
         ++revision;
+        retry?.Cancel();
+        writers.Clear();
         foreach(var watcher in watchers.Values)watcher.Dispose();
         watchers.Clear();
     }
@@ -28,6 +32,7 @@ internal sealed class FolderMonitor(Action<Action> dispatch,Action queue)
     {
         var current=++revision;
         var requested=directories.Where(FolderBindings.CanUse).ToHashSet(FolderBindings.Comparer);
+        writers.RemoveWhere(file=>!requested.Any(dir=>LibraryScanner.Under(file,dir)));
         foreach(var (path,watcher) in watchers.ToArray()){
             if(requested.Contains(path)&&!watcher.Invalidated)continue;
             watchers.Remove(path);
@@ -64,6 +69,45 @@ internal sealed class FolderMonitor(Action<Action> dispatch,Action queue)
             if(contents==null)watcher.Invalidated=true;
             else queue();
         }
+    }
+
+    // Closing a writer can be silent. Probe only the outstanding paths, then
+    // let the normal scan revalidate contents and commit on the owner thread.
+    internal async Task RetryWrites(string[] paths,bool full,Func<bool> canProbe)
+    {
+        if(full)writers.Clear();
+        foreach(var path in paths)
+            if(watchers.Keys.Any(dir=>LibraryScanner.Under(path,dir)))writers.Add(path);
+        if(writers.Count==0){retry?.Cancel();return;}
+        if(retry is {IsCancellationRequested:false})return;
+        using var owner=retry=new();
+        try{
+            int seconds=4;
+            while(writers.Count>0){
+                await Task.Delay(TimeSpan.FromSeconds(seconds),owner.Token);
+                if(!canProbe()){queue();return;}
+                var pending=writers.ToArray();
+                var ready=await Task.Run(()=>pending.FirstOrDefault(p=>!owner.IsCancellationRequested&&Ready(p)));
+                if(owner.IsCancellationRequested)return;
+                if(ready!=null&&writers.Remove(ready)){queue();return;}
+                seconds=Math.Min(60,seconds*2);
+            }
+        }catch(OperationCanceledException)when(owner.IsCancellationRequested){}
+        finally{if(retry==owner)retry=null;}
+    }
+
+    internal static bool Ready(string path)
+    {
+        try{
+            using var input=MediaContent.Read(path);
+            // Byte-range locks permit opening the file and querying its size
+            // but still prevent the next scan from reading the sampled ranges.
+            long length=input.Length;
+            if(length<=0)return false;
+            _=MediaContent.Sample(input,length);
+            return input.Length==length;
+        }catch(Exception e)when(e is FileNotFoundException or DirectoryNotFoundException){return true;}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException){return false;}
     }
 
     static FileSystemWatcher? Create(string path,Action<bool> changed,string? name=null)

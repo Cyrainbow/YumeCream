@@ -8,6 +8,58 @@ internal static class FolderMonitorChecks
         await Notifications(tmp,check);
         await StartupFailure(tmp,check);
         await ReplacedDirectory(tmp,check);
+        await Download(tmp,check);
+    }
+
+    static async Task Download(string tmp,Action<bool,string> check)
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(tmp,"download")).FullName;
+        string first=Path.Combine(folder,"Next S01E01.mkv"),second=Path.Combine(folder,"Next S01E02.mkv");
+        File.WriteAllText(first,"first");
+        using var store=new Store(Path.Combine(tmp,"download-db"));
+        var state=store.Load();
+        void Save()=>store.Save(state);
+        var session=new ImportSession(state,Save);
+        await session.Run([folder],false,null,false);
+        if(OperatingSystem.IsWindows()){
+            using var reader=File.Open(first,FileMode.Open,FileAccess.Read,FileShare.Read);
+            reader.Lock(0,1);
+            try{check(!FolderMonitor.Ready(first),"readable length does not bypass a byte-range lock");}
+            finally{reader.Unlock(0,1);}
+            check(FolderMonitor.Ready(first),"an unlocked sampled range can be scanned");
+        }
+        var season=state.Seasons.Single();
+        var episode=season.Episodes.Single();
+        var file=episode.Files.Single();
+        Watch.Update(state,season,episode,file,new(),0,7.5,120,7.5);
+        episode.PreferredFileId=file.Id;
+        state.Captures.Add(new(){Path="shots/one.png",SeasonId=season.Id,EpisodeId=episode.Id,FileId=file.Id});
+        Save();
+        File.SetLastWriteTimeUtc(first,File.GetLastWriteTimeUtc(first).AddMinutes(-1));
+        File.WriteAllText(second,"second");
+        using(var a=File.Open(first,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+        using(var b=File.Open(second,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            await session.Run([folder],true,null,false);
+            check(file.Problem!=""&&season.Episodes.Count==1,"a locked download cannot be played or imported");
+            check(session.PendingWrites.ToHashSet().SetEquals([first,second])&&
+                !FolderMonitor.Ready(first)&&!FolderMonitor.Ready(second),"only locked downloads need a follow-up probe");
+        }
+        // No subsequent write, rename or watcher notification.
+        int requests=0;
+        var monitor=new FolderMonitor(_=>{},()=>requests++);
+        try{
+            await monitor.Reset([folder]);
+            int before=requests;
+            await monitor.RetryWrites(session.PendingWrites,true,()=>true).WaitAsync(TimeSpan.FromSeconds(10));
+            check(requests==before+1,"closing both handles coalesces into one follow-up");
+            if(requests>before)await session.Run([folder],true,null,false);
+            var saved=store.Load();
+            check(session.PendingWrites.Length==0&&saved.Seasons.Single().Episodes.Count==2&&
+                saved.Seasons.Single().Episodes.Any(e=>e.PreferredFileId==file.Id&&
+                    e.Files is [{Problem:"",Position:7.5} f]&&f.Id==file.Id)&&
+                saved.History.Single().FileId==file.Id&&saved.Captures.Single().FileId==file.Id,
+                "the new cut is discovered and the unlocked old cut retains its links");
+        }finally{monitor.Stop();}
     }
 
     static async Task Notifications(string temporary,Action<bool,string> check)
