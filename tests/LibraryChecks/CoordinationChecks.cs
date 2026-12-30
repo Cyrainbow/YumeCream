@@ -3,8 +3,55 @@ using Microsoft.Data.Sqlite;
 
 internal static class CoordinationChecks
 {
+    static async Task RemoveWhileScanning(string temporary,Action<bool,string> check)
+    {
+        foreach(var mode in new[]{"only","keep","rollback"}){
+            var root=Path.Combine(temporary,"watch-removal-"+mode);
+            var a=Directory.CreateDirectory(Path.Combine(root,"A")).FullName;
+            var b=Directory.CreateDirectory(Path.Combine(root,"B")).FullName;
+            var x=Path.Combine(a,"Sample S01E01.mkv");
+            var y=Path.Combine(b,"Sample S01E02.mkv");
+            File.WriteAllText(x,"original");File.WriteAllText(y,"second");
+            var profile=Path.Combine(root,"db");
+            using var db=new Store(profile);
+            var state=db.Load();state.Roots.Add(a);
+            if(mode=="keep")state.Roots.Add(b);
+            db.Save(state);
+            var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release=new ManualResetEventSlim();
+            ParsedName Parse(string path,out bool named)
+            {
+                if(path==x){started.TrySetResult();release.Wait(TimeSpan.FromSeconds(8));}
+                return MediaNames.Parse(path,out named);
+            }
+            int saves=0;
+            var session=new ImportSession(state,()=>{db.Save(state);saves++;},parse:Parse);
+            var scan=session.Run(state.Roots.Select(p=>Path.Combine(p,".")).ToArray(),true,null,false);
+            try{
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                new MediaEdits(state,()=>{if(mode=="rollback")throw new IOException();db.Save(state);}).RemoveRoot(a);
+            }catch(IOException)when(mode=="rollback"){}
+            finally{release.Set();}
+            await scan;
+            using var reader=new Store(profile);
+            var reopened=reader.Load();
+            string[] expected=mode=="only"?[]:[mode=="keep"?b:a];
+            check(state.Roots.SequenceEqual(expected)&&reopened.Roots.SequenceEqual(expected)&&saves==expected.Length,
+                $"late scan respects committed watch removal and rollback ({mode})");
+            var files=reopened.Seasons.SelectMany(s=>s.Episodes).SelectMany(e=>e.Files).Select(f=>f.Path);
+            check(files.SequenceEqual(expected.Select(p=>p==b?y:x))&&File.ReadAllText(x)=="original",
+                $"only current roots contribute files ({mode})");
+            if(mode=="only"){
+                await session.Run([a],false,null,false);
+                check(state.Roots.SequenceEqual([a])&&state.Seasons.Single().Episodes.Single().Files.Single().Path==x,
+                    "a later manual import may explicitly restore the folder");
+            }
+        }
+    }
+
     internal static async Task Run(string temporary,Action<bool,string> check)
     {
+        await RemoveWhileScanning(temporary,check);
         var root=Path.Combine(temporary,"coordination");
         var dir=Path.Combine(root,"backups");
         var output=Path.Combine(dir,"manual.zip");
