@@ -711,7 +711,13 @@ public sealed partial class PlayerWindow
         Click(_ui.CaptureOptionsButton);
         var pair=_ui.Options.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="两种都保存");
         await PlaybackProbe.Wait(()=>pair.IsVisible,"capture menu is laid out");
-        Click(pair);
+        bool published=false;
+        void Recorded(PlayerCapture _)=>published=true;
+        Captured+=Recorded;
+        try{
+            Click(pair);
+            PlaybackProbe.Require(!published,"pair returns to the input dispatcher before PNG publication");
+        }finally{Captured-=Recorded;}
         await PlaybackProbe.Wait(()=>_ui.CaptureThumb.IsVisible&&_ui.ThumbImage.Source!=null,
             "capture menu publishes a preview thumbnail");
         Click(_ui.CaptureThumb);

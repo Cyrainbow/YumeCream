@@ -260,7 +260,40 @@ partial class PlayerWindow
         SamePicture(CheckPng(withText,48,true));
         Check(!Core.Flag("sub-visibility") && _track.SubtitleHidden && !_prefs.ScreenshotSubs,
             "explicit captioned capture preserved hidden track and default");
-        CheckInterruptedPair();
+        var minimized=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            Check(_frames.Holding,"input can run during a pending pair");
+            PauseForMinimize();
+        },2);
+        SamePicture(CheckPng(minimized[1],48,true));
+        Check(_paused && Core.Flag("pause") && !Core.Flag("sub-visibility") && !_frames.Holding,
+            "a minimize during encoding keeps pause and restores the hidden subtitle track");
+        var beforeJump=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            Jump(4);
+        },2);
+        SamePicture(CheckPng(beforeJump[0],48,false));
+        SamePicture(CheckPng(beforeJump[1],48,true));
+        await WaitFor(()=>!FramePositionPending&&Math.Abs(Position-4)<.005,"a seek after capture still takes effect");
+        Jump(2);
+        await WaitFor(()=>!FramePositionPending&&Math.Abs(Position-2)<.005,"return to the numbered source frame");
+        var beforeStep=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            StepFrame(1);
+        },2);
+        SamePicture(CheckPng(beforeStep[0],48,false));
+        SamePicture(CheckPng(beforeStep[1],48,true));
+        await WaitFor(()=>!FrameStepPending&&Math.Abs(Position-49d/24)<.005,"frame advance follows both snapshots");
+        StepFrame(-1);
+        await WaitFor(()=>!FrameStepPending&&Math.Abs(Position-2)<.005,"step back to the numbered source frame");
+        var beforeVisibility=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            ToggleSub();
+        },2);
+        SamePicture(CheckPng(beforeVisibility[1],48,true));
+        await WaitFor(()=>Core.Flag("sub-visibility")&&!_track.SubtitleHidden,"explicit visibility takes precedence after capture");
+        ToggleSub();
+        await CheckInterruptedPair();
         var countBeforePreview=shots.Count;
         var thumbnail=new TaskCompletionSource<BitmapImage>(TaskCreationOptions.RunContinuationsAsynchronously);
         using(var preview=new SeekPreview(Current.Path,(_,image)=>thumbnail.TrySetResult(image))){
@@ -326,7 +359,7 @@ partial class PlayerWindow
         CheckPng(live[0],expected,false);
         CheckPng(live[1],expected,true,640,810);
         Check(!Core.Flag("pause") && live[0].Position==live[1].Position,"live pair has same timestamp and playback continues");
-        CheckInterruptedPair();
+        await CheckInterruptedPair();
         await WaitFor(()=>_ui.CaptureThumb.IsVisible,"thumbnail during playback");
         int beforePreview=progress.Count;
         Click(_ui.CaptureThumb);
@@ -346,6 +379,12 @@ partial class PlayerWindow
         CheckHit(_ui.CaptureButton);
         Check(!_ui.PrevFrameButton.IsVisible && !_ui.NextFrameButton.IsVisible,
               "always-on capture option keeps frame controls out of playback");
+        var livePause=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            TogglePause();
+        },2);
+        Check(_paused && Core.Flag("pause") && livePause[0].Position==livePause[1].Position,
+            "a user pause wins over a live pair's earlier resume intent");
         var beforeSwitch=shots.Count;
         Jump(.5);
         Capture(false);
@@ -353,6 +392,15 @@ partial class PlayerWindow
         await WaitFor(()=>_loaded && _index==1 && Position>.25,"second episode started");
         Check(shots.Count==beforeSwitch && !_ui.CaptureThumb.IsVisible && !_ui.ShotViewer.IsVisible,
             "episode change discards pending capture and any stale previews");
+        TogglePause();
+        Capture(false);
+        Check(_frames.Holding,"real encoder started before source retirement");
+        Play(0);
+        await WaitFor(()=>_loaded&&_index==0&&_capture.Drained.IsCompleted,"old encoder drained after episode change");
+        Check(shots.Count==beforeSwitch && !Directory.EnumerateFiles(CaptureFolder,".capture-*").Any(),
+            "an old native reply cannot publish to either episode");
+        Play(1);
+        await WaitFor(()=>_loaded&&_index==1&&Position>.25&&!FramePositionPending,"new episode ready after cancelled encode");
         TogglePause();
         await Save(()=>Capture(false),1);
         await WaitFor(()=>_ui.CaptureThumb.IsVisible,"new episode thumbnail is visible");
@@ -368,7 +416,7 @@ partial class PlayerWindow
               _ui.CaptureThumb.Visibility==Visibility.Collapsed,"closing cancels seek capture and retires thumbnail");
     }
 
-    void CheckInterruptedPair()
+    async Task CheckInterruptedPair()
     {
         // The first PNG is a file, so Windows must reject the second write underneath it.
         var plain=Path.GetFullPath("interrupted.png");
@@ -377,7 +425,7 @@ partial class PlayerWindow
         var position=Core.Number("sub-pos");
         var selected=Core.Get("sid");
         try{
-            FrameCapture.Write(Core,CaptureMode.Both,Position,_track.Position,plain,Path.Combine(plain,"second.png"));
+            await _frames.WriteAsync(Core,CaptureMode.Both,Position,_track.Position,plain,Path.Combine(plain,"second.png"),_load.Token);
             throw new InvalidOperationException("expected the second screenshot to fail");
         }
         catch(CaptionWriteFailed failure){

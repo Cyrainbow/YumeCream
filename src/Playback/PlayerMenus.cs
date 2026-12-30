@@ -262,6 +262,7 @@ public sealed partial class PlayerWindow
     }
     void ContinueSubtitles()
     {
+        if(AfterSnapshot(ContinueSubtitles))return;
         // mpv checks Unicode first. A fallback can be shared until every command in the batch replies.
         while(_pendingSubs.Count>0){
             var codepage=_pendingSubs.FirstOrDefault(s=>s.Codepage.Length>0).Codepage??"auto";
@@ -292,6 +293,7 @@ public sealed partial class PlayerWindow
     void AddSubtitle(string path)
     {
         if(_closed || _capture.Viewing || _load.IsCancellationRequested)return;
+        if(AfterSnapshot(()=>AddSubtitle(path)))return;
         if(!_loaded){Notify("视频打开后可加载本地字幕");return;}
         if(!SubtitleFiles.IsSub(path) || !Path.IsPathFullyQualified(path)){Notify("请选择本地 SRT、ASS 或 SSA 字幕");return;}
         var existing=Tracks(false).FirstOrDefault(t=>string.Equals(t.File,path,StringComparison.OrdinalIgnoreCase));
@@ -317,6 +319,7 @@ public sealed partial class PlayerWindow
     }
     void ToggleSub()
     {
+        if(AfterSnapshot(ToggleSub))return;
         var tracks=Tracks(false);
         if(tracks.Count==0){ Menu("字幕",true); return; }
         ManualSubtitle();
@@ -342,7 +345,11 @@ public sealed partial class PlayerWindow
         var selected=Core.Get(prop);
         if(!audio)
         {
-            Row("关闭字幕",()=>{ManualSubtitle();_track.SubtitleHidden=true;Core.Set("sub-visibility",false);},!on);
+            void Disable(){
+                if(AfterSnapshot(Disable))return;
+                ManualSubtitle();_track.SubtitleHidden=true;Core.Set("sub-visibility",false);
+            }
+            Row("关闭字幕",Disable,!on);
             Row("加载本地字幕",()=>{
                 var dialog=new OpenFileDialog{Filter="字幕文件|*.ass;*.ssa;*.srt",Title="选择本地字幕",AddToRecent=!_request.Private};
                 var token=_load.Token;
@@ -360,11 +367,13 @@ public sealed partial class PlayerWindow
                 (!t.External || tracks.Count(x=>x.Label==t.Label)>1)) label+="　"+title;
             else if(tracks.Count(x=>x.Label==t.Label)>1) label+="　"+t.Id;
             var hint=audio?t.Codec.ToUpperInvariant():t.Origin+(t.Forced?" · 强制":"");
-            var option=Row(label,()=>{
+            void Select(){
+                if(!audio&&AfterSnapshot(Select))return;
                 Core.Set(prop,t.Id);
                 if(audio)_track.Audio=t.Identity;
                 else {ManualSubtitle();_track.Subtitle=t.Identity;_track.SubtitleHidden=false;Core.Set("sub-visibility",true);FitSubtitles();}
-            },on && selected==t.Id.ToString(),hint:hint);
+            }
+            var option=Row(label,Select,on && selected==t.Id.ToString(),hint:hint);
             option.ToolTip=t.External?t.File:$"{label} {t.Codec}".Trim();
         }
         if(audio)

@@ -28,6 +28,7 @@ internal sealed class PlayerCaptureUi : IDisposable
     internal bool Viewing=>preview.Open;
     internal bool Hovering=>ui.CaptureThumb.IsMouseOver;
     internal int PendingCount=>session.PendingCount;
+    internal Task Drained {get;private set;}=Task.CompletedTask;
     internal void Retry()=>session.Retry();
 
     internal PlayerCaptureUi(PlaybackOverlay overlay,CaptureSession session,Action<string> notify,
@@ -147,7 +148,9 @@ internal sealed class PlayerCaptureUi : IDisposable
     internal async Task TakeAsync(CaptureSource source,CaptureMode mode,bool clipboard)
     {
         if(disposed||Viewing)return;
-        var shots=await session.TakeAsync(source,mode,clipboard,Confirm,path=>Clipboard.SetImage(FrameImage.Read(path)));
+        var request=session.TakeAsync(source,mode,clipboard,Confirm,path=>Clipboard.SetImage(FrameImage.Read(path)));
+        if(!request.IsCompleted)Drained=Drained.IsCompleted?request:Task.WhenAll(Drained,request);
+        var shots=await request;
         if(disposed || source.Lifetime.IsCancellationRequested || shots.Count==0 || Viewing)return;
         HideThumbnail();
         preview.Replace(shots,session.NeedsRegistration);

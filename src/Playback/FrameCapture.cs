@@ -2,61 +2,89 @@ using System.IO;
 
 namespace AnimeDesk;
 
-// Borrow the caller's decoder synchronously on its owner thread. The caller
-// owns the two staging paths and publishes only the variants returned here.
-internal static class FrameCapture
+// Both commands run on native workers. Keep the same frame and subtitle
+// placement until both snapshots are taken, without blocking the dispatcher.
+internal sealed class FrameCapture
 {
+    Action<bool>? release;
+    bool resumeAfter;
+    internal bool Holding=>release!=null;
     internal static bool HasSubtitles(MpvClient core)=>core.Number("sid")>0;
 
-    internal static (double Position,bool Clean,bool Subtitles) Write(MpvClient core,CaptureMode mode,
-        double fallbackPosition,double subtitlePosition,string plain,string captioned)
+    // Pause immediately, even during a capture. A play request must not
+    // advance one of the two frames while the other is still being read.
+    internal void SetPaused(MpvClient core,bool paused)
     {
+        if(Holding){
+            resumeAfter=!paused;
+            if(!paused)return;
+        }
+        core.Set("pause",paused);
+    }
+
+    // Explicit input takes priority over temporary screenshot settings.
+    // A handoff or shutdown must never resume the outgoing decoder.
+    void Release(bool resume)
+    {
+        var restore=release;
+        release=null;
+        restore?.Invoke(resume);
+    }
+
+    internal async Task<(double Position,bool Clean,bool Subtitles)> WriteAsync(MpvClient core,CaptureMode mode,
+        double fallbackPosition,double subtitlePosition,string plain,string captioned,CancellationToken lifetime)
+    {
+        lifetime.ThrowIfCancellationRequested();
         bool subs=mode!=CaptureMode.Clean && HasSubtitles(core);
         bool clean=mode!=CaptureMode.Subtitles || !subs;
-        // Freeze a pair on one decoded frame. Leave a previously paused player paused.
-        bool resume=clean && subs && !core.Flag("pause");
+        bool freeze=clean && subs && !core.Flag("pause");
+        bool reveal=subs && !core.Flag("sub-visibility");
+        double pos=subs?core.Number("sub-pos",subtitlePosition):subtitlePosition;
         double position;
-        try {
-            if(resume && core.Command("set","pause","yes")<0)throw new InvalidOperationException();
-            position=core.Number("time-pos",fallbackPosition);
-            if(clean)WriteFrame(core,plain,false,subtitlePosition);
-            if(subs){
-                try { WriteFrame(core,captioned,true,subtitlePosition); }
-                catch(Exception ex) when(clean && ex is IOException or UnauthorizedAccessException){
-                    throw new CaptionWriteFailed(position,ex);
-                }
-            }
+        int first,second;
+        void Restore(bool resume){
+            if(reveal)core.Set("sub-visibility",false);
+            if(pos!=subtitlePosition)core.Set("sub-pos",pos);
+            if(resume&&resumeAfter)core.Set("pause",false);
         }
-        finally {if(resume)core.Set("pause",false);}
-        // A track may be selected during a gap between lines. Compare the
-        // encoded images, since bitmap and ASS drawing cues may have no text.
-        if(clean && subs){
-            try { if(SamePng(plain,captioned))subs=false; }
-            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){
+        if(Holding)throw new InvalidOperationException();
+        resumeAfter=freeze;
+        release=Restore;
+        // The player cancels the load on the owner thread before changing
+        // source or relinquishing its decoder. Only that owner touches mpv.
+        using var retired=lifetime.Register(()=>Release(false));
+        try{
+            if(freeze && core.Command("set","pause","yes")<0)throw new InvalidOperationException();
+            position=core.Number("time-pos",fallbackPosition);
+            if(pos!=subtitlePosition)core.Set("sub-pos",subtitlePosition);
+            if(reveal)core.Set("sub-visibility",true);
+            var original=clean?core.CommandWithReplyAsync("screenshot-to-file",plain,"video"):null;
+            var overlay=subs?core.CommandWithReplyAsync("screenshot-to-file",captioned,"subtitles"):null;
+            // Drain both replies before the caller removes either staging path.
+            first=original==null?0:await original;
+            second=overlay==null?0:await overlay;
+        }finally{
+            if(release==Restore)Release(true);
+        }
+        lifetime.ThrowIfCancellationRequested();
+        if(clean)CheckFrame(first,plain);
+        if(subs){
+            try {
+                CheckFrame(second,captioned);
+                // A selected ASS or bitmap track may be between cues.
+                if(clean && await Task.Run(()=>SamePng(plain,captioned)))subs=false;
+            }
+            catch(Exception ex) when(clean && ex is IOException or UnauthorizedAccessException){
                 throw new CaptionWriteFailed(position,ex);
             }
         }
         return (position,clean,subs);
     }
 
-    static void WriteFrame(MpvClient core,string path,bool subtitles,double subtitlePosition)
+    static void CheckFrame(int status,string path)
     {
-        bool reveal=subtitles && !core.Flag("sub-visibility");
-        double pos=subtitles?core.Number("sub-pos",subtitlePosition):subtitlePosition;
-        try {
-            // Restore the normal subtitle position for the file: the controls
-            // temporarily lift plain-text cues to keep them readable on screen.
-            if(pos!=subtitlePosition)core.Set("sub-pos",subtitlePosition);
-            if(reveal)core.Set("sub-visibility",true);
-            if(core.Command("screenshot-to-file",path,subtitles?"subtitles":"video")<0 ||
-               !File.Exists(path) || new FileInfo(path).Length==0)throw new IOException();
-        }
-        finally {
-            if(reveal)core.Set("sub-visibility",false);
-            if(pos!=subtitlePosition)core.Set("sub-pos",pos);
-        }
+        if(status<0 || !File.Exists(path) || new FileInfo(path).Length==0)throw new IOException();
     }
-
     static bool SamePng(string a,string b)
     {
         using var first=File.OpenRead(a);

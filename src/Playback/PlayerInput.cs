@@ -129,7 +129,7 @@ public sealed partial class PlayerWindow
         _press=null;
         if(_ui.Scene.IsMouseCaptured)_ui.Scene.ReleaseMouseCapture();
         if(_closed||!_loaded||_mpv==null||_ended||_inspection.Active||_capture.Viewing)return;
-        Core.Set("pause",true);
+        _frames.SetPaused(Core,true);
         if(_paused)return;
         _paused=true;
         Sample(true);
@@ -374,7 +374,7 @@ public sealed partial class PlayerWindow
     // Only lift unpositioned text. Explicit ASS coordinates, image subtitles and custom positions are left intact.
     void FitSubtitles()
     {
-        if(!_loaded || _closed || _mpv==null) return;
+        if(!_loaded || _closed || _mpv==null || _frames.Holding) return;
         var codec=Core.Get("current-tracks/sub/codec");
         var pos=(int)_track.Position;
         if(codec is "subrip" or "srt" or "webvtt" or "mov_text" or "text" && _track.Position==100 && _visible )

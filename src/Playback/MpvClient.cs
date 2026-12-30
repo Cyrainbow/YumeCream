@@ -30,6 +30,10 @@ internal sealed class MpvClient : IDisposable
     internal enum EndReason { Error=4 }
     internal readonly record struct Signal(Event Id, EndReason Reason = default, int Error = 0, long Entry = 0, ulong Token = 0);
     nint _handle;
+    // Subtitle batches count up from one. Individually awaited commands count
+    // down and finish on the same event pump, never on a second decoder thread.
+    ulong _nextReply=ulong.MaxValue;
+    readonly Dictionary<ulong,TaskCompletionSource<int>> _replies=new();
     internal static string F(double number) => number.ToString("0.#####", CultureInfo.InvariantCulture);
     static void Check(int code, string operation)
     {
@@ -101,6 +105,15 @@ internal sealed class MpvClient : IDisposable
     internal bool Flag(string name) => Get(name) == "yes";
     internal int Command(params string[] argv) => Run(argv, false, out _);
     internal int CommandAsync(ulong token, params string[] argv) => Run(argv, false, out _, token);
+    internal Task<int> CommandWithReplyAsync(params string[] argv)
+    {
+        var token=_nextReply--;
+        int result=CommandAsync(token,argv);
+        if(result<0)return Task.FromResult(result);
+        var reply=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _replies.Add(token,reply);
+        return reply.Task;
+    }
     int Run(string[] argv, bool wantsResult, out Node result, ulong? token = null)
     {
         result = default;
@@ -146,7 +159,10 @@ internal sealed class MpvClient : IDisposable
         if (_handle == 0) return default;
         var msg = Marshal.PtrToStructure<RawEvent>(mpv_wait_event(_handle, timeout));
         var evt = (Event)msg.Id;
-        if (evt == Event.Reply) return new(evt, Error: msg.Error, Token: msg.Token);
+        if (evt == Event.Reply) {
+            if(_replies.Remove(msg.Token,out var reply))reply.TrySetResult(msg.Error);
+            return new(evt, Error: msg.Error, Token: msg.Token);
+        }
         if (evt == Event.StartFile && msg.Data != 0)
             return new(evt, Entry: Marshal.ReadInt64(msg.Data));
         if (evt == Event.EndFile && msg.Data != 0)
@@ -156,6 +172,13 @@ internal sealed class MpvClient : IDisposable
     public void Dispose()
     {
         var p = Interlocked.Exchange(ref _handle, 0);
-        if (p != 0) mpv_terminate_destroy(p);
+        if(p==0)return;
+        try { mpv_terminate_destroy(p); }
+        finally {
+            // The window has stopped polling. Release staging files only
+            // once the native encoders can no longer be using them.
+            foreach(var reply in _replies.Values)reply.TrySetResult(-1);
+            _replies.Clear();
+        }
     }
 }

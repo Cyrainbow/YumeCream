@@ -14,6 +14,7 @@ public sealed partial class PlayerWindow : Window
     public event Action<PlayerProgress>? Progress;
     public event Action<PlayerCapture>? Captured;
     readonly PlayerCaptureUi _capture;
+    readonly FrameCapture _frames=new();
     internal Func<PlayerCapture,bool>? ToggleCaptureFavorite { set=>_capture.ToggleFavorite=value; }
     internal event Action? MediaReady;
     readonly PlayerRequest _request;
@@ -91,14 +92,36 @@ public sealed partial class PlayerWindow : Window
     }
 
     bool CanCaptureSubtitles=>_loaded&&!_closed&&_mpv!=null&&FrameCapture.HasSubtitles(Core);
+    bool PlaybackPaused=>_frames.Holding?_paused:Core.Flag("pause");
     string CaptureFolder=>CaptureFiles.Folder(_request.ScreenshotDirectory,Current);
     void Capture(bool clipboard,CaptureMode? mode=null)
     {
         if(_closed||!_loaded||_mpv==null||_load.IsCancellationRequested)return;
         if(!_hasVideo){Notify("这段媒体没有可截取的画面");return;}
-        var source=new CaptureSource(Current,_load.Token,()=>!FramePositionPending,
-            (choice,plain,captioned)=>FrameCapture.Write(Core,choice,_current,_track.Position,plain,captioned));
+        var lifetime=_load.Token;
+        var source=new CaptureSource(Current,lifetime,()=>!FramePositionPending,Write);
         _=_capture.TakeAsync(source,mode??(_prefs.ScreenshotSubs?CaptureMode.Subtitles:CaptureMode.Clean),clipboard);
+
+        async Task<(double,bool,bool)> Write(CaptureMode choice,string plain,string captioned)
+        {
+            try{return await _frames.WriteAsync(Core,choice,_current,_track.Position,plain,captioned,lifetime);}
+            finally{if(!lifetime.IsCancellationRequested)FitSubtitles();}
+        }
+    }
+
+    // A seek, step or track change may otherwise overtake one of the two
+    // decoder workers. Never queue pause, privacy, switch or close behind PNGs.
+    bool AfterSnapshot(Action change)
+    {
+        if(!_frames.Holding||_capture.Drained.IsCompleted)return false;
+        var lifetime=_load.Token;
+        _=ApplyAsync();
+        return true;
+        async Task ApplyAsync()
+        {
+            await _capture.Drained;
+            if(!_closed&&!lifetime.IsCancellationRequested&&_loaded&&!_capture.Viewing)change();
+        }
     }
 
     void RefreshCaptureUi()=>_capture.Refresh(_loaded&&_hasVideo&&!_closed,_paused,_prefs.AlwaysShowCapture);
@@ -109,8 +132,8 @@ public sealed partial class PlayerWindow : Window
         _mouseTimer.Stop();
         StopBoost();
         ClosePanel();
-        if(_paused||_ended||_inspection.Active||Core.Flag("pause"))return false;
-        Core.Set("pause",true);
+        if(_paused||_ended||_inspection.Active||PlaybackPaused)return false;
+        _frames.SetPaused(Core,true);
         _timeline.BeginPreview(Now);
         _paused=true;
         PaintProgress();
@@ -122,7 +145,7 @@ public sealed partial class PlayerWindow : Window
         if(_closed||!_loaded||_mpv==null||_load.IsCancellationRequested)return;
         _timeline.EndPreview(Now);
         if(resume&&_paused&&!_ended&&WindowState!=WindowState.Minimized){
-            Core.Set("pause",false);
+            _frames.SetPaused(Core,false);
             _paused=false;
             PaintProgress();
         }
@@ -213,6 +236,7 @@ public sealed partial class PlayerWindow : Window
             if(!preview.IsCompleted||retiring!=null)
                 await Task.WhenAny(Task.WhenAll(preview,retiring??Task.CompletedTask),Task.Delay(1500));
             if(oldMpv!=null)await Task.Run(oldMpv.Dispose);
+            await _capture.Drained;
         }finally{
             try{oldLease?.Dispose();}
             finally{
@@ -408,7 +432,8 @@ public sealed partial class PlayerWindow : Window
                 _ui.Seek.IsEnabled=_duration>0;
             }
             bool eof=_seekTarget is null && Core.Flag("eof-reached") && !_dragSeek;
-            bool paused=Core.Flag("pause");
+            // A frozen double capture is not a user pause.
+            bool paused=PlaybackPaused;
             if(_inspection.Active) UpdateFrameChoice(paused);
             else if(_capture.Viewing){if(!paused)Core.Set("pause",true);}
             else if(eof && !_ended && AtEndPosition(Math.Max(pos,_current)))
@@ -471,8 +496,8 @@ public sealed partial class PlayerWindow : Window
         if(_inspection.Active){ResumeFrameChoice();return;}
         ResumeSoundIfRequested();
         if(_ended){Play(_index,0);return;}
-        _paused=!Core.Flag("pause");
-        Core.Set("pause",_paused);
+        _paused=!PlaybackPaused;
+        _frames.SetPaused(Core,_paused);
         Sample(_paused);
         PaintProgress();
         ShowControls();
@@ -504,6 +529,7 @@ public sealed partial class PlayerWindow : Window
     void Jump(double pos)
     {
         if(!_loaded || _duration<=0)return;
+        if(AfterSnapshot(()=>Jump(pos)))return;
         if(!_ended)Sample(true);
         if(_inspection.Active)Core.Set("pause",true);
         if(Seek(Math.Clamp(pos,0,Math.Max(0,_duration-.05)))) _ended=false;
