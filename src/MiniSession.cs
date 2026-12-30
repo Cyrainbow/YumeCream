@@ -61,6 +61,7 @@ internal sealed class MiniSession : IDisposable
     readonly CancellationTokenSource lifetime=new();
     readonly TaskCompletionSource connected=new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly MiniHideGuard concealment=new();
+    internal string ReturnMode(MiniSettings options)=>concealment.ReturnMode(options);
     bool disposed;
 #if VERIFY
     internal int Pid=>child.Id;

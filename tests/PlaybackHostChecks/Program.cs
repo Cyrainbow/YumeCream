@@ -218,13 +218,19 @@ var abandoned=cancelled.PrepareAsync("",(_,ct)=>{ct.WaitHandle.WaitOne(2000);ret
 cancelled.Dispose();
 Check(await abandoned==null&&!cancelled.Receive(new("next",0),19000,false),"retired session cannot reopen a clip");
 var guard=new MiniHideGuard();
+var audible=new MiniSettings{ReturnMode="play"};
+Check(guard.ReturnMode(audible)=="play","a normal mini return respects the explicit audio preference");
 var cancelledHide=guard.Begin();
 guard.Cancel();
+Check(guard.ReturnMode(audible)=="pause"&&guard.ReturnMode(audible with{ResumeOnShow=true})=="play",
+    "show during a pending return respects privacy pause and explicit opt-in");
 Check(guard.Pending==0&&!guard.Acknowledge(cancelledHide),"show cancels the hide watchdog");
+Check(guard.ReturnMode(audible)=="play","an acknowledged hide permits a later deliberate return");
 var firstHide=guard.Begin();
 var lastHide=guard.Begin();
 Check(!guard.Acknowledge(firstHide)&&!guard.Acknowledge(0)&&guard.Pending==lastHide,
     "late acknowledgement and spontaneous hide cannot cancel new watchdog");
+Check(guard.ReturnMode(audible)=="pause","late replies never release the newest privacy hold");
 Check(guard.Acknowledge(lastHide)&&!guard.Acknowledge(lastHide)&&guard.Pending==0,
     "only the current hide can satisfy the watchdog once");
 count+=FrameInspectionChecks.Run();

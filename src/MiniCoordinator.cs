@@ -61,6 +61,7 @@ internal sealed partial class Shell
         EnsureTray();
         Hide();
         string action="error";
+        string returnMode="pause";
         string? openError=null;
         try{
             var session=mini=new MiniSession();
@@ -94,6 +95,7 @@ internal sealed partial class Shell
                 if(handoff.Receive(msg,Environment.TickCount64,bossHidden))_=OpenAsync();
             }
             action=await session.ListenAsync(Receive);
+            if(action=="return")returnMode=session.ReturnMode(miniOptions);
             if(openError!=null)action="error";
             if(handoff.SaveFailed&&!ending)Toast("部分观看进度未保存，请检查存储空间。");
         }
@@ -116,7 +118,7 @@ internal sealed partial class Shell
                     if(!loaded.Loaded)throw new InvalidOperationException();
                 }
                 if(!pref.ToTray)RemoveTray();
-                reopen(handoff.Point,miniOptions.ReturnMode);
+                reopen(handoff.Point,returnMode);
                 if(player!=null)return;
             }catch(Exception){ /* Remain paused if the original file disappeared. */ }
             action="error";

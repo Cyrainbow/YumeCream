@@ -430,6 +430,26 @@ internal sealed partial class Shell
         mini!.Send(new("return"));
         await PlaybackProbe.Wait(()=>player?.MutedRunning==true,"opt-in muted return starts muted");
         player!.Close();
+        await closingPlayer;
+
+        // Pipe order is deterministic: the child will exit on return before
+        // processing hide or show. The host must remember the newer intent.
+        miniOptions.ReturnMode="play";
+        miniOptions.ResumeOnShow=false;
+        Play(season,episode,file,at:6,silent:true,miniOnly:true);
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Playing:true,Position:>6.2},"mini before interrupted return");
+        mini!.Send(new("return"));
+        BossHide();
+        RestorePrivacy();
+        await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"interrupted return reached normal player");
+        var restored=player!;
+        PlaybackProbe.Require(File.Exists(GuardFile)&&!restored.NormalRunning,
+            "rapid hide and show during return cannot clear the autoplay guard or start audio");
+        await restored.VerifyHeld(restored.ResumeTarget);
+        restored.TogglePause();
+        await PlaybackProbe.Wait(()=>restored.NormalRunning,"deliberate play still enables audio after interruption");
+        restored.Close();
+        await closingPlayer;
     }
 
     // Opt-in only. Device-level session detection is a separate VerifySilence check.

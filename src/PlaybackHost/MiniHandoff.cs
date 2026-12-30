@@ -75,11 +75,21 @@ internal sealed class MiniHandoff(IReadOnlyList<PlayerItem> items,PlaybackPoint 
 internal sealed class MiniHideGuard
 {
     long sequence;
+    bool awaitingHide;
     internal long Pending {get;private set;}
-    internal long Begin()=>Pending=++sequence;
+    internal long Begin()
+    {
+        awaitingHide=true;
+        return Pending=++sequence;
+    }
+    // Show cancels the watchdog, but cannot prove a retiring child actually
+    // processed hide. A return that overtook it must respect the pause policy.
+    internal string ReturnMode(MiniSettings options)=>
+        awaitingHide&&!options.ResumeOnShow?"pause":options.ReturnMode;
     internal void Cancel()=>Pending=0;
     internal bool Acknowledge(long request)
     {
+        if(request!=0&&request==sequence)awaitingHide=false;
         if(request==0||request!=Pending)return false;
         Pending=0;
         return true;
