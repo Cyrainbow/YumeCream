@@ -296,14 +296,15 @@ public sealed partial class PlayerWindow
         if(AfterSnapshot(()=>AddSubtitle(path)))return;
         if(!_loaded){Notify("视频打开后可加载本地字幕");return;}
         if(!SubtitleFiles.IsSub(path) || !Path.IsPathFullyQualified(path)){Notify("请选择本地 SRT、ASS 或 SSA 字幕");return;}
+        if(_subReplies>0){_pendingManual=path;return;}
         var existing=Tracks(false).FirstOrDefault(t=>string.Equals(t.File,path,StringComparison.OrdinalIgnoreCase));
-        if(existing!=null)Core.Set("sid",existing.Id);
-        else{
-            if(_subReplies>0){_pendingManual=path;return;}
-            var codepage=SubtitleLanguage.DetectCodepage(path);
-            Core.Set("sub-codepage",codepage.Length==0?"auto":codepage);
-            if(Core.Command("sub-add",path,"select")<0){Notify("无法读取这份字幕");return;}
-        }
+        var codepage=SubtitleLanguage.DetectCodepage(path);
+        Core.Set("sub-codepage",codepage.Length==0?"auto":codepage);
+        // Explicit drag/pick means read the file again. mpv's sub-reload
+        // removes the working track first, even if the new file is unreadable.
+        if(Core.Command("sub-add",path,"select")<0){Notify("无法读取这份字幕");return;}
+        if(existing!=null&&Core.Number("sid")!=existing.Id)
+            Core.Command("sub-remove",MpvClient.F(existing.Id));
         ManualSubtitle();
         _track.SubtitleHidden=false;
         Core.Set("sub-visibility",true);

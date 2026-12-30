@@ -164,8 +164,25 @@ partial class PlayerWindow
         Check(!CanCaptureSubtitles && !Option("带字幕").IsEnabled && !Option("两种都保存").IsEnabled &&
               Option("无字幕").IsEnabled,"subtitle choices disabled on video without tracks");
         Press(Key.Escape);
-        AddSubtitle(Path.Combine(source,"字幕 样例.srt"));
+        var subtitle=Path.GetFullPath("reload.srt");
+        var original=File.ReadAllText(Path.Combine(source,"字幕 样例.srt"));
+        File.WriteAllText(subtitle,original);
+        var stamp=File.GetLastWriteTimeUtc(subtitle);
+        AddSubtitle(subtitle);
         await WaitFor(()=>Core.Get("sub-text").Contains("SRT") && Core.Flag("sub-visibility"),"external SRT selected");
+        File.WriteAllText(subtitle,original.Replace("SRT","NEW"));
+        File.SetLastWriteTimeUtc(subtitle,stamp);
+        AddSubtitle(subtitle);
+        await WaitFor(()=>Core.Get("sub-text").Contains("NEW"),"same-size same-time manual subtitle refresh");
+        File.Delete(subtitle);
+        AddSubtitle(subtitle);
+        Check(_ui.Notice.Text.Contains("无法读取")&&Core.Get("sub-text").Contains("NEW"),
+            "failed manual reload leaves the last working subtitle selected");
+        File.WriteAllText(subtitle,original);
+        AddSubtitle(subtitle);
+        await WaitFor(()=>Core.Get("sub-text").Contains("SRT"),"subtitle refresh can be retried");
+        Check(Tracks(false).Count==1&&Core.Flag("pause")&&Math.Abs(Position-2)<.005,
+            "reload keeps a single track without seeking or resuming");
         ShowControls();
         await Task.Delay(160);
         var clean=(await Save(()=>Click(_ui.CaptureButton),1)).Single();
