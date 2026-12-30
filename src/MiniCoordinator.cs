@@ -49,6 +49,7 @@ internal sealed partial class Shell
         var point=owner!=null?previousPlayer:new PlaybackPoint(request.Index,
             request.StartSeconds??request.Items[request.Index].ResumeSeconds,true,request.Rate,"",
             track.SubtitleHidden,track.Delay,prefs.AutoNext,prefs.Software,[],request.Items[request.Index].Id,Guid.NewGuid().ToString("N"));
+        int launchIntent=navigation.Intent;
         switchingPlayer=true;
         try{await closingPlayer;}
         finally{switchingPlayer=false;}
@@ -57,6 +58,9 @@ internal sealed partial class Shell
             Show();Toast("没有成功交接，播放已暂停。请检查本地存储。");
             return;
         }
+        // A hide followed by show invalidates the original play intent even
+        // before there is a child to receive either command.
+        if(launchIntent!=navigation.Intent&&!miniOptions.ResumeOnShow)point=point with{Playing=false};
         using var handoff=new MiniHandoff(request.Items,point,request.Private,report,acquire);
         EnsureTray();
         Hide();

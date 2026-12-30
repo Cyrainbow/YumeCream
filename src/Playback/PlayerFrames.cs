@@ -42,6 +42,7 @@ public sealed partial class PlayerWindow
     void ResumeFrameChoice()
     {
         if(FrameStepPending)return;
+        ResumeSoundIfRequested();
         // Keep inspection active through Play's final flush of the old session.
         if(Core.Flag("eof-reached")){Play(_index,0);return;}
         _timeline.Resume(Now,Core.Number("time-pos",_current));

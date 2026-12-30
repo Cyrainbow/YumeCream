@@ -98,6 +98,10 @@ internal sealed class PlayerCaptureUi : IDisposable
     internal void Reset()
     {
         session.Cancel();
+        // Closing the overlay first can destroy an owned privacy prompt
+        // without ending its WPF ShowDialog loop. Explicitly cancel it here.
+        if(session.Private)
+            foreach(var prompt in ui.OwnedWindows.OfType<Window>())DialogFrame.CancelDecision(prompt);
         preview.Reset();
         HideThumbnail();
         ClearViewer();
