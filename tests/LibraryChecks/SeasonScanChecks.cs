@@ -27,6 +27,7 @@ internal static class SeasonScanChecks
 
     internal static async Task Run(string tmp,Action<bool,string> check)
     {
+        await ReadingPending(tmp,check);
         await SeasonGuards(tmp,check);
         var folder=Directory.CreateDirectory(Path.Combine(tmp,"season-scan","fixture")).FullName;
         var paths=new[]{1,2}.Select(n=>Path.Combine(folder,$"星海来信 S01E{n:00}.mkv")).ToArray();
@@ -302,6 +303,39 @@ internal static class SeasonScanChecks
         var scan=await LibraryScanner.ScanAsync(state,[root],Timeout(paths,(1<<paths.Length)-1));
         LibraryImport.Apply(state,scan,[root],null);
         return state;
+    }
+
+    static async Task ReadingPending(string tmp,Action<bool,string> check)
+    {
+        foreach(bool record in new[]{true,false}){
+            var root=Path.Combine(tmp,"pending-reader-"+record);
+            string path=Clip(root,"","Orbit S01E01"),other=Clip(root,"","Orbit S01E02");
+            var state=await Held(root,path,other);
+            var (season,episode,file)=Locate(state,path);
+            var queue=PlaybackQueue.Create(season,episode,file,_=>"pending",out _)!;
+            string db=Path.Combine(tmp,"pending-db-"+record);
+            using(var store=new Store(db)){
+                void Save()=>store.Save(state);
+                Save();
+                var scan=new ImportSession(state,Save);
+                using(await queue.AcquireAsync(state,queue.Items[queue.Index],default,
+                    (f,token)=>MediaContent.OpenForPlaybackAsync(state,f,token),f=>!MediaPathClaims.IsConflicted(state,f))){
+                    await scan.Run([root],true,null,false);
+                    check(Locate(state,path)==(season,episode,file)&&file.Pending&&!Locate(state,other).File.Pending,
+                        "before first sample only the open cut must stay in its original pending slot");
+                    var recorder=new WatchRecorder(state,queue,!record,null,store.SavePlayback,Save);
+                    recorder.Report(new(queue.Items[queue.Index],5,90,5,0,5,true,false,"pending-reader"));
+                }
+                await scan.Run([root],true,null,false);
+            }
+            using var reader=new Store(db);
+            var restored=reader.Load();
+            var cut=Locate(restored,path);
+            check(cut.File.Id==file.Id&&cut.File.Pending==record&&cut.File.Position==(record?5:0)&&
+                (record?restored.History is [{Seconds:5} h]&&h.SeasonId==season.Id&&h.EpisodeId==episode.Id&&h.FileId==file.Id:
+                    restored.History.Count==0&&cut.Episode.Number==1),
+                "first checkpoint survives rescan and restart, private playback leaves no permanent hold "+record);
+        }
     }
 
     static (Season Season,Episode Episode,MediaFile File) Locate(LibraryState state,string path)=>

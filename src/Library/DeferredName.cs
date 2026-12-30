@@ -108,7 +108,9 @@ internal sealed record DeferredName(Season Source,MediaFile File,bool Protected)
                     if(busy||item.Protected||item.Source==target){
                         item.Hold(Versions,changes);
                         if(!conflict)changes.Set(item.File.ContestedSlot,null,x=>item.File.ContestedSlot=x);
-                    }else accepted.Add(choice);
+                    // An open queue still owns this exact slot even before its
+                    // first checkpoint. Reconsider after the read lease ends.
+                    }else if(!MediaContent.IsOpen(state,item.File))accepted.Add(choice);
                 }
             }
             if(accepted.Count>0){
