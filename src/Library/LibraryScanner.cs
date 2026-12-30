@@ -12,6 +12,10 @@ public partial class LibraryState
 {
     public List<FolderBinding> FolderRules { get;set; }=[];
     public HashSet<string> IgnoredPaths { get;set; }=[];
+    // Runtime evidence only. Overlapping opens during handoff each own a
+    // registration; no handle or availability override is written to disk.
+    internal readonly record struct ReadVersion(MediaFile File,string Id,string Path,long Size,string Fingerprint);
+    internal readonly List<ReadVersion> OpenReads=[];
 }
 
 public sealed class LibraryScan
@@ -54,6 +58,9 @@ public static partial class LibraryScanner
             Path.EndsInDirectorySeparator(root)?root:root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
     }
     static bool IoFailure(Exception e)=>e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+    const string BusyFile="文件正在写入或占用中";
+    static bool StaleLock(LibraryState state,MediaFile file,string error)=>
+        error==BusyFile&&file.Problem==""&&MediaContent.IsOpen(state,file);
     static string Explain(Exception e,string path)
     {
         if(e is UnauthorizedAccessException)return "无访问权限";
@@ -61,7 +68,7 @@ public static partial class LibraryScanner
             return "存储设备或共享目录未连接";
         if(e is FileNotFoundException or DirectoryNotFoundException)
             return Directory.Exists(Path.GetPathRoot(path))?Missing:"存储设备或共享目录未连接";
-        if((e.HResult&0xffff) is 32 or 33)return "文件正在写入或占用中";
+        if((e.HResult&0xffff) is 32 or 33)return BusyFile;
         return "暂时无法读取文件";
     }
     static IEnumerable<MediaFile> Files(LibraryState state)=>state.Seasons.SelectMany(s=>s.Episodes).SelectMany(e=>e.Files);
@@ -158,6 +165,7 @@ public static partial class LibraryScanner
                 if(!live.Contains(file)||file.Path!=entry.Path||file.ModifiedTicks!=entry.Stamp||
                     file.Fingerprint!=entry.Fingerprint||file.Problem!=entry.Error)continue;
                 var problem=claims.Conflicted(file.Path)?MediaPathClaims.Problem:results[i]??"存储设备响应超时";
+                if(StaleLock(state,file,problem))continue;
                 if(scan!=null)scan.Entries.TryAdd(entry.Path,problem==""&&names?[i] is {} parsed?parsed:entry with{Error=problem});
                 else if(file.Problem!=problem){c.Set(file.Problem,problem,p=>file.Problem=p);changed++;}
             }
@@ -605,11 +613,13 @@ public static partial class LibraryScanner
             if(f.Path==""||!scan.Entries.TryGetValue(f.Path,out var entry)){
                 if(scan.OriginalChecks?.TryGetValue(MediaContent.Of(f),out var check)==true&&
                     check.FileId==f.Id&&check.Stamp==f.ModifiedTicks&&check.Before==f.Problem){
+                    if(StaleLock(state,f,check.After))continue;
                     if(check.After==Missing)(verifiedMissing??=[]).Add(f);
                     changes.Set(f.Problem,check.After,p=>f.Problem=p);
                 }
                 continue;
             }
+            if(StaleLock(state,f,entry.Error))continue;
             if(ignored.Contains(entry.Path)){
                 // Observe the confirmed cut, but never silently attach another
                 // version at this protected path, even if the old bytes return.

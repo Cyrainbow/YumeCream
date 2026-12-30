@@ -11,7 +11,7 @@ internal sealed partial class Shell
     // The host rechecks only the requested path, before and after the disk
     // read. Never carry a library-wide claim set across the asynchronous open.
     Task<IDisposable> AcquireVideo(PlaybackQueue queue,PlayerItem item,CancellationToken token,Func<bool>? sourceCurrent=null)=>
-        queue.AcquireAsync(state,item,token,(file,ct)=>MediaContent.Of(file).AcquireAsync(ct),
+        queue.AcquireAsync(state,item,token,(file,ct)=>MediaContent.OpenForPlaybackAsync(state,file,ct),
             file=>!ending&&!restore&&!MediaPathClaims.IsConflicted(state,file)&&sourceCurrent?.Invoke()!=false);
 
     async Task ResumeOnStartup()
