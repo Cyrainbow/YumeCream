@@ -32,6 +32,8 @@ public sealed partial class PlayerWindow
     [DllImport("user32.dll")] static extern nint MonitorFromWindow(nint h, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(nint h, ref MonitorInfo info);
     [DllImport("user32.dll")] static extern bool GetClientRect(nint hwnd, out MonitorRect rect);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(nint hwnd,out MonitorRect rect);
+    [DllImport("user32.dll")] static extern nint MonitorFromRect(ref MonitorRect rect,uint flags);
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint hwnd,nint other,int x,int y,int width,int height,uint flags);
     readonly WindowChrome _chrome = new() {
         CaptionHeight=0, UseAeroCaptionButtons=false, ResizeBorderThickness=new Thickness(10),
@@ -66,8 +68,32 @@ public sealed partial class PlayerWindow
         y<SystemParameters.VirtualScreenTop+SystemParameters.VirtualScreenHeight-100;
     void SaveBounds()
     {
-        if(_full || _cinema || WindowState!=WindowState.Normal || !InView(Left,Top))return;
+        if(_full || _cinema || WindowState!=WindowState.Normal)return;
+        if(!GetWindowRect(new WindowInteropHelper(this).Handle,out var rect)||!HasVisibleHeader(rect))return;
+        _prefs.ScreenX=rect.Left;_prefs.ScreenY=rect.Top;
         _prefs.Width=Width;_prefs.Height=Height;_prefs.Left=Left;_prefs.Top=Top;
+    }
+    static bool HasVisibleHeader(MonitorRect rect)
+    {
+        // A disconnected display must not strand the drag area offscreen.
+        rect.Bottom=Math.Min(rect.Bottom,rect.Top+60);
+        var info=new MonitorInfo{cbSize=Marshal.SizeOf<MonitorInfo>()};
+        return GetMonitorInfo(MonitorFromRect(ref rect,0),ref info)&&
+            Math.Min(rect.Right,info.Work.Right)-Math.Max(rect.Left,info.Work.Left)>=120&&
+            Math.Min(rect.Bottom,info.Work.Bottom)-Math.Max(rect.Top,info.Work.Top)>=20;
+    }
+    void RestoreScreenPosition()
+    {
+        // WPF can interpret the initial Left/Top at the launching screen's
+        // scale. Correct the HWND once its actual size and monitor are known.
+        if(_closed||_full||_cinema||WindowState!=WindowState.Normal||
+            _prefs.ScreenX is not int x||_prefs.ScreenY is not int y)return;
+        var handle=new WindowInteropHelper(this).Handle;
+        if(!GetWindowRect(handle,out var rect)||(rect.Left==x&&rect.Top==y))return;
+        int w=rect.Right-rect.Left,h=rect.Bottom-rect.Top;
+        if(x>int.MaxValue-w||y>int.MaxValue-h)return;
+        var desired=new MonitorRect{Left=x,Top=y,Right=x+w,Bottom=y+h};
+        if(HasVisibleHeader(desired))SetWindowPos(handle,0,x,y,0,0,0x15);
     }
     void Align()
     {

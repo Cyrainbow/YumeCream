@@ -30,6 +30,7 @@ partial class PlayerWindow
                 await CheckPrivateCapture(items);
                 await CheckHoverFrames(video);
                 await CheckIncompleteVideo(video);
+                await CheckWindowReopen(video);
                 Log("PASS CAPTURE");
             }
             catch(Exception ex){Log("FAIL "+ex);result=1;}
@@ -83,6 +84,42 @@ partial class PlayerWindow
             player.TogglePause();
             await WaitFor(()=>player.Position>1&&!player._paused,"readable part still plays");
         }finally{player.Close();await player.ClosedTask;}
+    }
+
+    static async Task CheckWindowReopen(string video)
+    {
+        var displays=new List<MonitorRect>();
+        EnumDisplayMonitors(0,0,(handle,_,_,_)=>{
+            var info=new MonitorInfo{cbSize=System.Runtime.InteropServices.Marshal.SizeOf<MonitorInfo>()};
+            if(GetMonitorInfo(handle,ref info))displays.Add(info.Work);
+            return true;
+        },0);
+        Check(displays.Count>0,"desktop has an active monitor");
+        foreach(var area in displays){
+            var profile=Path.GetFullPath($"bounds-{area.Left}-{area.Top}");
+            var request=new PlayerRequest([new PlayerItem("1",video,"定位","1")],0,profile,Path.GetFullPath("shots"),Silent:true,Hold:true);
+            new PlayerPrefs{Width=520,Height=310}.Save(profile);
+            var x=area.Left+55;
+            var y=area.Top+60;
+            for(int cycle=0;cycle<3;cycle++){
+                var player=new PlayerWindow(request);
+                try{
+                    if(cycle==1){
+                        // Deterministically simulate WPF placing the HWND using
+                        // the initial monitor's scale before Loaded.
+                        player.SourceInitialized+=(_,_)=>SetWindowPos(new System.Windows.Interop.WindowInteropHelper(player).Handle,
+                            0,x+97,y+31,0,0,0x15);
+                    }
+                    player.Show();
+                    var handle=new System.Windows.Interop.WindowInteropHelper(player).Handle;
+                    if(cycle==0)SetWindowPos(handle,0,x,y,0,0,0x15);
+                    await WaitFor(()=>player._loaded,"window placement fixture ready");
+                    await Task.Delay(180);
+                    Check(GetWindowRect(handle,out var rect)&&rect.Left==x&&rect.Top==y,
+                        $"physical position survives reopen {cycle}, scale {VisualTreeHelper.GetDpi(player).DpiScaleX}");
+                }finally{player.Close();await player.ClosedTask;}
+            }
+        }
     }
 
     static async Task CheckPrivateCapture(PlayerItem[] items)

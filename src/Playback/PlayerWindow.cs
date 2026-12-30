@@ -158,6 +158,7 @@ public sealed partial class PlayerWindow : Window
         if(_mpv!=null || _closed || StartFailed) return;
         try
         {
+            _=Dispatcher.InvokeAsync(RestoreScreenPosition,DispatcherPriority.Loaded);
             _ui.Owner=this;
             Design.ZoomChanged+=ZoomControls;
             _ui.Show();

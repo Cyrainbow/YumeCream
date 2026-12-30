@@ -37,6 +37,9 @@ internal sealed class PlayerPrefs
     public double Height { get; set; } = 680;
     public double? Left { get; set; }
     public double? Top { get; set; }
+    // Optional desktop pixels. Left/Top remain WPF units for older profiles.
+    public int? ScreenX { get; set; }
+    public int? ScreenY { get; set; }
     public Dictionary<string, SeasonTrack> Seasons { get; set; } = new();
     public Dictionary<string, string> Keys { get; set; } = DefaultKeys();
     internal static Dictionary<string, string> DefaultKeys() => new()
