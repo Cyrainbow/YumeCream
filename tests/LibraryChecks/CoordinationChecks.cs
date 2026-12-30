@@ -65,6 +65,51 @@ internal static class CoordinationChecks
         check(!edits.Pending(season)&&reader.Load().Seasons.Single().Favorite,"fresh retry after a local snapshot keeps the user's edit");
     }
 
+    static async Task BackupDuringPlayback(string temporary,Action<bool,string> check)
+    {
+        foreach(bool interrupted in new[]{false,true}){
+            var root=Path.Combine(temporary,"active-backup-"+interrupted);
+            using var db=new Store(root,interactive:true);
+            var state=db.Load();
+            var file=new MediaFile{Path="movie.mkv"};
+            var ep=new Episode{Files=[file],Kind="正片"};
+            var season=new Season{Episodes=[ep]};
+            state.Seasons.Add(season);
+            Watch.Update(state,season,ep,file,new(),0,59,300,59);
+            db.Save(state);
+            var current=new WatchSession();
+            Watch.Update(state,season,ep,file,current,59,60,300,1);
+            if(interrupted){
+                using var writer=new SqliteConnection(new SqliteConnectionStringBuilder{
+                    DataSource=Path.Combine(root,"library.sqlite3"),Pooling=false}.ToString());
+                writer.Open();
+                using var tx=writer.BeginTransaction();
+                try{db.SavePlayback(season,current);check(false,"checkpoint must fail while locked");}
+                catch(Store.WriterBusy){}
+                tx.Rollback();
+            }
+            var edits=new ProfileWrites(db,state);
+            new SeasonEdits(s=>edits.Flush(s)).Favorite(season);
+            var folder=Path.Combine(root,"daily");
+            var jobs=new BackupCoordinator(db,()=>folder,edits.Save,()=>edits.Flush());
+            await jobs.Automatic(true);
+            using var copy=new Store(Path.Combine(root,"copy"));
+            copy.Restore(Directory.EnumerateFiles(folder,"*.zip").Single());
+            var recovered=copy.Load();
+            var restored=recovered.Seasons.Single();
+            check(restored.Favorite&&restored.AutoStartSeconds==60&&restored.Episodes.Single().Files.Single().Position==60&&
+                recovered.History.Count==2&&recovered.History.Sum(s=>s.Seconds)==60&&
+                recovered.History.SingleOrDefault(s=>s.Id==current.Id)?.Seconds==1,
+                $"automatic snapshot keeps session and progress together after edit, interrupted={interrupted}");
+            Watch.Update(state,season,ep,file,current,60,61,300,1);
+            edits.Flush(season);
+            using var reader=new Store(root);
+            var committed=reader.Load();
+            check(committed.History.Count==2&&committed.History.Single(s=>s.Id==current.Id).Seconds==2,
+                "next edit updates the same history row without duplicating it");
+        }
+    }
+
     static async Task RemoveWhileScanning(string temporary,Action<bool,string> check)
     {
         foreach(var mode in new[]{"only","keep","rollback"}){
@@ -114,6 +159,7 @@ internal static class CoordinationChecks
     internal static async Task Run(string temporary,Action<bool,string> check)
     {
         CheckpointContention(temporary,check);
+        await BackupDuringPlayback(temporary,check);
         await RemoveWhileScanning(temporary,check);
         var root=Path.Combine(temporary,"coordination");
         var dir=Path.Combine(root,"backups");
