@@ -190,6 +190,46 @@ internal sealed partial class Shell
             "private gallery replay leaves watch history, screenshot and progress unchanged");
     }
 
+    async Task CheckReviewRecovery(Action<bool,string> require)
+    {
+        static ParsedName Timeout(string path,out bool named)=>throw new System.Text.RegularExpressions.RegexMatchTimeoutException();
+        foreach(bool editFirst in new[]{false,true}){
+            var folder=Directory.CreateDirectory(Local("review-scan-"+editFirst)).FullName;
+            var clip=Path.Combine(folder,$"Review{(editFirst?"First":"Last")} S01E01.mkv");
+            File.WriteAllText(clip,"review test");
+            await new ImportSession(state,Save,parse:Timeout).Run([folder],false,null,false);
+            var owner=state.Seasons.Single(s=>s.Episodes.Any(e=>e.Files.Any(f=>f.Path==clip)));
+            OpenDetail(owner,"我的评价");
+            var old=currentReview!.Value;
+            if(editFirst)old.Editor.Text="保留本次输入";
+            await Import([folder],auto:true);
+            if(editFirst){
+                require(detail==owner&&currentReview?.Editor==old.Editor&&owner.DraftActive&&owner.Draft==old.Editor.Text,
+                    "an actual draft keeps its original review owner during recovery");
+                Save();
+                using var read=new Store(profile.Root);
+                require(read.Load().Seasons.Single(s=>s.Id==owner.Id).Draft=="保留本次输入","edited review survives reopen");
+                Back();
+                continue;
+            }
+            require(!state.Seasons.Contains(owner),"unmodified temporary review was reconciled");
+            // A queued input or click on the retiring surface must not be
+            // acknowledged or redirected to the newly recognised season.
+            old.Editor.Text="过期输入";
+            SaveDelayedEdits();
+            bool acknowledged=old.Status.Text.Contains("已保存");
+            CommitReview(owner,old.Editor,old.Status);
+            Favorite(owner);
+            require(detail==null&&currentReview==null&&!acknowledged&&!old.Status.Text.Contains("已保存")&&
+                !owner.Favorite&&!writes.Pending(owner),"retired review closes and rejects late edits and favorites");
+            Save();
+            using var reader=new Store(profile.Root);
+            var live=reader.Load().Seasons.Single(s=>s.Episodes.Any(e=>e.Files.Any(f=>f.Path==clip)));
+            require(live.Id!=owner.Id&&!live.DraftActive&&live.Review==""&&!live.Favorite,
+                "late actions never leak to a recovered season after reopen");
+        }
+    }
+
     void CheckShelfRecovery(Season season,Action<bool,string> require)
     {
         var prior=(pref.Filters,season.Finished,season.Total);
@@ -316,6 +356,7 @@ internal sealed partial class Shell
                 var sample=state.Seasons.Single(s=>s.Name=="潮声来信");
                 var pos=Best(sample.Episodes.First(e=>e.Number==1))!.Position;
                 Require(state.History.Count==3 && sample.Manual && sample.Status=="看完" && Math.Abs(pos-state.History.Last().Position)<.01 && pos>3,"recovered checkpoint "+pos+"s");
+                await CheckReviewRecovery(Require);
                 // Only the disposable verification copy is touched. Force a
                 // failed write and make sure the window survives for a retry.
                 using var writer=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{

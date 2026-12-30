@@ -281,13 +281,14 @@ internal sealed partial class Shell : Window
     void WriteChanges(Season? season,bool full)
     {
         if(restore)return;
-        delayedSave.Stop();
-        var draft=currentReview is {} view&&view.Season.DraftActive&&
+        var draft=currentReview is {} view&&view.Season.DraftActive&&writes.Owns(view.Season)&&
             (view.Season==season||writes.Pending(view.Season))?view.Status:null;
         if(full)writes.Save();else writes.Flush(season);
+        delayedSave.Stop();
         if(draft!=null)draft.Text="草稿已保存到本机";
     }
     void SaveDelayedEdits(){
+        delayedSave.Stop();
         try{FlushEdits();}
         catch(Exception){
             if(currentReview is {} view && writes.Pending(view.Season))

@@ -54,7 +54,10 @@ internal sealed partial class Shell
             ResetWatchers();
             if(result==null)return;
             var (report,added,firstImport)=result.Value;
-            if(!auto){
+            if(detail is {} previous&&!writes.Owns(previous)&&link==null){
+                Back();
+                Toast(auto?"文件归属已更新，请重新打开番剧详情。":report);
+            }else if(!auto){
                 if(link!=null)OpenDetail(link);
                 else if(ShowImportedShelf){query="";shelfLimit=0;Navigate(Library);}
                 else Render(true);
