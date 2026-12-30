@@ -102,6 +102,8 @@ function New-TestMedia {
     $video=@('-c:v','libx264','-pix_fmt','yuv420p','-preset','ultrafast','-crf','24','-g','24','-threads:v','3')
     $null=Invoke-TestTool $FFmpeg ($common+@('-f','lavfi','-i','anullsrc=r=48000:cl=stereo:d=2')+$video+
         @('-c:a','aac','-t','2','silent.mkv'))
+    $null=Invoke-TestTool $FFmpeg (@('-nostdin','-hide_banner','-v','error','-n','-f','lavfi',
+        '-i','testsrc2=size=640x360:rate=1:duration=5')+$video+@('-an','sparse.mkv'))
     $null=Invoke-TestTool $FFmpeg ($common+@('-f','lavfi','-i','sine=frequency=997:sample_rate=48000:duration=8',
         '-f','lavfi','-i','sine=frequency=1733:sample_rate=44100:duration=8','-map','0:v','-map','1:a','-map','2:a')+
         $video+@('-c:a:0','aac','-c:a:1','flac','-ac:a:1','2','dual.mkv'))
@@ -123,8 +125,8 @@ function Send-MiniCommand([string]$Kind,[object]$Clip=$null) {
     $child.StandardInput.WriteLine((ConvertTo-Json $payload -Compress -Depth 5))
     $child.StandardInput.Flush()
 }
-function Open-MiniClip([int]$Index,[string]$File,[double]$Start=0,[switch]$Auto,[switch]$NoSub,[switch]$Preferred) {
-    $clip=@{Index=$Index;Path=(Join-Path $run $File);Start=$Start;Playing=$true;Speed=1.50;Software=($scenario -eq 'resume');
+function Open-MiniClip([int]$Index,[string]$File,[double]$Start=0,[switch]$Auto,[switch]$NoSub,[switch]$Preferred,[double]$Speed=1.5) {
+    $clip=@{Index=$Index;Path=(Join-Path $run $File);Start=$Start;Playing=$true;Speed=$Speed;Software=($scenario -eq 'resume');
         AutoNext=[bool]$Auto;HasNext=[bool]$Auto;Subtitles=@($sub,$eng);Preferred='';SubHidden=$false;Delay=0.0}
     if ($NoSub) { $clip.Subtitles=@() }
     if ($Preferred) { $clip.Preferred=$eng }
@@ -152,6 +154,16 @@ function Invoke-MiniScenario {
             $loaded=Receive-MiniEvent loaded 0
             $later=Receive-MiniEvent progress 0
             if (!$loaded.Playing -or $later.Position -lt .2) { throw 'Silent preflight stalled' }
+            # The first one-second frame should last four seconds even when
+            # replacing a faster clip. Include startup and allow scheduling jitter.
+            $elapsed=[Diagnostics.Stopwatch]::StartNew()
+            Open-MiniClip 7 sparse.mkv -NoSub -Speed .25
+            $first=Receive-MiniEvent loaded 7
+            do { $later=Receive-MiniEvent progress 7 }
+            while ($later.Position -lt .5 -and $elapsed.Elapsed.TotalSeconds -lt 15)
+            if (!$first.Playing -or $later.Speed -ne .25 -or $later.Position -lt .5 -or $elapsed.Elapsed.TotalSeconds -lt 2.5) {
+                throw 'Sparse first frame did not play at the requested speed'
+            }
             Send-MiniCommand shutdown
             $null=Receive-MiniEvent shutdown
         }
