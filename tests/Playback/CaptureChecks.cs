@@ -28,12 +28,34 @@ partial class PlayerWindow
                 if(!player._closed)player.Close();
                 Check(!PlayerPrefs.Read("profile").ScreenshotSubs,"one-time choices did not change the saved default");
                 await CheckPrivateCapture(items);
+                await CheckHoverFrames(video);
                 Log("PASS CAPTURE");
             }
             catch(Exception ex){Log("FAIL "+ex);result=1;}
             finally{if(!player._closed)player.Close();await player.ClosedTask;app.Shutdown(result);}
         };
         return app.Run(player);
+    }
+
+    static async Task CheckHoverFrames(string video)
+    {
+        var answers=new Dictionary<int,TaskCompletionSource<BitmapImage>>();
+        foreach(int second in new[]{1,3})answers[second]=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preview=new SeekPreview(video,(second,img)=>answers[second].TrySetResult(img));
+        try{
+            foreach(var (second,result) in answers){
+                preview.At(second);
+                var image=await result.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                // Read the actual frame number from the same blocks as CheckPng.
+                var pixels=new byte[image.PixelWidth*image.PixelHeight];
+                new FormatConvertedBitmap(image,PixelFormats.Gray8,null,0).CopyPixels(pixels,image.PixelWidth,0);
+                int frame=0;
+                for(int bit=0;bit<8;bit++)
+                    if(pixels[(188*image.PixelHeight/1080)*image.PixelWidth+(166+bit*100)*image.PixelWidth/1920]>155)
+                        frame|=1<<bit;
+                Check(frame==second*24,$"hover at {second}s shows frame {frame}, not the preceding keyframe");
+            }
+        }finally{await preview.DisposeAsync();}
     }
 
     static async Task CheckPrivateCapture(PlayerItem[] items)
