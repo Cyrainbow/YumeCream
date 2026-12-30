@@ -77,7 +77,7 @@ internal sealed partial class Shell : Window
             ()=>{if(!pref.ToTray&&IsVisible)RemoveTray();},()=>mini!=null,()=>bossHidden,cmd=>mini?.Send(new(cmd)));
         edits=new(FlushEdits);
         images=new(profile.Root);
-        db=new Store(profile.Root);state=db.LoadForStartup(out bool deferred);
+        db=new Store(profile.Root,interactive:true);state=db.LoadForStartup(out bool deferred);
         writes=new(db,state);
         backups=new(db,BackupDirectory,Save,()=>FlushEdits());
         archive=new(state,Save);
@@ -133,6 +133,7 @@ internal sealed partial class Shell : Window
         };
         toastTimer.Tick+=(_,_)=>{message.Visibility=Visibility.Collapsed;toastTimer.Stop();};
         delayedSave.Tick+=(_,_)=>SaveDelayedEdits();
+        checkpointRetry.Tick+=RetryPlayback;
         resizer.Tick+=(_,_)=>{
             resizer.Stop();
             if(ending||!initialized||!IsVisible)return;
@@ -201,7 +202,8 @@ internal sealed partial class Shell : Window
         pendingChange?.Cancel();
         imports.Cancel();folders.Dispose();warmup.Dispose();
         fontRetry.Dispose();hub.Dispose();
-        resizer.Stop();delayedSave.Stop();toastTimer.Stop();
+        resizer.Stop();delayedSave.Stop();toastTimer.Stop();checkpointRetry.Stop();
+        checkpointRetry.Tick-=RetryPlayback;
         var stop=Task.WhenAll(backups.StopAsync(),closingPlayer);
         if(stop.IsCompletedSuccessfully)return;
         e.Cancel=draining=true;
@@ -283,7 +285,8 @@ internal sealed partial class Shell : Window
         if(restore)return;
         var draft=currentReview is {} view&&view.Season.DraftActive&&writes.Owns(view.Season)&&
             (view.Season==season||writes.Pending(view.Season))?view.Status:null;
-        if(full)writes.Save();else writes.Flush(season);
+        if(full){writes.Save();checkpointRetry.Stop();}
+        else writes.Flush(season);
         delayedSave.Stop();
         if(draft!=null)draft.Text="草稿已保存到本机";
     }

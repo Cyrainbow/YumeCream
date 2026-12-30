@@ -3,6 +3,46 @@ using Microsoft.Data.Sqlite;
 
 internal static class CoordinationChecks
 {
+    static void CheckpointContention(string temporary,Action<bool,string> check)
+    {
+        string path=Path.Combine(temporary,"interactive-writes");
+        using var db=new Store(path,interactive:true);
+        var state=db.Load();
+        var cut=new MediaFile{Path="sample.mkv",Position=7};
+        var episode=new Episode{Files=[cut]};
+        var season=new Season{Episodes=[episode]};
+        state.Seasons.Add(season);db.Save(state);
+        using var reader=new Store(path);
+        using var writer=new SqliteConnection(new SqliteConnectionStringBuilder{
+            DataSource=Path.Combine(path,"library.sqlite3"),Pooling=false}.ToString());
+        writer.Open();
+        var edits=new ProfileWrites(db,state);
+        var actions=new SeasonEdits(s=>edits.Flush(s));
+        var history=new WatchSession();
+        Watch.Update(state,season,episode,cut,history,7,9,60,2);
+        using(var held=writer.BeginTransaction()){
+            try{db.SavePlayback(season,history);check(false,"busy writer refused a checkpoint");}
+            catch(Store.WriterBusy){}
+            try{actions.Favorite(season);check(false,"busy writer refused a favorite");}
+            catch(Store.WriterBusy){}
+            var before=reader.Load();
+            check(!season.Favorite&&before.History.Count==0&&before.Seasons.Single().Episodes.Single().Files.Single().Position==7,
+                "no partial writes when SQLite is busy");
+            held.Rollback();
+        }
+        // A retry must use the current aggregate, not a delayed copy of the
+        // checkpoint. Cleared history and failed edits must stay cleared.
+        state.History.Clear();
+        cut.Position=13;
+        edits.Save();
+        var saved=reader.Load();
+        check(saved.History.Count==0&&!saved.Seasons.Single().Favorite&&
+            saved.Seasons.Single().Episodes.Single().Files.Single().Position==13,
+            "checkpoint recovery respects newer progress, removed history and rollback");
+        actions.Favorite(season);
+        check(reader.Load().Seasons.Single().Favorite,"explicit retry persists once after contention");
+    }
+
     static async Task RemoveWhileScanning(string temporary,Action<bool,string> check)
     {
         foreach(var mode in new[]{"only","keep","rollback"}){
@@ -51,6 +91,7 @@ internal static class CoordinationChecks
 
     internal static async Task Run(string temporary,Action<bool,string> check)
     {
+        CheckpointContention(temporary,check);
         await RemoveWhileScanning(temporary,check);
         var root=Path.Combine(temporary,"coordination");
         var dir=Path.Combine(root,"backups");

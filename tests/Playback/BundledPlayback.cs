@@ -54,6 +54,36 @@ internal sealed partial class Shell
             events.Route(error,false,true,true)==PlaybackEvents.Step.Failed,"only one opening recovery for video errors");
     }
 
+    async Task VerifyContendedCheckpoint(PlayerWindow active,MediaFile file)
+    {
+        // Hold a real writer until the dispatcher services an input callback.
+        // The watchdog only releases a stalled test; it must never win.
+        var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer=Task.Run(async ()=>{
+            using var db=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{
+                DataSource=Path.Combine(profile.Root,"library.sqlite3"),Pooling=false,
+                Mode=Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite}.ToString());
+            db.Open();
+            using var hold=db.BeginTransaction();
+            ready.SetResult();
+            bool pump=await Task.WhenAny(release.Task,Task.Delay(3200))==release.Task;
+            hold.Rollback();
+            return pump;
+        });
+        double position;
+        try{
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            active.FlushProbe();
+            position=file.Position;
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
+        }finally{release.TrySetResult();}
+        PlaybackProbe.Require(await writer,"input serviced before the independent SQLite writer released");
+        using var reader=new Store(profile.Root);
+        await PlaybackProbe.Wait(()=>reader.Load().History.Any(h=>h.FileId==file.Id&&h.Position>=position),
+            "deferred checkpoint reaches disk after contention");
+    }
+
     async Task VerifyInterruptedStart(MediaFile file)
     {
         var request=new PlayerRequest([new(file.Id,file.Path,"Start probe","02")],0,
@@ -201,6 +231,7 @@ internal sealed partial class Shell
             {
                 await active.VerifyDecoding(0);
                 await PlaybackProbe.Wait(() => state.History.Any(h => h.Seconds > 0), "watch time recorded");
+                await VerifyContendedCheckpoint(active,file);
                 await active.VerifyMinimizeDuringClick();
                 await active.VerifySubtitles();
                 var history=state.History.Single();
@@ -544,6 +575,7 @@ internal sealed partial class Shell
 
 public sealed partial class PlayerWindow
 {
+    internal void FlushProbe()=>Sample(true);
     internal double ResumeTarget=>_start;
     internal bool RefusedContent=>!_opening&&!_loaded&&_ui.Elapsed.Text=="无法播放"&&_ui.Notice.Text.Contains("内容已变化");
     internal bool CanSwitch=>_loaded&&_seekTarget==null&&_hasVideo;

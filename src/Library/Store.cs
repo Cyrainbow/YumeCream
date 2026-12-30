@@ -18,6 +18,7 @@ public sealed partial class Store : IDisposable
     readonly object sync=new();
     readonly string root;
     readonly SqliteConnection db;
+    readonly bool interactive;
     Dictionary<(string Kind,string Id),string>? saved;
 
     static readonly JsonSerializerOptions HeaderOptions=HeaderJson();
@@ -58,8 +59,10 @@ public sealed partial class Store : IDisposable
         using var command=connection.CreateCommand();command.CommandText=sql;
         return command.ExecuteScalar();
     }
-    public Store(string root)
+    public Store(string root):this(root,false){}
+    internal Store(string root,bool interactive)
     {
+        this.interactive=interactive;
         this.root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         Directory.CreateDirectory(this.root);
         db=Open(Path.Combine(this.root,DbName),SqliteOpenMode.ReadWriteCreate);
@@ -199,7 +202,8 @@ public sealed partial class Store : IDisposable
     // that a positive session is still present in the live history list.
     public void SavePlayback(Season season, WatchSession session)
     {
-        lock(sync){
+        if(!Monitor.TryEnter(sync,interactive?0:Timeout.Infinite))throw new WriterBusy();
+        try{
             saved??=Rows(db);
             if(!saved.ContainsKey(("season",season.Id)))return;
             var rows=new Dictionary<(string,string),string>{
@@ -210,7 +214,26 @@ public sealed partial class Store : IDisposable
                 rows.Add(("session",session.Id),JsonSerializer.Serialize(session));
             }
             WriteRows(rows,full:false);
-        }
+        }finally{Monitor.Exit(sync);}
+    }
+
+    internal sealed class WriterBusy():IOException("资料库正在使用中，请稍后重试。");
+
+    SqliteTransaction BeginWrite(bool restoring)
+    {
+        if(!interactive||restoring)return db.BeginTransaction();
+        // Microsoft.Data.Sqlite retries a busy BEGIN IMMEDIATE synchronously
+        // (a zero command timeout means unlimited waiting). Reserve the WAL
+        // writer in one native step inside the SAME managed transaction.
+        // No rows change or triggers run. Never release and reacquire the lock
+        // between this check and the real edits.
+        var tx=db.BeginTransaction(deferred:true);
+        try{
+            var rc=SQLitePCL.raw.sqlite3_exec(db.Handle,"UPDATE records SET payload=payload WHERE 0");
+            if((rc&255) is SQLitePCL.raw.SQLITE_BUSY or SQLitePCL.raw.SQLITE_LOCKED)throw new WriterBusy();
+            SqliteException.ThrowExceptionForRC(rc,db.Handle);
+            return tx;
+        }catch{tx.Dispose();throw;}
     }
 
     // Both save paths share the same lock and transaction. Only advance the
@@ -221,7 +244,7 @@ public sealed partial class Store : IDisposable
         var update=rows.Keys.Where(k=>!saved.TryGetValue(k,out var val)||rows[k]!=val).ToArray();
         var remove=full?saved.Keys.Except(rows.Keys).ToArray():[];
         if(update.Length==0&&remove.Length==0&&restoreId==null)return;
-        using var tx=db.BeginTransaction();
+        using var tx=BeginWrite(restoreId!=null);
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
         var kind=cmd.Parameters.Add("$kind",SqliteType.Text);

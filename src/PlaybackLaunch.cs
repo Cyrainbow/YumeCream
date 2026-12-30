@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using static AnimeDesk.PlaybackSelection;
 
 namespace AnimeDesk;
@@ -8,6 +9,28 @@ namespace AnimeDesk;
 // history, screenshot bookkeeping and mini events are independently testable.
 internal sealed partial class Shell
 {
+    // Coalesce busy checkpoints across both renderers. Keep no detached row
+    // snapshots: a later edit, removal, or rewatch must win before any retry.
+    readonly DispatcherTimer checkpointRetry=new(DispatcherPriority.Background);
+    void DeferPlayback()
+    {
+        if(ending||restore||checkpointRetry.IsEnabled)return;
+        checkpointRetry.Interval=TimeSpan.FromMilliseconds(250);
+        checkpointRetry.Start();
+    }
+    void RetryPlayback(object? sender,EventArgs args)
+    {
+        checkpointRetry.Stop();
+        if(ending||restore)return;
+        try{Save();return;}
+        catch(Store.WriterBusy)when(checkpointRetry.Interval.TotalSeconds<4){
+            checkpointRetry.Interval*=2;
+            checkpointRetry.Start();
+            return;
+        }
+        catch(Exception){Toast("进度尚未写入磁盘，已保留在窗口中。请检查存储空间。");}
+    }
+
     // The host rechecks only the requested path, before and after the disk
     // read. Never carry a library-wide claim set across the asynchronous open.
     Task<IDisposable> AcquireVideo(PlaybackQueue queue,PlayerItem item,CancellationToken token,Func<bool>? sourceCurrent=null)=>
@@ -79,7 +102,9 @@ internal sealed partial class Shell
         Task<IDisposable> Acquire(PlayerItem item,CancellationToken token)=>
             AcquireVideo(queue,item,token,item==queue.Items[queue.Index]?sourceCurrent:null);
         void Report(PlayerProgress data){
-            if(!restore)recorder.Report(data);
+            if(restore)return;
+            try{recorder.Report(data);}
+            catch(Store.WriterBusy){DeferPlayback();}
         }
         void Reopen(PlaybackPoint point,string mode){
             if(s.Round!=queue.Round)throw new InvalidOperationException("已开始新一轮观看。");
