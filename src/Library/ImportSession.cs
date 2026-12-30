@@ -28,7 +28,7 @@ internal sealed class ImportSession(LibraryState state,Action save,Func<bool>? c
         while(paths.Length!=0){
             var watched=state.Roots.ToHashSet(FolderBindings.Comparer);
             watched.IntersectWith(paths);
-            var scan=await LibraryScanner.ScanAsync(state,paths,parse??MediaNames.Parse,token,true,reviewedNames);
+            var scan=await LibraryScanner.ScanAsync(state,paths,parse??MediaNames.Parse,token,true,reviewedNames,discovery:true);
             token.ThrowIfCancellationRequested();
             watched.ExceptWith(state.Roots);
             if(watched.Count==0)return scan;

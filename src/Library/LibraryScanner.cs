@@ -137,7 +137,7 @@ public static partial class LibraryScanner
     // Stage both sets of results first so a cancelled scan cannot partly modify the library.
     public static async Task<LibraryScan> RescanAsync(LibraryState state,CancellationToken cancellationToken=default)
     {
-        var scan=await ScanAsync(state,state.Roots.ToArray(),cancellationToken);
+        var scan=await ScanAsync(state,state.Roots.ToArray(),MediaNames.Parse,cancellationToken,discovery:true);
         await ProbeFilesAsync(state,scan,cancellationToken);
         return scan;
     }
@@ -225,7 +225,8 @@ public static partial class LibraryScanner
     internal delegate ParsedName ParseName(string path,out bool seasonInName);
     readonly record struct KnownFile(ScanEntry Entry,string Id,string Problem);
     internal static async Task<LibraryScan> ScanAsync(LibraryState state,string[] paths,ParseName parse,
-        CancellationToken cancellationToken=default,bool allowCached=false,Dictionary<string,ScanEntry>? reviewedNames=null)
+        CancellationToken cancellationToken=default,bool allowCached=false,Dictionary<string,ScanEntry>? reviewedNames=null,
+        bool discovery=false)
     {
         List<string>? pending=null;
         var known=Files(state).Where(f=>!string.IsNullOrWhiteSpace(f.Path)).GroupBy(f=>FolderBindings.Key(f.Path),Paths)
@@ -255,7 +256,7 @@ public static partial class LibraryScanner
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
             var localStop=stop.Token;
             long updated=Environment.TickCount64;
-            var work=Task.Run(()=>ScanRoot(Canonical(path),known,ignored,bindings,verify,allowCached,parse,localStop,()=>Interlocked.Exchange(ref updated,Environment.TickCount64)),ct);
+            var work=Task.Run(()=>ScanRoot(Canonical(path),known,ignored,bindings,verify,allowCached,discovery,parse,localStop,()=>Interlocked.Exchange(ref updated,Environment.TickCount64)),ct);
             while(!work.IsCompleted){
                 await Task.WhenAny(work,Task.Delay(500,ct)).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
@@ -326,7 +327,7 @@ public static partial class LibraryScanner
     }
 
     static LibraryScan ScanRoot(string path,Dictionary<string,KnownFile> known,HashSet<string> ignored,
-        HashSet<string> bindings,HashSet<string> verify,bool allowCached,ParseName parse,CancellationToken ct,Action heartbeat)
+        HashSet<string> bindings,HashSet<string> verify,bool allowCached,bool discovery,ParseName parse,CancellationToken ct,Action heartbeat)
     {
         var scan=new LibraryScan();
         var errors=new Dictionary<string,string>(FolderBindings.Comparer);
@@ -373,7 +374,9 @@ public static partial class LibraryScanner
         }
         try{
             if(!File.GetAttributes(path).HasFlag(FileAttributes.Directory)){
-                scan.ExplicitFiles.Add(path);
+                // A saved directory can later be replaced by a video. Only a
+                // user-selected file may override an intentional detach.
+                if(!discovery)scan.ExplicitFiles.Add(path);
                 ProcessFile(path);
                 return scan;
             }
