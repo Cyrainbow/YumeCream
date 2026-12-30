@@ -41,6 +41,28 @@ internal static class CoordinationChecks
             "checkpoint recovery respects newer progress, removed history and rollback");
         actions.Favorite(season);
         check(reader.Load().Seasons.Single().Favorite,"explicit retry persists once after contention");
+        // Exercise the in-process writer as well as SQLite's file lock. A
+        // background snapshot can own this monitor when a checkpoint retries.
+        using var entered=new ManualResetEventSlim();
+        using var leave=new ManualResetEventSlim();
+        IEnumerable<Season> HoldWriter(){
+            entered.Set();
+            leave.Wait(TimeSpan.FromSeconds(4));
+            yield break;
+        }
+        var owner=Task.Run(()=>db.SaveEdits(state,HoldWriter()));
+        try{
+            if(!entered.Wait(TimeSpan.FromSeconds(6)))throw new TimeoutException();
+            try{db.SavePlayback(season,new());check(false,"local snapshot held up the checkpoint");}
+            catch(Store.WriterBusy){}
+            try{edits.Save();check(false,"local snapshot held up the coalesced retry");}
+            catch(Store.WriterBusy){}
+            try{edits.Flush(season);check(false,"local snapshot held up an interactive draft");}
+            catch(Store.WriterBusy){}
+            check(edits.Pending(season)&&!owner.IsCompleted,"all writes returned to input before the local writer released");
+        }finally{leave.Set();owner.GetAwaiter().GetResult();}
+        edits.Save();
+        check(!edits.Pending(season)&&reader.Load().Seasons.Single().Favorite,"fresh retry after a local snapshot keeps the user's edit");
     }
 
     static async Task RemoveWhileScanning(string temporary,Action<bool,string> check)

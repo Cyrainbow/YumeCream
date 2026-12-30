@@ -194,7 +194,16 @@ public sealed partial class Store : IDisposable
     }
     public void Save(LibraryState state)
     {
-        lock(sync)WriteRows(Encode(state),full:true);
+        EnterWrite();
+        try{WriteRows(Encode(state),full:true);}
+        finally{Monitor.Exit(sync);}
+    }
+
+    // A backup holds this monitor while copying SQLite. Neither a checkpoint
+    // nor its full retry may queue the dispatcher behind that disk operation.
+    void EnterWrite()
+    {
+        if(!Monitor.TryEnter(sync,interactive?0:Timeout.Infinite))throw new WriterBusy();
     }
 
     // Called for an already imported season. Seeking alone can update a file's
@@ -202,7 +211,7 @@ public sealed partial class Store : IDisposable
     // that a positive session is still present in the live history list.
     public void SavePlayback(Season season, WatchSession session)
     {
-        if(!Monitor.TryEnter(sync,interactive?0:Timeout.Infinite))throw new WriterBusy();
+        EnterWrite();
         try{
             saved??=Rows(db);
             if(!saved.ContainsKey(("season",season.Id)))return;

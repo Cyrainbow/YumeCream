@@ -25,7 +25,8 @@ public sealed partial class Store
     // Import, removal, backup and exit still reconcile every aggregate.
     internal void SaveEdits(LibraryState state,IEnumerable<Season> edits)
     {
-        lock(sync){
+        EnterWrite();
+        try{
             saved??=Rows(db);
             if(!saved.ContainsKey(("library","main"))){Save(state);return;}
             var rows=new Dictionary<(string,string),string>{
@@ -37,6 +38,6 @@ public sealed partial class Store
                 rows[("season",season.Id)]=JsonSerializer.Serialize(season);
             }
             WriteRows(rows,full:false);
-        }
+        }finally{Monitor.Exit(sync);}
     }
 }
