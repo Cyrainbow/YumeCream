@@ -76,7 +76,7 @@ public sealed partial class PlayerWindow : Window
         LocationChanged+=(_,_)=>Align();
         SizeChanged+=(_,_)=>Align();
         StateChanged+=(_,_)=>{
-            if(WindowState==WindowState.Minimized && _prefs.PauseMin && _loaded && !_paused) TogglePause();
+            if(WindowState==WindowState.Minimized&&_prefs.PauseMin)PauseForMinimize();
             _ui.MaxButton.Content=WindowState==WindowState.Maximized?"\uE923":"\uE922";
             Align();
         };

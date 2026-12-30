@@ -201,6 +201,7 @@ internal sealed partial class Shell
             {
                 await active.VerifyDecoding(0);
                 await PlaybackProbe.Wait(() => state.History.Any(h => h.Seconds > 0), "watch time recorded");
+                await active.VerifyMinimizeDuringClick();
                 await active.VerifySubtitles();
                 var history=state.History.Single();
                 var before=(file.Position,history.Position,history.Seconds);
@@ -570,6 +571,28 @@ public sealed partial class PlayerWindow
         PlaybackProbe.Require(_hasVideo && Core.Number("vid") > 0 && Core.Number("aid") > 0 &&
             Math.Abs(_duration - 30) < .2 && Core.Number("time-pos") < start + 4,
             "video and audio selected at expected resume position");
+    }
+
+    internal async Task VerifyMinimizeDuringClick()
+    {
+        var original=_prefs.PauseMin;
+        _prefs.PauseMin=true;
+        try{
+            // The single click is waiting for a possible second click. The
+            // minimize action must supersede it, even on an immediate restore.
+            foreach(bool restoreEarly in new[]{false,true}){
+                _mouseTimer.Start();
+                _ui.MinButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PlaybackProbe.Require(WindowState==WindowState.Minimized&&!_mouseTimer.IsEnabled,
+                    "minimize cancels delayed click from playing or paused state");
+                if(restoreEarly)WindowState=WindowState.Normal;
+                await Task.Delay(_mouseTimer.Interval+TimeSpan.FromMilliseconds(100));
+                PlaybackProbe.Require(Core.Flag("pause")&&_paused,"stale click never resumes playback");
+                WindowState=WindowState.Normal;
+            }
+            TogglePause();
+            await PlaybackProbe.Wait(()=>NormalRunning,"explicit play works after minimizing");
+        }finally{_prefs.PauseMin=original;}
     }
 
     internal async Task VerifyRefusedNext(string secondId)

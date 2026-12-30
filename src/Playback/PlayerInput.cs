@@ -121,6 +121,20 @@ public sealed partial class PlayerWindow
         else {_cinema=false;WindowState=_beforeCinema;}
         ShowControls();
     }
+    void PauseForMinimize()
+    {
+        // A single click is delayed to distinguish it from a double click.
+        // Discard both halves of the gesture, including on a quick restore.
+        _mouseTimer.Stop();
+        _press=null;
+        if(_ui.Scene.IsMouseCaptured)_ui.Scene.ReleaseMouseCapture();
+        if(_closed||!_loaded||_mpv==null||_ended||_inspection.Active||_capture.Viewing)return;
+        Core.Set("pause",true);
+        if(_paused)return;
+        _paused=true;
+        Sample(true);
+        PaintProgress();
+    }
     void Wire()
     {
         WindowChrome.SetWindowChrome(this,_chrome);
