@@ -25,7 +25,8 @@ public sealed partial class Store
     // Import, removal, backup and exit still reconcile every aggregate.
     internal void SaveEdits(LibraryState state,IEnumerable<Season> edits)
     {
-        lock(sync){
+        EnterWrite();
+        try{
             saved??=Rows(db);
             if(!saved.ContainsKey(("library","main"))){Save(state);return;}
             var rows=new Dictionary<(string,string),string>{
@@ -36,7 +37,14 @@ public sealed partial class Store
                 if(!saved.ContainsKey(("season",season.Id))){Save(state);return;}
                 rows[("season",season.Id)]=JsonSerializer.Serialize(season);
             }
+            // A season edit serializes live positions and counters too. Include
+            // the matching sessions in that transaction, even between playback
+            // checkpoints. Never publish another season's unfinished edits.
+            if(rows.Count>1)
+                foreach(var session in state.History)
+                    if(rows.ContainsKey(("season",session.SeasonId)))
+                        rows.Add(("session",session.Id),JsonSerializer.Serialize(session));
             WriteRows(rows,full:false);
-        }
+        }finally{Monitor.Exit(sync);}
     }
 }

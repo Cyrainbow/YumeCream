@@ -98,7 +98,7 @@ internal sealed partial class Shell
         }
         if(player==null){
             Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
-            Activate();
+            Activate();folders.Resume();
         }
         // Restore owners before children. Keep pending entries until actually
         // shown so a second boss key can suppress a queued restore.

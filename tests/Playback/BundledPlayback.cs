@@ -54,6 +54,36 @@ internal sealed partial class Shell
             events.Route(error,false,true,true)==PlaybackEvents.Step.Failed,"only one opening recovery for video errors");
     }
 
+    async Task VerifyContendedCheckpoint(PlayerWindow active,MediaFile file)
+    {
+        // Hold a real writer until the dispatcher services an input callback.
+        // The watchdog only releases a stalled test; it must never win.
+        var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer=Task.Run(async ()=>{
+            using var db=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder{
+                DataSource=Path.Combine(profile.Root,"library.sqlite3"),Pooling=false,
+                Mode=Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite}.ToString());
+            db.Open();
+            using var hold=db.BeginTransaction();
+            ready.SetResult();
+            bool pump=await Task.WhenAny(release.Task,Task.Delay(3200))==release.Task;
+            hold.Rollback();
+            return pump;
+        });
+        double position;
+        try{
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            active.FlushProbe();
+            position=file.Position;
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
+        }finally{release.TrySetResult();}
+        PlaybackProbe.Require(await writer,"input serviced before the independent SQLite writer released");
+        using var reader=new Store(profile.Root);
+        await PlaybackProbe.Wait(()=>reader.Load().History.Any(h=>h.FileId==file.Id&&h.Position>=position),
+            "deferred checkpoint reaches disk after contention");
+    }
+
     async Task VerifyInterruptedStart(MediaFile file)
     {
         var request=new PlayerRequest([new(file.Id,file.Path,"Start probe","02")],0,
@@ -201,6 +231,8 @@ internal sealed partial class Shell
             {
                 await active.VerifyDecoding(0);
                 await PlaybackProbe.Wait(() => state.History.Any(h => h.Seconds > 0), "watch time recorded");
+                await VerifyContendedCheckpoint(active,file);
+                await active.VerifyMinimizeDuringClick();
                 await active.VerifySubtitles();
                 var history=state.History.Single();
                 var before=(file.Position,history.Position,history.Seconds);
@@ -358,7 +390,8 @@ internal sealed partial class Shell
         mini.Send(new("return"));
         await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"hidden subtitle return");
         await player!.VerifyPrivateSubtitle(extra,select:false);
-        player.Close();
+        await VerifyPrivacyDuringHandoff();
+        player!.Close();
         PlaybackProbe.Require(before.SequenceEqual(File.ReadAllBytes(settings)),"private subtitle overrides stay out of saved preferences");
         PlaybackProbe.Require(file.Position==oldPosition&&state.History.Count==oldCount,"private viewing leaves progress alone");
         pref.Private=false;
@@ -429,6 +462,66 @@ internal sealed partial class Shell
         mini!.Send(new("return"));
         await PlaybackProbe.Wait(()=>player?.MutedRunning==true,"opt-in muted return starts muted");
         player!.Close();
+        await closingPlayer;
+
+        // Pipe order is deterministic: the child will exit on return before
+        // processing hide or show. The host must remember the newer intent.
+        miniOptions.ReturnMode="play";
+        miniOptions.ResumeOnShow=false;
+        Play(season,episode,file,at:6,silent:true,miniOnly:true);
+        await PlaybackProbe.Wait(()=>mini?.Latest is {Playing:true,Position:>6.2},"mini before interrupted return");
+        mini!.Send(new("return"));
+        BossHide();
+        RestorePrivacy();
+        await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"interrupted return reached normal player");
+        var restored=player!;
+        PlaybackProbe.Require(File.Exists(GuardFile)&&!restored.NormalRunning,
+            "rapid hide and show during return cannot clear the autoplay guard or start audio");
+        await restored.VerifyHeld(restored.ResumeTarget);
+        restored.TogglePause();
+        await PlaybackProbe.Wait(()=>restored.NormalRunning,"deliberate play still enables audio after interruption");
+        restored.Close();
+        await closingPlayer;
+    }
+
+    async Task VerifyPrivacyDuringHandoff()
+    {
+        var shots=state.Captures.Count;
+        foreach(bool resume in new[]{false,true}){
+            // Start held after a mini return, then after an ordinary boss restore.
+            var owner=player!;
+            await owner.VerifyFramePlay(forward:!resume);
+            miniOptions.ResumeOnShow=resume;
+            owner.ClickMini();
+            // Shutdown yields to the dispatcher before closing the old renderer.
+            // Hide and show synchronously in this gap, before the pipe exists.
+            PlaybackProbe.Require(switchingPlayer&&mini==null&&player==null&&!closingPlayer.IsCompleted,
+                "privacy interruption falls between renderers");
+            BossHide();
+            RestorePrivacy();
+            await PlaybackProbe.Wait(()=>mini?.Latest is {Duration:>0},"interrupted mini startup completes");
+            PlaybackProbe.Require(mini!.Latest!.Playing==resume&&!IsVisible&&File.Exists(GuardFile),
+                $"interrupted mini startup respects resume={resume}");
+            miniOptions.ResumeOnShow=false;
+            mini.Send(new("return"));
+            await PlaybackProbe.Wait(()=>mini==null&&player?.CanSwitch==true,"private return to normal");
+            var held=player!;
+            await held.VerifyHeld(held.ResumeTarget);
+
+            // Schedule the click separately so this probe can observe the nested
+            // ShowDialog loop and check that the entire click stack unwinds.
+            var click=Dispatcher.InvokeAsync(held.ClickPrivateCapture);
+            await PlaybackProbe.Wait(()=>held.ConfirmingCapture&&System.Windows.Interop.ComponentDispatcher.IsThreadModal,
+                "private capture is awaiting a decision");
+            BossHide();
+            await PlaybackProbe.Wait(()=>click.Task.IsCompleted,"boss hide returns the private capture click");
+            await click.Task;
+            PlaybackProbe.Require(!System.Windows.Interop.ComponentDispatcher.IsThreadModal&&bossHidden&&
+                held.Released&&state.Captures.Count==shots,"no nested decision or capture survives boss hide");
+            RestorePrivacy();
+            await PlaybackProbe.Wait(()=>player?.CanSwitch==true,"private player restored after cancelling capture");
+            await player!.VerifyHeld(player.ResumeTarget);
+        }
     }
 
     // Opt-in only. Device-level session detection is a separate VerifySilence check.
@@ -523,6 +616,7 @@ internal sealed partial class Shell
 
 public sealed partial class PlayerWindow
 {
+    internal void FlushProbe()=>Sample(true);
     internal double ResumeTarget=>_start;
     internal bool RefusedContent=>!_opening&&!_loaded&&_ui.Elapsed.Text=="无法播放"&&_ui.Notice.Text.Contains("内容已变化");
     internal bool CanSwitch=>_loaded&&_seekTarget==null&&_hasVideo;
@@ -530,6 +624,21 @@ public sealed partial class PlayerWindow
     internal bool NormalRunning=>CanSwitch&&!Core.Flag("pause")&&Core.Number("aid")>0;
     internal bool Released=>_closed&&_mpv==null;
     internal void ClickMini()=>_ui.MiniButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    internal bool ConfirmingCapture=>_ui.OwnedWindows.OfType<Window>().Any(w=>w.IsVisible);
+    internal void ClickPrivateCapture()=>_ui.CaptureButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    internal async Task VerifyFramePlay(bool forward)
+    {
+        await PlaybackProbe.Wait(()=>!FramePositionPending&&_holdForReturn,"held player ready for frame selection");
+        var before=Position;
+        (forward?_ui.NextFrameButton:_ui.PrevFrameButton).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await PlaybackProbe.Wait(()=>_inspection.Active&&!FrameStepPending&&(forward?Position>before:Position<before),
+            $"frame settled, forward={forward}");
+        PlaybackProbe.Require(Core.Flag("pause")&&Core.Get("aid")=="no","inspection keeps audio disabled");
+        var selected=Position;
+        _ui.PlayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await PlaybackProbe.Wait(()=>!_holdForReturn&&NormalRunning&&Position>selected+.2,
+            "first explicit play after inspection selects audio and advances");
+    }
     internal async Task VerifyPrivateSubtitle(string path,bool select)
     {
         await PlaybackProbe.Wait(()=>_handoff==null&&_subReplies==0&&_pendingSubs.Count==0,"subtitle discovery complete");
@@ -570,6 +679,28 @@ public sealed partial class PlayerWindow
         PlaybackProbe.Require(_hasVideo && Core.Number("vid") > 0 && Core.Number("aid") > 0 &&
             Math.Abs(_duration - 30) < .2 && Core.Number("time-pos") < start + 4,
             "video and audio selected at expected resume position");
+    }
+
+    internal async Task VerifyMinimizeDuringClick()
+    {
+        var original=_prefs.PauseMin;
+        _prefs.PauseMin=true;
+        try{
+            // The single click is waiting for a possible second click. The
+            // minimize action must supersede it, even on an immediate restore.
+            foreach(bool restoreEarly in new[]{false,true}){
+                _mouseTimer.Start();
+                _ui.MinButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                PlaybackProbe.Require(WindowState==WindowState.Minimized&&!_mouseTimer.IsEnabled,
+                    "minimize cancels delayed click from playing or paused state");
+                if(restoreEarly)WindowState=WindowState.Normal;
+                await Task.Delay(_mouseTimer.Interval+TimeSpan.FromMilliseconds(100));
+                PlaybackProbe.Require(Core.Flag("pause")&&_paused,"stale click never resumes playback");
+                WindowState=WindowState.Normal;
+            }
+            TogglePause();
+            await PlaybackProbe.Wait(()=>NormalRunning,"explicit play works after minimizing");
+        }finally{_prefs.PauseMin=original;}
     }
 
     internal async Task VerifyRefusedNext(string secondId)
@@ -636,7 +767,13 @@ public sealed partial class PlayerWindow
         Click(_ui.CaptureOptionsButton);
         var pair=_ui.Options.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="两种都保存");
         await PlaybackProbe.Wait(()=>pair.IsVisible,"capture menu is laid out");
-        Click(pair);
+        bool published=false;
+        void Recorded(PlayerCapture _)=>published=true;
+        Captured+=Recorded;
+        try{
+            Click(pair);
+            PlaybackProbe.Require(!published,"pair returns to the input dispatcher before PNG publication");
+        }finally{Captured-=Recorded;}
         await PlaybackProbe.Wait(()=>_ui.CaptureThumb.IsVisible&&_ui.ThumbImage.Source!=null,
             "capture menu publishes a preview thumbnail");
         Click(_ui.CaptureThumb);

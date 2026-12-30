@@ -11,6 +11,7 @@ internal static class CaptureSessionChecks
         var root=Directory.CreateTempSubdirectory("CaptureSession-");
         try{
             await Requests(root.FullName,check);
+            await DelayedEncoding(root.FullName,check);
             await Publishing(root.FullName,check);
             await RetryAndPreview(root.FullName,check);
         }finally{root.Delete(true);}
@@ -28,7 +29,7 @@ internal static class CaptureSessionChecks
             writes++;
             requested=mode;
             File.WriteAllText(path,"clean");
-            return (4,true,false);
+            return Task.FromResult((4d,true,false));
         });
         bool Confirm(bool copy){prompts++;askedCopy=copy;return allow;}
         void Copy(string path){copies++;copied=path;content=File.ReadAllText(path);}
@@ -72,34 +73,65 @@ internal static class CaptureSessionChecks
             copied=path;
             File.WriteAllText(path,"old");
             session.Cancel();
-            return (3,true,false);
+            return Task.FromResult((3d,true,false));
         }};
         check((await Take(stale)).Count==0&&!File.Exists(copied)&&registrations==2,"cancelled write discarded before publish");
     }
 
-    static (double,bool,bool) Pair(CaptureMode mode,string plain,string captioned)
+    static async Task DelayedEncoding(string root,Action<bool,string> check)
+    {
+        int registrations=0,writes=0,copies=0,notices=0;
+        var session=new CaptureSession(root,false,_=>registrations++,_=>notices++);
+        foreach(bool clipboard in new[]{false,true}){
+            using var lifetime=new CancellationTokenSource();
+            var done=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            string pending="";
+            var before=writes;
+            CaptureSource source=new(Item,lifetime.Token,()=>true,async (_,plain,_)=>{
+                writes++;
+                pending=plain;
+                File.WriteAllText(plain,"encoding");
+                await done.Task;
+                return (4,true,false);
+            });
+            Task<IReadOnlyList<PlayerCapture>> Take()=>session.TakeAsync(
+                source,CaptureMode.Clean,clipboard,_=>true,_=>copies++);
+            var first=Take();
+            check(!first.IsCompleted&&File.Exists(pending)&&writes==before+1,"encoder returns control before publication");
+            check((await Take()).Count==0&&writes==before+1,"no second encode while native writer is active");
+            if(clipboard)session.Cancel();else lifetime.Cancel();
+            check(File.Exists(pending),"staging path belongs to encoder until completion");
+            done.SetResult();
+            check((await first).Count==0&&!File.Exists(pending)&&registrations==0&&copies==0&&notices==0,
+                "retired encoder cleans staging without a late registration, copy or toast");
+        }
+        var next=await session.TakeAsync(new(Item,default,()=>true,Pair),CaptureMode.Both,false,_=>true,_=>{});
+        check(next.Count==2&&registrations==2,"a fresh request can publish after cancellation");
+    }
+
+    static Task<(double,bool,bool)> Pair(CaptureMode mode,string plain,string captioned)
     {
         File.WriteAllText(plain,"clean");
         File.WriteAllText(captioned,"subs");
-        return (7,true,true);
+        return Task.FromResult((7d,true,true));
     }
 
     static async Task Publishing(string root,Action<bool,string> check)
     {
         string folder=Path.Combine(root,"publish");
         var stamp=new DateTime(2026,1,1);
-        CaptureBatch Publish()=>CaptureFiles.Write(Item,folder,CaptureMode.Both,Pair,null,default,stamp);
-        var batch=Publish();
+        Task<CaptureBatch> Publish()=>CaptureFiles.WriteAsync(Item,folder,CaptureMode.Both,Pair,null,default,stamp);
+        var batch=await Publish();
         check(batch.Saved is [{Subtitles:false,Position:7},{Subtitles:true,Position:7}]&&!batch.Incomplete,"pair published with common origin");
         var clean=batch.Saved[0].Path;
         var captioned=batch.Saved[1].Path;
         File.WriteAllText(clean,"original");
-        try {Publish();check(false,"expected name conflict");}
+        try {await Publish();check(false,"expected name conflict");}
         catch(IOException){}
         check(File.ReadAllText(clean)=="original"&&Directory.GetFiles(folder).Length==2,"first collision never overwrites or leaks staging files");
         File.Delete(clean);
         File.WriteAllText(captioned,"existing");
-        var partial=Publish();
+        var partial=await Publish();
         check(partial.Incomplete&&partial.Saved is [{Subtitles:false}]&&File.ReadAllText(clean)=="clean"
             &&File.ReadAllText(captioned)=="existing"&&Directory.GetFiles(folder).Length==2,"second collision retains both the user's original and the new clean image");
         check(Path.GetFileName(CaptureFiles.Folder(root,Item with {Title="CON"}))=="_CON"

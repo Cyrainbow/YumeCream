@@ -12,6 +12,10 @@ public partial class LibraryState
 {
     public List<FolderBinding> FolderRules { get;set; }=[];
     public HashSet<string> IgnoredPaths { get;set; }=[];
+    // Runtime evidence only. Overlapping opens during handoff each own a
+    // registration; no handle or availability override is written to disk.
+    internal readonly record struct ReadVersion(MediaFile File,string Id,string Path,long Size,string Fingerprint);
+    internal readonly List<ReadVersion> OpenReads=[];
 }
 
 public sealed class LibraryScan
@@ -39,7 +43,7 @@ public sealed class LibraryScan
     }
 }
 internal sealed record ScanEntry(string Path,long Size=0,long Stamp=0,string Fingerprint="",string Error="",
-    ParsedName? Parsed=null,bool SeasonInName=false,bool RetryName=false);
+    ParsedName? Parsed=null,bool SeasonInName=false,bool RetryName=false,bool RetryRead=false);
 
 public static partial class LibraryScanner
 {
@@ -47,13 +51,16 @@ public static partial class LibraryScanner
     const string Missing="本地视频文件不存在";
     internal static string Canonical(string path)=>FolderBindings.Canonical(path);
     internal static bool SameFolder(string left,string right)=>Paths.Equals(FolderBindings.Key(left),FolderBindings.Key(right));
-    static bool Under(string path,string root)
+    internal static bool Under(string path,string root)
     {
         path=FolderBindings.Key(path);root=FolderBindings.Key(root);
         return Paths.Equals(path,root)||path.StartsWith(
             Path.EndsInDirectorySeparator(root)?root:root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
     }
     static bool IoFailure(Exception e)=>e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+    const string BusyFile="文件正在写入或占用中";
+    static bool StaleLock(LibraryState state,MediaFile file,string error)=>
+        error==BusyFile&&file.Problem==""&&MediaContent.IsOpen(state,file);
     static string Explain(Exception e,string path)
     {
         if(e is UnauthorizedAccessException)return "无访问权限";
@@ -61,7 +68,7 @@ public static partial class LibraryScanner
             return "存储设备或共享目录未连接";
         if(e is FileNotFoundException or DirectoryNotFoundException)
             return Directory.Exists(Path.GetPathRoot(path))?Missing:"存储设备或共享目录未连接";
-        if((e.HResult&0xffff) is 32 or 33)return "文件正在写入或占用中";
+        if((e.HResult&0xffff) is 32 or 33)return BusyFile;
         return "暂时无法读取文件";
     }
     static IEnumerable<MediaFile> Files(LibraryState state)=>state.Seasons.SelectMany(s=>s.Episodes).SelectMany(e=>e.Files);
@@ -130,7 +137,7 @@ public static partial class LibraryScanner
     // Stage both sets of results first so a cancelled scan cannot partly modify the library.
     public static async Task<LibraryScan> RescanAsync(LibraryState state,CancellationToken cancellationToken=default)
     {
-        var scan=await ScanAsync(state,state.Roots.ToArray(),cancellationToken);
+        var scan=await ScanAsync(state,state.Roots.ToArray(),MediaNames.Parse,cancellationToken,discovery:true);
         await ProbeFilesAsync(state,scan,cancellationToken);
         return scan;
     }
@@ -158,6 +165,7 @@ public static partial class LibraryScanner
                 if(!live.Contains(file)||file.Path!=entry.Path||file.ModifiedTicks!=entry.Stamp||
                     file.Fingerprint!=entry.Fingerprint||file.Problem!=entry.Error)continue;
                 var problem=claims.Conflicted(file.Path)?MediaPathClaims.Problem:results[i]??"存储设备响应超时";
+                if(StaleLock(state,file,problem))continue;
                 if(scan!=null)scan.Entries.TryAdd(entry.Path,problem==""&&names?[i] is {} parsed?parsed:entry with{Error=problem});
                 else if(file.Problem!=problem){c.Set(file.Problem,problem,p=>file.Problem=p);changed++;}
             }
@@ -217,7 +225,8 @@ public static partial class LibraryScanner
     internal delegate ParsedName ParseName(string path,out bool seasonInName);
     readonly record struct KnownFile(ScanEntry Entry,string Id,string Problem);
     internal static async Task<LibraryScan> ScanAsync(LibraryState state,string[] paths,ParseName parse,
-        CancellationToken cancellationToken=default,bool allowCached=false,Dictionary<string,ScanEntry>? reviewedNames=null)
+        CancellationToken cancellationToken=default,bool allowCached=false,Dictionary<string,ScanEntry>? reviewedNames=null,
+        bool discovery=false)
     {
         List<string>? pending=null;
         var known=Files(state).Where(f=>!string.IsNullOrWhiteSpace(f.Path)).GroupBy(f=>FolderBindings.Key(f.Path),Paths)
@@ -247,7 +256,7 @@ public static partial class LibraryScanner
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(ct);
             var localStop=stop.Token;
             long updated=Environment.TickCount64;
-            var work=Task.Run(()=>ScanRoot(Canonical(path),known,ignored,bindings,verify,allowCached,parse,localStop,()=>Interlocked.Exchange(ref updated,Environment.TickCount64)),ct);
+            var work=Task.Run(()=>ScanRoot(Canonical(path),known,ignored,bindings,verify,allowCached,discovery,parse,localStop,()=>Interlocked.Exchange(ref updated,Environment.TickCount64)),ct);
             while(!work.IsCompleted){
                 await Task.WhenAny(work,Task.Delay(500,ct)).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
@@ -318,7 +327,7 @@ public static partial class LibraryScanner
     }
 
     static LibraryScan ScanRoot(string path,Dictionary<string,KnownFile> known,HashSet<string> ignored,
-        HashSet<string> bindings,HashSet<string> verify,bool allowCached,ParseName parse,CancellationToken ct,Action heartbeat)
+        HashSet<string> bindings,HashSet<string> verify,bool allowCached,bool discovery,ParseName parse,CancellationToken ct,Action heartbeat)
     {
         var scan=new LibraryScan();
         var errors=new Dictionary<string,string>(FolderBindings.Comparer);
@@ -335,16 +344,16 @@ public static partial class LibraryScanner
             try{
                 var info=new FileInfo(file);
                 long size=info.Length,stamp=info.LastWriteTimeUtc.Ticks;
-                if(size==0){scan.Entries[file]=new(file,Error:"文件尚未写入完成");return;}
+                if(size==0){scan.Entries[file]=new(file,Error:"文件尚未写入完成",RetryRead:true);return;}
                 var old=known.TryGetValue(file,out var prior)?prior.Entry:null;
                 bool cached=old is {RetryName:false}&&!scan.ExplicitFiles.Contains(file)&&old.Size==size&&old.Stamp==stamp&&old.Fingerprint!="";
-                if(allowCached&&cached&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
+                if(allowCached&&cached&&prior.Problem==""&&!verify.Contains(file)){scan.Entries[file]=old!;return;}
                 using var input=MediaContent.Read(file);
-                if(input.Length!=size){scan.Entries[file]=new(file,Error:"文件仍在写入");return;}
+                if(input.Length!=size){scan.Entries[file]=new(file,Error:"文件仍在写入",RetryRead:true);return;}
                 var hash=MediaContent.Sample(input,size);
                 info.Refresh();
                 if(input.Length!=size||info.LastWriteTimeUtc.Ticks!=stamp){
-                    scan.Entries[file]=new(file,Error:"文件仍在写入");return;
+                    scan.Entries[file]=new(file,Error:"文件仍在写入",RetryRead:true);return;
                 }
                 // A restored cut can have the current cut's length and timestamp.
                 // Retain the no-write fast path when the content also matches.
@@ -360,12 +369,17 @@ public static partial class LibraryScanner
                 // A full parse can still identify an asset after a fast-filter timeout.
                 if(autoDiscovery&&entry.Parsed?.Kind is "菜单" or "OVA 菜单" or "CD")return;
                 scan.Entries[file]=entry;
-            }catch(Exception e)when(IoFailure(e)){scan.Entries[file]=new(file,Error:Explain(e,file));}
+            }catch(Exception e)when(IoFailure(e)){
+                var error=Explain(e,file);
+                scan.Entries[file]=new(file,Error:error,RetryRead:error==BusyFile);
+            }
             finally{heartbeat();}
         }
         try{
             if(!File.GetAttributes(path).HasFlag(FileAttributes.Directory)){
-                scan.ExplicitFiles.Add(path);
+                // A saved directory can later be replaced by a video. Only a
+                // user-selected file may override an intentional detach.
+                if(!discovery)scan.ExplicitFiles.Add(path);
                 ProcessFile(path);
                 return scan;
             }
@@ -605,11 +619,13 @@ public static partial class LibraryScanner
             if(f.Path==""||!scan.Entries.TryGetValue(f.Path,out var entry)){
                 if(scan.OriginalChecks?.TryGetValue(MediaContent.Of(f),out var check)==true&&
                     check.FileId==f.Id&&check.Stamp==f.ModifiedTicks&&check.Before==f.Problem){
+                    if(StaleLock(state,f,check.After))continue;
                     if(check.After==Missing)(verifiedMissing??=[]).Add(f);
                     changes.Set(f.Problem,check.After,p=>f.Problem=p);
                 }
                 continue;
             }
+            if(StaleLock(state,f,entry.Error))continue;
             if(ignored.Contains(entry.Path)){
                 // Observe the confirmed cut, but never silently attach another
                 // version at this protected path, even if the old bytes return.
@@ -860,7 +876,7 @@ public static partial class LibraryScanner
     static Episode FindEpisode(Season season,string kind,double number,MediaChanges changes,bool isolate=false)
     {
         if(!isolate && season.Episodes.FirstOrDefault(e=>e.Kind==kind&&e.Number==number&&
-           (e.Files.Count==0||e.Files.Any(f=>!f.Pending))) is { } ep)return ep;
+           EpisodeAssignment.AcceptsVersions(e)) is { } ep)return ep;
         var added=new Episode{Kind=kind,Number=number};
         changes.Add(season.Episodes,added);
         return added;

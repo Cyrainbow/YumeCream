@@ -23,13 +23,15 @@ internal sealed class SeekPreview : IDisposable
         try
         {
             using var p=new MpvClient(0,true,true,true);
-            bool WaitRestart()
+            bool WaitRestart(int? target=null)
             {
                 var until=Environment.TickCount64+4500;
                 while(!cancel.IsCancellationRequested && Environment.TickCount64<until)
                 {
+                    if(target!=null&&_requests.Reader.TryPeek(out _))return false;
                     var m=p.Next(.04);
-                    if(m.Id==MpvClient.Event.Restart) return true;
+                    if(m.Id==MpvClient.Event.Restart&&!p.Flag("seeking"))
+                        return target==null||Math.Abs(p.Number("time-pos",-1)-target.Value)<1;
                     if(m.Id is MpvClient.Event.EndFile or MpvClient.Event.Shutdown)break;
                 }
                 return false;
@@ -40,7 +42,9 @@ internal sealed class SeekPreview : IDisposable
             {
                 await Task.Delay(115,cancel);
                 if(_requests.Reader.TryPeek(out _))continue;
-                if (p.Command("seek",second.ToString(),"absolute+keyframes")<0 || !WaitRestart())continue;
+                // Decode on the preview worker only. A keyframe can be a minute
+                // away from the label. Never publish a superseded or distant frame.
+                if (p.Command("seek",MpvClient.F(second),"absolute+exact")<0 || !WaitRestart(second))continue;
                 if(cancel.IsCancellationRequested || _requests.Reader.TryPeek(out _))continue;
                 if(p.Command("screenshot-to-file",temp,"video")>=0)
                 {

@@ -15,6 +15,23 @@ internal static class EpisodeAssignment
     sealed record Route(Season Source,Episode From,MediaFile File,Episode To);
     sealed record Result(Episode Episode,bool Watched,string Preferred);
 
+    // An unconfirmed download has its own provisional episode. Overwriting
+    // it archives the cut, but does not turn that placeholder into a second
+    // confirmed destination. Keep genuine empty slots and manual detaches.
+    internal static bool AcceptsVersions(Episode episode)=>
+        episode.Files.Count!=0?episode.Files.Any(f=>!f.Pending):
+        episode.DetachedVersions is not {Count:>0} versions||
+        versions.Any(v=>!v.File.Pending||v.File.Overwritten==null);
+
+    internal static Episode? UniqueSlot(IEnumerable<Episode> matches)
+    {
+        using var iterator=matches.GetEnumerator();
+        if(!iterator.MoveNext())return null;
+        var first=iterator.Current;
+        if(iterator.MoveNext())throw new InvalidOperationException("这个集号对应多个剧集，请先核对归属。");
+        return first;
+    }
+
     internal static Dictionary<MediaFile,Episode> Apply(LibraryState state,Season destination,
         IEnumerable<Request> plan,MediaChanges changes,CancellationToken cancellation=default)
     {
@@ -103,7 +120,7 @@ internal static class EpisodeAssignment
     {
         // Pending-only episodes must not absorb unrelated confirmed files.
         ValidateEpisodes(dest);
-        var slots=dest.Episodes.Where(e=>e.Files.Count==0||e.Files.Any(f=>!f.Pending))
+        var slots=dest.Episodes.Where(AcceptsVersions)
             .ToLookup(e=>(e.Kind,e.Number));
         var targets=new Dictionary<(string,double),Episode>();
         var ids=dest.Episodes.SelectMany(Watch.AllVersions).Select(f=>f.Id).ToHashSet();
@@ -122,9 +139,7 @@ internal static class EpisodeAssignment
                     throw new InvalidOperationException("视频版本标识重复或缺失，未调整文件归属。");
                 var key=(request.Kind,request.Number);
                 if(!targets.TryGetValue(key,out var to)){
-                    var matches=slots[key].Take(2).ToArray();
-                    if(matches.Length>1)throw new InvalidOperationException("这个集号对应多个剧集，请先核对归属。");
-                    targets.Add(key,to=matches.FirstOrDefault()??new Episode{Number=key.Number,Kind=key.Kind});
+                    targets.Add(key,to=UniqueSlot(slots[key])??new Episode{Number=key.Number,Kind=key.Kind});
                 }
                 routes.Add(new(source,from,file,to));
             }

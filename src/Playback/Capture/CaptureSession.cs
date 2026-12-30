@@ -68,7 +68,7 @@ internal sealed class CaptureSession(string root,bool privacy,Action<PlayerCaptu
             }
             if(clipboard && mode==CaptureMode.Both)mode=CaptureMode.Clean;
             var folder=clipboard?Path.GetTempPath():CaptureFiles.Folder(root,source.Item);
-            var batch=CaptureFiles.Write(source.Item,folder,mode,source.Write,clipboard?copy:null,cancel);
+            var batch=await CaptureFiles.WriteAsync(source.Item,folder,mode,source.Write,clipboard?copy:null,cancel);
             bool fallback=mode!=CaptureMode.Clean && !batch.Captioned;
             if(clipboard){
                 if(!cancel.IsCancellationRequested)notify(fallback?"没有可用字幕，已复制原画":"已复制画面");

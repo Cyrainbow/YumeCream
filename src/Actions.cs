@@ -140,7 +140,14 @@ internal sealed partial class Shell
         dlg.ShowDialog();
     }
     (Season Season,TextBox Editor,SharpText Status)? currentReview;
+    bool ReviewActive(Season season,TextBox editor,SharpText status)
+    {
+        if(currentReview?.Editor==editor&&currentReview?.Season==season&&writes.Owns(season))return true;
+        status.Text="评价页已更新，请重新打开详情。";
+        return false;
+    }
     void CommitReview(Season s,TextBox text,SharpText status){
+        if(!ReviewActive(s,text,status))return;
         var model=new ReviewViewModel(s,SaveSoon,FlushEdits);
         if(model.Commit(text.Text)){status.Text="评价已保存";return;}
         status.Text="未能写入，草稿已留在窗口中";
@@ -156,7 +163,10 @@ internal sealed partial class Shell
         var text=Field(model.Text);text.AcceptsReturn=true;text.TextWrapping=TextWrapping.Wrap;text.VerticalContentAlignment=VerticalAlignment.Top;text.Height=Math.Clamp(viewHeight-480,106,260);text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
         var status=Txt(draft?(writes.Pending(s)?"草稿尚未写入":"已恢复草稿"):s.ReviewUtc==default?"写下你对这一季的感想":s.ReviewUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),13,"Muted");
         currentReview=(s,text,status);
-        text.TextChanged+=(_,_)=>{model.Edit(text.Text);status.Text="正在保存草稿…";};
+        text.TextChanged+=(_,_)=>{
+            if(!ReviewActive(s,text,status))return;
+            model.Edit(text.Text);status.Text="正在保存草稿…";
+        };
         text.PreviewKeyDown+=(_,e)=>{
             if(e.Key!=Key.S||Keyboard.Modifiers!=ModifierKeys.Control)return;
             e.Handled=true;

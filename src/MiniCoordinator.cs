@@ -49,6 +49,7 @@ internal sealed partial class Shell
         var point=owner!=null?previousPlayer:new PlaybackPoint(request.Index,
             request.StartSeconds??request.Items[request.Index].ResumeSeconds,true,request.Rate,"",
             track.SubtitleHidden,track.Delay,prefs.AutoNext,prefs.Software,[],request.Items[request.Index].Id,Guid.NewGuid().ToString("N"));
+        int launchIntent=navigation.Intent;
         switchingPlayer=true;
         try{await closingPlayer;}
         finally{switchingPlayer=false;}
@@ -57,10 +58,14 @@ internal sealed partial class Shell
             Show();Toast("没有成功交接，播放已暂停。请检查本地存储。");
             return;
         }
+        // A hide followed by show invalidates the original play intent even
+        // before there is a child to receive either command.
+        if(launchIntent!=navigation.Intent&&!miniOptions.ResumeOnShow)point=point with{Playing=false};
         using var handoff=new MiniHandoff(request.Items,point,request.Private,report,acquire);
         EnsureTray();
         Hide();
         string action="error";
+        string returnMode="pause";
         string? openError=null;
         try{
             var session=mini=new MiniSession();
@@ -94,6 +99,7 @@ internal sealed partial class Shell
                 if(handoff.Receive(msg,Environment.TickCount64,bossHidden))_=OpenAsync();
             }
             action=await session.ListenAsync(Receive);
+            if(action=="return")returnMode=session.ReturnMode(miniOptions);
             if(openError!=null)action="error";
             if(handoff.SaveFailed&&!ending)Toast("部分观看进度未保存，请检查存储空间。");
         }
@@ -116,7 +122,7 @@ internal sealed partial class Shell
                     if(!loaded.Loaded)throw new InvalidOperationException();
                 }
                 if(!pref.ToTray)RemoveTray();
-                reopen(handoff.Point,miniOptions.ReturnMode);
+                reopen(handoff.Point,returnMode);
                 if(player!=null)return;
             }catch(Exception){ /* Remain paused if the original file disappeared. */ }
             action="error";

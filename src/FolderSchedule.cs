@@ -3,7 +3,7 @@ using System.Windows.Threading;
 namespace AnimeDesk;
 
 // One subscription set per profile. All decisions run on the dispatcher.
-// FolderMonitor already discards late events from replaced watcher sets.
+// FolderMonitor discards late events from replaced subscriptions.
 internal sealed class FolderSchedule : IDisposable
 {
     readonly DispatcherTimer debounce=new(){Interval=TimeSpan.FromSeconds(4)};
@@ -31,7 +31,11 @@ internal sealed class FolderSchedule : IDisposable
 
     internal void Start()
     {
-        if(!disposed)periodic.Start();
+        if(disposed)return;
+        periodic.Start();
+        // Start before the first import. A failed save must not turn off
+        // monitoring for folders already configured in this profile.
+        Reset();
     }
     internal void Reset()
     {
@@ -39,6 +43,12 @@ internal sealed class FolderSchedule : IDisposable
         if(!prefs.WatchFolders||roots().Count==0){
             dirty=false;debounce.Stop();monitor.Stop();
         }else _=monitor.Reset(roots().ToArray());
+    }
+
+    internal void RetryWrites(string[] paths,bool full)
+    {
+        if(!disposed&&prefs.WatchFolders&&roots().Count>0)
+            _=monitor.RetryWrites(paths,full,()=>visible()||prefs.BackgroundScan);
     }
 
     void MaintenanceDue(object? sender,EventArgs args)
@@ -64,6 +74,7 @@ internal sealed class FolderSchedule : IDisposable
         if(busy()){Queue();return;}
         if(!visible()&&!prefs.BackgroundScan)return;
         dirty=false;
+        Reset();
         scan(roots().ToArray());
     }
 

@@ -4,8 +4,8 @@ namespace AnimeDesk;
 
 internal enum CaptureMode { Clean, Subtitles, Both }
 
-// Synchronous by design. Only the owner thread may borrow the current decoder.
-internal delegate (double Position,bool Clean,bool Subtitles) CaptureWriter(
+// Start on the decoder owner thread. Publish only after encoding has finished.
+internal delegate Task<(double Position,bool Clean,bool Subtitles)> CaptureWriter(
     CaptureMode mode,string plain,string captioned);
 
 // Only the frame source can vouch for a completed first PNG. A non-empty
@@ -34,7 +34,7 @@ internal static class CaptureFiles
             ? "_"+clean : clean;
     }
 
-    internal static CaptureBatch Write(PlayerItem item,string folder,CaptureMode mode,
+    internal static async Task<CaptureBatch> WriteAsync(PlayerItem item,string folder,CaptureMode mode,
         CaptureWriter write,Action<string>? copy,CancellationToken cancel,DateTime? timestamp=null)
     {
         cancel.ThrowIfCancellationRequested();
@@ -44,7 +44,7 @@ internal static class CaptureFiles
         try {
             bool incomplete=false;
             (double Position,bool Clean,bool Subtitles) frame;
-            try { frame=write(mode,plain,captioned); }
+            try { frame=await write(mode,plain,captioned); }
             catch(CaptionWriteFailed e) when(mode==CaptureMode.Both){
                 frame=(e.Position,true,false);
                 incomplete=true;

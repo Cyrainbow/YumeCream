@@ -134,10 +134,7 @@ internal static class FrameInspectionChecks
         var failures=new List<string>();
         int perPlayer=0;
         foreach(bool mini in new[]{false,true})
-        foreach(int fps in new[]{12,24,25,30,60})
-        foreach(double rate in new[]{.25,1,1.25,2,4})
-        foreach(int wall in new[]{60,900})
-        foreach(string mode in new[]{"aligned","video","delayed","jitter"}){
+        foreach(var (fps,rate,wall,mode) in Cases()){
             if(!mini)perPlayer++;
             var file=new MediaFile{Path="clock.mkv"};
             var episode=new Episode{Number=1,Kind="正片",Files=[file]};
@@ -157,6 +154,8 @@ internal static class FrameInspectionChecks
                 ms=Math.Min(wall*1000,ms+(mode switch{"aligned"=>1000,"jitter"=>samples%2==1?860:1010,_=>910}));
                 double time=ms/1000d;
                 double pos=mode is "aligned" or "video"?time*rate:Math.Floor(time*rate*fps+.00001)/fps;
+                // Nominal 24 fps, but only one timestamp every four seconds in the middle.
+                if(mode=="mixed"&&time is >=12 and <48)pos=4*Math.Floor(time/4);
                 if(mini){
                     small.Receive(new("progress",0,pos,duration,true,Speed:rate),1000+ms,false,out var update);
                     if(update!=null)recorder.Report(update);
@@ -173,6 +172,20 @@ internal static class FrameInspectionChecks
         }
         Console.WriteLine($"Continuous playback timing: normal={perPlayer-failures.Count(s=>s.StartsWith("normal"))}/{perPlayer}, mini={perPlayer-failures.Count(s=>s.StartsWith("mini"))}/{perPlayer}");
         check(failures.Count==0,string.Join(", ",failures.Take(4)));
+
+        static IEnumerable<(int fps,double rate,int wall,string mode)> Cases()
+        {
+            foreach(int fps in new[]{12,24,25,30,60})
+            foreach(double rate in new[]{.25,1,1.25,2,4})
+            foreach(int wall in new[]{60,900})
+            foreach(string mode in new[]{"aligned","video","delayed","jitter"})
+                yield return (fps,rate,wall,mode);
+            yield return (24,1,64,"mixed");
+            foreach(int fps in new[]{1,2,8})
+            foreach(double rate in new[]{.25,1})
+            foreach(string mode in new[]{"delayed","jitter"})
+                yield return (fps,rate,68,mode);
+        }
     }
 
     static void TimingBoundaries(Action<bool,string> check)
@@ -212,6 +225,46 @@ internal static class FrameInspectionChecks
         small.Receive(new("progress",0,.98,100,true),2400,false,out var resume);
         small.Receive(new("return",0,2.02,100,false),3400,false,out var handoff);
         check(hide is {Elapsed:.96}&&resume is {Elapsed:0}&&handoff is {Elapsed:1},"hidden mini discards skew and paused drift");
+        timeline.Reset();
+        check(Sample(1,0)==0&&Sample(2,0)==0&&Sample(3,0)==0&&Sample(4,4)==4,
+            "repeated frames earn nothing until the next timestamp confirms playback");
+        check(Sample(5,4)==0&&Sample(6,4)==0&&Sample(7,5)==1&&Near(Sample(8,6.04),1),
+            "a stall with ordinary playback afterwards is not a sparse interval");
+        timeline.Reset();
+        check(Sample(.91,0)==0&&Sample(1.82,1)==1&&Sample(2.73,2,pause:true)==1,
+            "stopping between sparse frames retains the full confirmed interval");
+        timeline.Reset();
+        Sample(1,0);
+        Sample(2,0);
+        check(Sample(3,8)==0&&Sample(4,9)==1,"discontinuous leap after repeated positions is not credited");
+        timeline.Reset();
+        Sample(1,0);
+        Sample(2,0,pause:true);
+        check(Sample(3,0)==0&&Sample(4,4)==0,"pause cancels unconfirmed time");
+        timeline.Reset();
+        Sample(1,0);
+        timeline.BeginPreview(1);
+        timeline.EndPreview(2);
+        check(Sample(3,2)==0,"preview cancels an unconfirmed gap");
+        timeline.Reset();
+        Sample(1,0);
+        check(Sample(2,4,2)==0,"rate change cancels an unconfirmed gap");
+        timeline.Reset();
+        for(int i=1;i<30;i++)Sample(i,0);
+        check(Sample(30,30)==0,"very long stalls cannot accumulate unbounded time");
+        timeline.Reset();
+        for(int i=1;i<9;i++)Sample(i,0);
+        check(Sample(9,3)==0&&Sample(10,4)==1,"an expired wait cannot restart on the same frozen timestamp");
+        small.Receive(new("loaded",0,0,100,true),4000,false,out _);
+        small.Receive(new("progress",0,0,100,true),5000,false,out _);
+        small.Receive(new("seek",0,2,100,true),6000,false,out var jumped);
+        small.Receive(new("progress",0,3,100,true),7000,false,out var resumed);
+        check(jumped is {Elapsed:0,From:2,Flush:false}&&resumed is {Elapsed:1,From:2},
+            "mini seek even to an expected timestamp earns no time and respects the checkpoint cadence");
+        small.Receive(new("seek",0,6,100,true),8200,false,out var due);
+        small.Receive(new("seek",0,8,100,false),8300,false,out var pausedSeek);
+        check(due is {Elapsed:0,Flush:true}&&pausedSeek is {Elapsed:0,Flush:true},
+            "a due or paused mini seek still saves the selected position");
         var cut=new MediaFile();
         var ep=new Episode{Files=[cut]};
         var season=new Season{Episodes=[ep]};

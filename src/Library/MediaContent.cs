@@ -14,6 +14,34 @@ internal readonly record struct MediaContent(string Path,long Size,string Finger
     internal bool Matches(string sample,long length)=>
         !string.IsNullOrWhiteSpace(Fingerprint)&&Fingerprint==sample&&(Size<=0||Size==length);
 
+    static LibraryState.ReadVersion Version(MediaFile file)=>new(file,file.Id,file.Path,file.Size,file.Fingerprint);
+
+    internal static async Task<IDisposable> OpenForPlaybackAsync(LibraryState state,MediaFile file,CancellationToken token)
+    {
+        var version=Version(file);
+        var handle=await Of(file).AcquireAsync(token);
+        lock(state.OpenReads)state.OpenReads.Add(version);
+        return new ReadLease(state,version,handle);
+    }
+
+    // A completed content check with a live no-write handle supersedes
+    // an older sharing violation. It cannot waive any identity check.
+    internal static bool IsOpen(LibraryState state,MediaFile file)
+    {
+        lock(state.OpenReads)return state.OpenReads.Contains(Version(file));
+    }
+
+    sealed class ReadLease(LibraryState state,LibraryState.ReadVersion version,IDisposable handle):IDisposable
+    {
+        IDisposable? lease=handle;
+        public void Dispose()
+        {
+            if(Interlocked.Exchange(ref lease,null) is not {} active)return;
+            lock(state.OpenReads)state.OpenReads.Remove(version);
+            active.Dispose();
+        }
+    }
+
     internal async Task<IDisposable> AcquireAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

@@ -28,12 +28,98 @@ partial class PlayerWindow
                 if(!player._closed)player.Close();
                 Check(!PlayerPrefs.Read("profile").ScreenshotSubs,"one-time choices did not change the saved default");
                 await CheckPrivateCapture(items);
+                await CheckHoverFrames(video);
+                await CheckIncompleteVideo(video);
+                await CheckWindowReopen(video);
                 Log("PASS CAPTURE");
             }
             catch(Exception ex){Log("FAIL "+ex);result=1;}
             finally{if(!player._closed)player.Close();await player.ClosedTask;app.Shutdown(result);}
         };
         return app.Run(player);
+    }
+
+    static async Task CheckHoverFrames(string video)
+    {
+        var answers=new Dictionary<int,TaskCompletionSource<BitmapImage>>();
+        foreach(int second in new[]{1,3})answers[second]=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preview=new SeekPreview(video,(second,img)=>answers[second].TrySetResult(img));
+        try{
+            foreach(var (second,result) in answers){
+                preview.At(second);
+                var image=await result.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                // Read the actual frame number from the same blocks as CheckPng.
+                var pixels=new byte[image.PixelWidth*image.PixelHeight];
+                new FormatConvertedBitmap(image,PixelFormats.Gray8,null,0).CopyPixels(pixels,image.PixelWidth,0);
+                int frame=0;
+                for(int bit=0;bit<8;bit++)
+                    if(pixels[(188*image.PixelHeight/1080)*image.PixelWidth+(166+bit*100)*image.PixelWidth/1920]>155)
+                        frame|=1<<bit;
+                Check(frame==second*24,$"hover at {second}s shows frame {frame}, not the preceding keyframe");
+            }
+        }finally{await preview.DisposeAsync();}
+    }
+
+    static async Task CheckIncompleteVideo(string video)
+    {
+        var bad=Path.GetFullPath("incomplete.mkv");
+        File.Copy(video,bad);
+        using(var output=File.OpenWrite(bad))output.SetLength(output.Length/2);
+        var queue=new[]{new PlayerItem("cut",bad,"片尾测试","1",0,true),new PlayerItem("full",video,"片尾测试","2")};
+        var player=new PlayerWindow(new(queue,0,Path.GetFullPath("fault-profile"),Path.GetFullPath("shots"),Silent:true));
+        var ended=false;
+        player.Progress+=sample=>ended|=sample.Ended;
+        try{
+            player.Show();
+            await WaitFor(()=>player._loaded&&player.Core.Flag("eof-reached")&&player._paused,"incomplete video stopped early");
+            Check(!ended&&!player._ended&&player._index==0&&player.Position<player._duration-.7,
+                "premature EOF cannot complete or advance an episode");
+            Check(player._ui.Toast.IsVisible&&player._ui.Notice.Text.Contains("提前结束"),"explain premature EOF");
+            player._ui.Toast.Visibility=Visibility.Collapsed;
+            player.TogglePause();
+            Check(player._ui.Toast.IsVisible&&player._ui.Notice.Text.Contains("提前结束")&&player.Core.Flag("pause"),
+                "explicit retry repeats the warning and keeps a readable seek range");
+            player.Jump(.25);
+            await WaitFor(()=>player._seekTarget==null&&player.Position<1&&!player.Core.Flag("eof-reached"),"return from damaged tail");
+            player.TogglePause();
+            await WaitFor(()=>player.Position>1&&!player._paused,"readable part still plays");
+        }finally{player.Close();await player.ClosedTask;}
+    }
+
+    static async Task CheckWindowReopen(string video)
+    {
+        var displays=new List<MonitorRect>();
+        EnumDisplayMonitors(0,0,(handle,_,_,_)=>{
+            var info=new MonitorInfo{cbSize=System.Runtime.InteropServices.Marshal.SizeOf<MonitorInfo>()};
+            if(GetMonitorInfo(handle,ref info))displays.Add(info.Work);
+            return true;
+        },0);
+        Check(displays.Count>0,"desktop has an active monitor");
+        foreach(var area in displays){
+            var profile=Path.GetFullPath($"bounds-{area.Left}-{area.Top}");
+            var request=new PlayerRequest([new PlayerItem("1",video,"定位","1")],0,profile,Path.GetFullPath("shots"),Silent:true,Hold:true);
+            new PlayerPrefs{Width=520,Height=310}.Save(profile);
+            var x=area.Left+55;
+            var y=area.Top+60;
+            for(int cycle=0;cycle<3;cycle++){
+                var player=new PlayerWindow(request);
+                try{
+                    if(cycle==1){
+                        // Deterministically simulate WPF placing the HWND using
+                        // the initial monitor's scale before Loaded.
+                        player.SourceInitialized+=(_,_)=>SetWindowPos(new System.Windows.Interop.WindowInteropHelper(player).Handle,
+                            0,x+97,y+31,0,0,0x15);
+                    }
+                    player.Show();
+                    var handle=new System.Windows.Interop.WindowInteropHelper(player).Handle;
+                    if(cycle==0)SetWindowPos(handle,0,x,y,0,0,0x15);
+                    await WaitFor(()=>player._loaded,"window placement fixture ready");
+                    await Task.Delay(180);
+                    Check(GetWindowRect(handle,out var rect)&&rect.Left==x&&rect.Top==y,
+                        $"physical position survives reopen {cycle}, scale {VisualTreeHelper.GetDpi(player).DpiScaleX}");
+                }finally{player.Close();await player.ClosedTask;}
+            }
+        }
     }
 
     static async Task CheckPrivateCapture(PlayerItem[] items)
@@ -164,8 +250,25 @@ partial class PlayerWindow
         Check(!CanCaptureSubtitles && !Option("带字幕").IsEnabled && !Option("两种都保存").IsEnabled &&
               Option("无字幕").IsEnabled,"subtitle choices disabled on video without tracks");
         Press(Key.Escape);
-        AddSubtitle(Path.Combine(source,"字幕 样例.srt"));
+        var subtitle=Path.GetFullPath("reload.srt");
+        var original=File.ReadAllText(Path.Combine(source,"字幕 样例.srt"));
+        File.WriteAllText(subtitle,original);
+        var stamp=File.GetLastWriteTimeUtc(subtitle);
+        AddSubtitle(subtitle);
         await WaitFor(()=>Core.Get("sub-text").Contains("SRT") && Core.Flag("sub-visibility"),"external SRT selected");
+        File.WriteAllText(subtitle,original.Replace("SRT","NEW"));
+        File.SetLastWriteTimeUtc(subtitle,stamp);
+        AddSubtitle(subtitle);
+        await WaitFor(()=>Core.Get("sub-text").Contains("NEW"),"same-size same-time manual subtitle refresh");
+        File.Delete(subtitle);
+        AddSubtitle(subtitle);
+        Check(_ui.Notice.Text.Contains("无法读取")&&Core.Get("sub-text").Contains("NEW"),
+            "failed manual reload leaves the last working subtitle selected");
+        File.WriteAllText(subtitle,original);
+        AddSubtitle(subtitle);
+        await WaitFor(()=>Core.Get("sub-text").Contains("SRT"),"subtitle refresh can be retried");
+        Check(Tracks(false).Count==1&&Core.Flag("pause")&&Math.Abs(Position-2)<.005,
+            "reload keeps a single track without seeking or resuming");
         ShowControls();
         await Task.Delay(160);
         var clean=(await Save(()=>Click(_ui.CaptureButton),1)).Single();
@@ -260,7 +363,40 @@ partial class PlayerWindow
         SamePicture(CheckPng(withText,48,true));
         Check(!Core.Flag("sub-visibility") && _track.SubtitleHidden && !_prefs.ScreenshotSubs,
             "explicit captioned capture preserved hidden track and default");
-        CheckInterruptedPair();
+        var minimized=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            Check(_frames.Holding,"input can run during a pending pair");
+            PauseForMinimize();
+        },2);
+        SamePicture(CheckPng(minimized[1],48,true));
+        Check(_paused && Core.Flag("pause") && !Core.Flag("sub-visibility") && !_frames.Holding,
+            "a minimize during encoding keeps pause and restores the hidden subtitle track");
+        var beforeJump=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            Jump(4);
+        },2);
+        SamePicture(CheckPng(beforeJump[0],48,false));
+        SamePicture(CheckPng(beforeJump[1],48,true));
+        await WaitFor(()=>!FramePositionPending&&Math.Abs(Position-4)<.005,"a seek after capture still takes effect");
+        Jump(2);
+        await WaitFor(()=>!FramePositionPending&&Math.Abs(Position-2)<.005,"return to the numbered source frame");
+        var beforeStep=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            StepFrame(1);
+        },2);
+        SamePicture(CheckPng(beforeStep[0],48,false));
+        SamePicture(CheckPng(beforeStep[1],48,true));
+        await WaitFor(()=>!FrameStepPending&&Math.Abs(Position-49d/24)<.005,"frame advance follows both snapshots");
+        StepFrame(-1);
+        await WaitFor(()=>!FrameStepPending&&Math.Abs(Position-2)<.005,"step back to the numbered source frame");
+        var beforeVisibility=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            ToggleSub();
+        },2);
+        SamePicture(CheckPng(beforeVisibility[1],48,true));
+        await WaitFor(()=>Core.Flag("sub-visibility")&&!_track.SubtitleHidden,"explicit visibility takes precedence after capture");
+        ToggleSub();
+        await CheckInterruptedPair();
         var countBeforePreview=shots.Count;
         var thumbnail=new TaskCompletionSource<BitmapImage>(TaskCreationOptions.RunContinuationsAsynchronously);
         using(var preview=new SeekPreview(Current.Path,(_,image)=>thumbnail.TrySetResult(image))){
@@ -326,7 +462,7 @@ partial class PlayerWindow
         CheckPng(live[0],expected,false);
         CheckPng(live[1],expected,true,640,810);
         Check(!Core.Flag("pause") && live[0].Position==live[1].Position,"live pair has same timestamp and playback continues");
-        CheckInterruptedPair();
+        await CheckInterruptedPair();
         await WaitFor(()=>_ui.CaptureThumb.IsVisible,"thumbnail during playback");
         int beforePreview=progress.Count;
         Click(_ui.CaptureThumb);
@@ -346,6 +482,12 @@ partial class PlayerWindow
         CheckHit(_ui.CaptureButton);
         Check(!_ui.PrevFrameButton.IsVisible && !_ui.NextFrameButton.IsVisible,
               "always-on capture option keeps frame controls out of playback");
+        var livePause=await Save(()=>{
+            Capture(false,CaptureMode.Both);
+            TogglePause();
+        },2);
+        Check(_paused && Core.Flag("pause") && livePause[0].Position==livePause[1].Position,
+            "a user pause wins over a live pair's earlier resume intent");
         var beforeSwitch=shots.Count;
         Jump(.5);
         Capture(false);
@@ -353,6 +495,15 @@ partial class PlayerWindow
         await WaitFor(()=>_loaded && _index==1 && Position>.25,"second episode started");
         Check(shots.Count==beforeSwitch && !_ui.CaptureThumb.IsVisible && !_ui.ShotViewer.IsVisible,
             "episode change discards pending capture and any stale previews");
+        TogglePause();
+        Capture(false);
+        Check(_frames.Holding,"real encoder started before source retirement");
+        Play(0);
+        await WaitFor(()=>_loaded&&_index==0&&_capture.Drained.IsCompleted,"old encoder drained after episode change");
+        Check(shots.Count==beforeSwitch && !Directory.EnumerateFiles(CaptureFolder,".capture-*").Any(),
+            "an old native reply cannot publish to either episode");
+        Play(1);
+        await WaitFor(()=>_loaded&&_index==1&&Position>.25&&!FramePositionPending,"new episode ready after cancelled encode");
         TogglePause();
         await Save(()=>Capture(false),1);
         await WaitFor(()=>_ui.CaptureThumb.IsVisible,"new episode thumbnail is visible");
@@ -368,7 +519,7 @@ partial class PlayerWindow
               _ui.CaptureThumb.Visibility==Visibility.Collapsed,"closing cancels seek capture and retires thumbnail");
     }
 
-    void CheckInterruptedPair()
+    async Task CheckInterruptedPair()
     {
         // The first PNG is a file, so Windows must reject the second write underneath it.
         var plain=Path.GetFullPath("interrupted.png");
@@ -377,7 +528,7 @@ partial class PlayerWindow
         var position=Core.Number("sub-pos");
         var selected=Core.Get("sid");
         try{
-            FrameCapture.Write(Core,CaptureMode.Both,Position,_track.Position,plain,Path.Combine(plain,"second.png"));
+            await _frames.WriteAsync(Core,CaptureMode.Both,Position,_track.Position,plain,Path.Combine(plain,"second.png"),_load.Token);
             throw new InvalidOperationException("expected the second screenshot to fail");
         }
         catch(CaptionWriteFailed failure){

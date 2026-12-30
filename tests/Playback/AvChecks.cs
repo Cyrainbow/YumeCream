@@ -11,7 +11,6 @@ partial class PlayerWindow
 {
     delegate bool VisitDisplay(nint display,nint dc,nint bounds,nint data);
     [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(nint dc,nint clip,VisitDisplay visit,nint data);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(nint hwnd,out MonitorRect rect);
 
     // Standalone interactive hardware test. Never change OS sound, HDR or display settings.
     static int RunAv(Application app,string path,string output,int seconds,bool device)

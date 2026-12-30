@@ -99,7 +99,10 @@ internal sealed class Program
         playOnReady=item.Playing&&!pauseNextOpen&&!hidden&&!edge;
         pauseNextOpen=false;
         loadTime=Environment.TickCount64;
-        video!.Load(item.Path,item.Start,item.Subtitles,item.Preferred,item.SubHidden,item.Delay,item.Language);
+        // libmpv schedules the first frame during load. Applying the rate on
+        // Ready would already have timed that frame at the previous speed.
+        video!.Speed(speed);
+        video.Load(item.Path,item.Start,item.Subtitles,item.Preferred,item.SubHidden,item.Delay,item.Language);
         timer.Start();
     }
     void Conceal(long request=0)
@@ -139,7 +142,7 @@ internal sealed class Program
                 else if(value<=0&&edge){edge=false;if(edgeRunning&&!ending)video.Play(true);edgeRunning=false;}
                 break;
         }
-        Send("progress");
+        Send(op=="seek"?"seek":"progress");
     }
     void Next(){
         if(nextPending||hidden)return;
@@ -156,7 +159,7 @@ internal sealed class Program
         }
         if(!started){
             started=true;
-            video.Speed(speed);video.Layout(options.SubtitleScale*window.SubtitleFactor,subPos);
+            video.Layout(options.SubtitleScale*window.SubtitleFactor,subPos);
             video.Play(playOnReady&&!hidden&&!edge);
             window.Update(View());
             if(!hidden)window.Show();

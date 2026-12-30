@@ -7,11 +7,12 @@ internal static class PlaybackOwnershipChecks
         PlaybackQueue.Create(season,ep,file,_=>"episode",out _)??throw new Exception("missing selected cut");
 
     static Task<IDisposable> Open(PlaybackQueue queue,LibraryState state,CancellationToken token=default)=>
-        queue.AcquireAsync(state,queue.Items[queue.Index],token,(f,ct)=>MediaContent.Of(f).AcquireAsync(ct),
+        queue.AcquireAsync(state,queue.Items[queue.Index],token,(f,ct)=>MediaContent.OpenForPlaybackAsync(state,f,ct),
             file=>!MediaPathClaims.IsConflicted(state,file));
 
     internal static async Task Run(string tmp,Action<bool,string> check)
     {
+        await StaleBusyScan(tmp,check);
         var folder=Directory.CreateDirectory(Path.Combine(tmp,"old-queue")).FullName;
         var path=Path.Combine(folder,"Queue S01E01.avi");
         File.WriteAllBytes(path,new byte[5541122]);
@@ -59,6 +60,62 @@ internal static class PlaybackOwnershipChecks
                 "real SQLite checkpoint preserves 84 seconds, original default, history and screenshot");
             check(await LibraryScanner.CanResumeAsync(saved),"verified replacement remains usable after restart");
             await VerifyRaces(state,saved,check);
+        }
+    }
+
+    static async Task StaleBusyScan(string tmp,Action<bool,string> check)
+    {
+        foreach(var mode in new[]{"folder","standalone","duplicate"}){
+            var root=Path.Combine(tmp,"busy-"+mode);
+            var folder=Directory.CreateDirectory(Path.Combine(root,"media")).FullName;
+            var path=Path.Combine(folder,"Sample S01E01.mkv");
+            File.WriteAllText(path,"stable media");
+            var db=Path.Combine(root,"profile");
+            using var store=new Store(db);
+            var state=store.Load();
+            void Save()=>store.Save(state);
+            await new ImportSession(state,Save).Run([mode=="standalone"?path:folder],false,null,false);
+            var season=state.Seasons.Single();
+            var episode=season.Episodes.Single();
+            var file=episode.Files.Single();
+            var queue=Queue(season,episode,file);
+            LibraryScan stale;
+            using(var writer=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                stale=await LibraryScanner.RescanAsync(state);
+                check(stale.Entries[path].Error=="文件正在写入或占用中","observed real sharing violation "+mode);
+            }
+            using(var lease=await Open(queue,state)){
+                var overlapping=await Open(queue,state);
+                overlapping.Dispose();overlapping.Dispose();
+                var sample=file.Fingerprint;
+                file.Fingerprint="different";
+                check(!MediaContent.IsOpen(state,file),"proof is scoped to the exact sampled cut "+mode);
+                file.Fingerprint=sample;
+                check(MediaContent.IsOpen(state,file),"releasing a handoff lease keeps the other read "+mode);
+                if(mode=="duplicate")state.Seasons.Add(new(){Episodes=[new(){Files=[new(){Path=path}]}]});
+                LibraryImport.Apply(state,stale,[],null,Save);
+                var recorder=new WatchRecorder(state,queue,false,null,store.SavePlayback,Save);
+                recorder.Report(new(queue.Items[0],5,90,5,0,5,true,false,"reading"));
+                if(mode=="duplicate"){
+                    check(file.Problem==MediaPathClaims.Problem&&state.History.Count==0&&file.Position==0,
+                        "a current path conflict outranks the verified open");
+                    continue;
+                }
+                check(file.Problem==""&&file.Position==5&&state.History.Count==1,
+                    "a late sharing violation cannot suppress current playback "+mode);
+                using var reader=new Store(db);
+                var saved=reader.Load();
+                check(!MediaContent.IsOpen(saved,saved.Seasons.Single().Episodes.Single().Files.Single()),
+                    "read evidence is local to the open profile "+mode);
+                check(saved.History.SingleOrDefault()?.FileId==file.Id&&
+                    saved.Seasons.Single().Episodes.Single().Files.Single() is {Problem:"",Position:5},
+                    "verified playback survives independent SQLite read "+mode);
+            }
+            check(!MediaContent.IsOpen(state,file),"final close releases verification "+mode);
+            using(var writer=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                await new ImportSession(state,Save).Run([],false,null,true);
+                check(file.Problem=="文件正在写入或占用中","a new lock after playback is still observed "+mode);
+            }
         }
     }
 

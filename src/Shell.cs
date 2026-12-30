@@ -77,7 +77,7 @@ internal sealed partial class Shell : Window
             ()=>{if(!pref.ToTray&&IsVisible)RemoveTray();},()=>mini!=null,()=>bossHidden,cmd=>mini?.Send(new(cmd)));
         edits=new(FlushEdits);
         images=new(profile.Root);
-        db=new Store(profile.Root);state=db.LoadForStartup(out bool deferred);
+        db=new Store(profile.Root,interactive:true);state=db.LoadForStartup(out bool deferred);
         writes=new(db,state);
         backups=new(db,BackupDirectory,Save,()=>FlushEdits());
         archive=new(state,Save);
@@ -133,6 +133,7 @@ internal sealed partial class Shell : Window
         };
         toastTimer.Tick+=(_,_)=>{message.Visibility=Visibility.Collapsed;toastTimer.Stop();};
         delayedSave.Tick+=(_,_)=>SaveDelayedEdits();
+        checkpointRetry.Tick+=RetryPlayback;
         resizer.Tick+=(_,_)=>{
             resizer.Stop();
             if(ending||!initialized||!IsVisible)return;
@@ -172,6 +173,9 @@ internal sealed partial class Shell : Window
         ending=true;
         try{
             mini?.Dispose();
+            // The shell owns the last save on exit. The retiring renderer
+            // must not retry it or show the library from its Closed callback.
+            bossReturn=null;
             player?.Close();
             pref.Maximized=WindowState==WindowState.Maximized;
             var r=RestoreBounds;
@@ -180,9 +184,16 @@ internal sealed partial class Shell : Window
         }catch(Exception ex){
             e.Cancel=true;ending=false;forceQuit=false;
             if(quietExit||bossHidden){EnsureTray();return;}
-            if(!IsVisible)Show();
-            if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
-            Activate();Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+ex.GetBaseException().Message);
+            // WPF forbids Show inside Closing, even after cancellation.
+            var reason=ex.GetBaseException().Message;
+            _=Dispatcher.InvokeAsync(()=>{
+                if(ending||quietExit||bossHidden||Dispatcher.HasShutdownStarted||player!=null)return;
+                if(!IsVisible)Show();
+                if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+                Activate();
+                folders.Resume();
+                Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+reason);
+            });
             return;
         }
         // Keep the profile usable if the last save failed. Stop subscriptions
@@ -191,7 +202,8 @@ internal sealed partial class Shell : Window
         pendingChange?.Cancel();
         imports.Cancel();folders.Dispose();warmup.Dispose();
         fontRetry.Dispose();hub.Dispose();
-        resizer.Stop();delayedSave.Stop();toastTimer.Stop();
+        resizer.Stop();delayedSave.Stop();toastTimer.Stop();checkpointRetry.Stop();
+        checkpointRetry.Tick-=RetryPlayback;
         var stop=Task.WhenAll(backups.StopAsync(),closingPlayer);
         if(stop.IsCompletedSuccessfully)return;
         e.Cancel=draining=true;
@@ -271,13 +283,15 @@ internal sealed partial class Shell : Window
     void WriteChanges(Season? season,bool full)
     {
         if(restore)return;
-        delayedSave.Stop();
-        var draft=currentReview is {} view&&view.Season.DraftActive&&
+        var draft=currentReview is {} view&&view.Season.DraftActive&&writes.Owns(view.Season)&&
             (view.Season==season||writes.Pending(view.Season))?view.Status:null;
-        if(full)writes.Save();else writes.Flush(season);
+        if(full){writes.Save();checkpointRetry.Stop();}
+        else writes.Flush(season);
+        delayedSave.Stop();
         if(draft!=null)draft.Text="草稿已保存到本机";
     }
     void SaveDelayedEdits(){
+        delayedSave.Stop();
         try{FlushEdits();}
         catch(Exception){
             if(currentReview is {} view && writes.Pending(view.Season))

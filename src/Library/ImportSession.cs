@@ -9,7 +9,35 @@ internal sealed class ImportSession(LibraryState state,Action save,Func<bool>? c
     readonly Dictionary<string,ScanEntry> reviewedNames=new(FolderBindings.Comparer);
     CancellationTokenSource? active;
     internal bool Busy=>active!=null;
+    internal string[] PendingWrites {get;private set;}=[];
     internal void Cancel()=>active?.Cancel();
+
+    async Task<LibraryScan?> Observe(string[] paths,bool monitor,bool rescan,CancellationToken token)
+    {
+        if(!monitor||rescan)reviewedNames.Clear();
+        if(rescan){
+            var roots=state.Roots.ToHashSet(FolderBindings.Comparer);
+            var full=await LibraryScanner.RescanAsync(state,token);
+            if(!roots.SetEquals(state.Roots))throw new InvalidOperationException("监控文件夹已变更，请重新扫描。");
+            return full;
+        }
+        if(!monitor)return await LibraryScanner.ScanAsync(state,paths,parse??MediaNames.Parse,token);
+
+        // A removal prompt may have opened before the watcher started. A
+        // combined scan includes cross-folder moves, so discard it as a unit.
+        // Each retry drops at least one root, never widening the request.
+        while(paths.Length!=0){
+            var watched=state.Roots.ToHashSet(FolderBindings.Comparer);
+            watched.IntersectWith(paths);
+            var scan=await LibraryScanner.ScanAsync(state,paths,parse??MediaNames.Parse,token,true,reviewedNames,discovery:true);
+            token.ThrowIfCancellationRequested();
+            watched.ExceptWith(state.Roots);
+            if(watched.Count==0)return scan;
+            reviewedNames.Clear();
+            paths=paths.Where(p=>!watched.Contains(p)).ToArray();
+        }
+        return null;
+    }
 
     internal async Task<SeasonFileLink.Preview> PreviewLink(string[] paths,Season target)
     {
@@ -28,10 +56,11 @@ internal sealed class ImportSession(LibraryState state,Action save,Func<bool>? c
         using var source=active=new();
         try{
             bool monitor=automatic&&link==null;
-            if(!monitor||rescan)reviewedNames.Clear();
-            var scan=rescan?await LibraryScanner.RescanAsync(state,source.Token)
-                :await LibraryScanner.ScanAsync(state,paths,parse??MediaNames.Parse,source.Token,monitor,monitor?reviewedNames:null);
+            PendingWrites=[];
+            var scan=await Observe(paths,monitor,rescan,source.Token);
             source.Token.ThrowIfCancellationRequested();
+            if(scan==null)return null;
+            PendingWrites=scan.Entries.Values.Where(e=>e.RetryRead).Select(e=>e.Path).ToArray();
             // The user can start playback while a disk or share is being read.
             // Check again on the owner thread immediately before reconciliation.
             if(link!=null&&canCommitLink?.Invoke()==false)

@@ -81,6 +81,7 @@ try{
     Assert(Store.SetupNetwork(setup).Offline,"pending restore blocks setup requests");
     await PresentationChecks.Run(tmp,Assert);
     await CoordinationChecks.Run(tmp,Assert);
+    await FolderMonitorChecks.Run(tmp,Assert);
     await ShelfRecoveryChecks.Run(tmp,Assert);
     ArchiveChecks.Run(tmp,Assert);
     await ImportCommitChecks.Run(tmp,Assert);

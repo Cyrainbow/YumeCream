@@ -59,8 +59,8 @@ internal sealed class CorrectionPlan
         if(entries.Any(x=>x.next<0||!double.IsFinite(x.next)))throw new ArgumentException("新集数包含无效值，请调整起始集数。");
         var moved=entries.Select(x=>x.file).ToHashSet();
         var numbers=entries.Select(x=>x.next).ToHashSet();
-        var targets=Target?.Episodes.Where(e=>e.Kind==kind&&numbers.Contains(e.Number)&&
-            (e.Files.Count==0||e.Files.Any(f=>!f.Pending))).ToArray()??[];
+        var targets=Target?.Episodes.Where(e=>e.Kind==kind&&numbers.Contains(e.Number)&&EpisodeAssignment.AcceptsVersions(e))
+            .GroupBy(e=>e.Number).Select(group=>EpisodeAssignment.UniqueSlot(group)!).ToArray()??[];
         var occupied=targets.Where(e=>e.Files.Any(f=>!moved.Contains(f))||e.DetachedVersions is {Count:>0})
             .Select(e=>e.Number).ToHashSet();
         foreach(var group in entries.GroupBy(x=>x.next))

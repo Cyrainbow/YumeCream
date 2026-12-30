@@ -28,6 +28,7 @@ internal sealed class PlayerCaptureUi : IDisposable
     internal bool Viewing=>preview.Open;
     internal bool Hovering=>ui.CaptureThumb.IsMouseOver;
     internal int PendingCount=>session.PendingCount;
+    internal Task Drained {get;private set;}=Task.CompletedTask;
     internal void Retry()=>session.Retry();
 
     internal PlayerCaptureUi(PlaybackOverlay overlay,CaptureSession session,Action<string> notify,
@@ -97,6 +98,10 @@ internal sealed class PlayerCaptureUi : IDisposable
     internal void Reset()
     {
         session.Cancel();
+        // Closing the overlay first can destroy an owned privacy prompt
+        // without ending its WPF ShowDialog loop. Explicitly cancel it here.
+        if(session.Private)
+            foreach(var prompt in ui.OwnedWindows.OfType<Window>())DialogFrame.CancelDecision(prompt);
         preview.Reset();
         HideThumbnail();
         ClearViewer();
@@ -147,7 +152,9 @@ internal sealed class PlayerCaptureUi : IDisposable
     internal async Task TakeAsync(CaptureSource source,CaptureMode mode,bool clipboard)
     {
         if(disposed||Viewing)return;
-        var shots=await session.TakeAsync(source,mode,clipboard,Confirm,path=>Clipboard.SetImage(FrameImage.Read(path)));
+        var request=session.TakeAsync(source,mode,clipboard,Confirm,path=>Clipboard.SetImage(FrameImage.Read(path)));
+        if(!request.IsCompleted)Drained=Drained.IsCompleted?request:Task.WhenAll(Drained,request);
+        var shots=await request;
         if(disposed || source.Lifetime.IsCancellationRequested || shots.Count==0 || Viewing)return;
         HideThumbnail();
         preview.Replace(shots,session.NeedsRegistration);

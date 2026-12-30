@@ -10,6 +10,7 @@ public sealed partial class PlayerWindow
     void StepFrame(int direction)
     {
         if(direction is not (-1 or 1) || _closed || !_loaded || _mpv==null || _dragSeek)return;
+        if(AfterSnapshot(()=>StepFrame(direction)))return;
         if(!_hasVideo || Core.Get("vid")=="no"){Notify("当前没有可选取的视频画面");return;}
         if(FramePositionPending)return;
         _mouseTimer.Stop();
@@ -41,6 +42,7 @@ public sealed partial class PlayerWindow
     void ResumeFrameChoice()
     {
         if(FrameStepPending)return;
+        ResumeSoundIfRequested();
         // Keep inspection active through Play's final flush of the old session.
         if(Core.Flag("eof-reached")){Play(_index,0);return;}
         _timeline.Resume(Now,Core.Number("time-pos",_current));
