@@ -32,7 +32,7 @@ public sealed partial class PlayerWindow : Window
     string _session = "";
     readonly PlaybackEvents _events=new();
     readonly PlaybackTimeline _timeline=new();
-    bool _opening, _loaded, _closed, _ended, _recovery, _paused=true, _hasVideo;
+    bool _opening, _loaded, _closed, _ended, _shortEnd, _recovery, _paused=true, _hasVideo;
     double? _seekTarget=>_timeline.SeekTarget;
     double _current=>_timeline.Current;
     double _duration, _start, _speed=1, _readyAt;
@@ -275,7 +275,7 @@ public sealed partial class PlayerWindow : Window
         _start=Math.Max(0,start??_resume.GetValueOrDefault(index,Current.ResumeSeconds));
         _duration=0;
         _timeline.Reset();
-        _loaded=_ended=_recovery=false;_paused=true;
+        _loaded=_ended=_shortEnd=_recovery=false;_paused=true;
         Title=_request.Private?"隐私播放":Current.Title+"  "+Current.EpisodeLabel;
         _ui.Caption.Text=(_request.Private?"隐私播放     ":"")+Current.Title+"    "+Current.EpisodeLabel;
         _ui.Notice.Text="";_ui.Toast.Visibility=Visibility.Collapsed;
@@ -448,8 +448,20 @@ public sealed partial class PlayerWindow : Window
                 Notify(_prefs.AutoNext && !Current.CanAutoNext && _index+1<_request.Items.Count?
                     "下一集不连续，已暂停连播":"本集已播完");
             }
+            else if(eof&&!_ended)
+            {
+                // keep-open also pauses at truncated input. Preserve the last
+                // readable position without completing or advancing the episode.
+                if(!_shortEnd){
+                    _shortEnd=true;
+                    _paused=true;
+                    Sample(true);
+                    ExplainShortEnd();
+                }
+            }
             else if(!_ended)
             {
+                _shortEnd=false;
                 if(TryVideoRecovery()) return;
                 _paused=paused;
                 if(!_paused && _timeline.Due(Now))Sample(_timeline.FlushDue(Now));
@@ -469,6 +481,12 @@ public sealed partial class PlayerWindow : Window
             Notify("已尝试使用软件解码");
             return true;
         }
+    }
+    const string ShortEndNotice="视频提前结束，文件可能不完整。可回退到前面继续播放。";
+    void ExplainShortEnd()
+    {
+        ShowControls();
+        Notify(ShortEndNotice,6);
     }
     bool AtEndPosition(double position)
     {
@@ -494,6 +512,7 @@ public sealed partial class PlayerWindow : Window
         if(_opening)return;
         if(!_loaded){Play(_index);return;}
         if(_inspection.Active){ResumeFrameChoice();return;}
+        if(_shortEnd&&Core.Flag("eof-reached")){ExplainShortEnd();return;}
         ResumeSoundIfRequested();
         if(_ended){Play(_index,0);return;}
         _paused=!PlaybackPaused;
@@ -542,6 +561,8 @@ public sealed partial class PlayerWindow : Window
             Notify("无法跳转到选定时间");
             return false;
         }
+        if(_shortEnd&&_ui.Notice.Text==ShortEndNotice)_ui.Toast.Visibility=Visibility.Collapsed;
+        _shortEnd=false;
         _timeline.Seek(pos,Now);
         return true;
     }

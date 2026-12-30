@@ -29,6 +29,7 @@ partial class PlayerWindow
                 Check(!PlayerPrefs.Read("profile").ScreenshotSubs,"one-time choices did not change the saved default");
                 await CheckPrivateCapture(items);
                 await CheckHoverFrames(video);
+                await CheckIncompleteVideo(video);
                 Log("PASS CAPTURE");
             }
             catch(Exception ex){Log("FAIL "+ex);result=1;}
@@ -56,6 +57,32 @@ partial class PlayerWindow
                 Check(frame==second*24,$"hover at {second}s shows frame {frame}, not the preceding keyframe");
             }
         }finally{await preview.DisposeAsync();}
+    }
+
+    static async Task CheckIncompleteVideo(string video)
+    {
+        var bad=Path.GetFullPath("incomplete.mkv");
+        File.Copy(video,bad);
+        using(var output=File.OpenWrite(bad))output.SetLength(output.Length/2);
+        var queue=new[]{new PlayerItem("cut",bad,"片尾测试","1",0,true),new PlayerItem("full",video,"片尾测试","2")};
+        var player=new PlayerWindow(new(queue,0,Path.GetFullPath("fault-profile"),Path.GetFullPath("shots"),Silent:true));
+        var ended=false;
+        player.Progress+=sample=>ended|=sample.Ended;
+        try{
+            player.Show();
+            await WaitFor(()=>player._loaded&&player.Core.Flag("eof-reached")&&player._paused,"incomplete video stopped early");
+            Check(!ended&&!player._ended&&player._index==0&&player.Position<player._duration-.7,
+                "premature EOF cannot complete or advance an episode");
+            Check(player._ui.Toast.IsVisible&&player._ui.Notice.Text.Contains("提前结束"),"explain premature EOF");
+            player._ui.Toast.Visibility=Visibility.Collapsed;
+            player.TogglePause();
+            Check(player._ui.Toast.IsVisible&&player._ui.Notice.Text.Contains("提前结束")&&player.Core.Flag("pause"),
+                "explicit retry repeats the warning and keeps a readable seek range");
+            player.Jump(.25);
+            await WaitFor(()=>player._seekTarget==null&&player.Position<1&&!player.Core.Flag("eof-reached"),"return from damaged tail");
+            player.TogglePause();
+            await WaitFor(()=>player.Position>1&&!player._paused,"readable part still plays");
+        }finally{player.Close();await player.ClosedTask;}
     }
 
     static async Task CheckPrivateCapture(PlayerItem[] items)
