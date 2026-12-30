@@ -5,6 +5,88 @@ internal static class FolderMonitorChecks
     internal static async Task Run(string tmp,Action<bool,string> check)
     {
         foreach(bool parent in new[]{true,false})await ReplacedWithVideo(tmp,parent,check);
+        await Notifications(tmp,check);
+        await StartupFailure(tmp,check);
+        await ReplacedDirectory(tmp,check);
+    }
+
+    static async Task Notifications(string temporary,Action<bool,string> check)
+    {
+        var watched=Directory.CreateDirectory(Path.Combine(temporary,"watched")).FullName;
+        var queuedChange=new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int scanRequests=0,callbacks=0;
+        var monitor=new FolderMonitor(action=>{Interlocked.Increment(ref callbacks);queuedChange.TrySetResult(action);},()=>scanRequests++);
+        try{
+            await monitor.Reset([watched]);
+            check(scanRequests==1,"registration catches up arrivals during the first scan");
+            File.WriteAllText(Path.Combine(watched,"watch.mkv"),"synthetic");
+            var changed=await queuedChange.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            for(int i=0;i<20;i++)File.AppendAllText(Path.Combine(watched,"watch.mkv"),"x");
+            await Task.Delay(100);
+            check(Volatile.Read(ref callbacks)==1,"burst queues one dispatcher callback");
+            var other=Directory.CreateDirectory(Path.Combine(temporary,"added-watch")).FullName;
+            await monitor.Reset([other,watched]);
+            var before=scanRequests;
+            await monitor.Reset([watched,other]);
+            changed();
+            check(scanRequests==before+1,"a queued event on an unchanged root survives an update without extra scans");
+            before=scanRequests;
+            await monitor.Reset([]);
+            changed();
+            monitor.Stop();
+            changed();
+            check(scanRequests==before,"stale OS watcher callbacks cannot rescan a replacement profile");
+        }finally{monitor.Stop();}
+    }
+
+    static async Task StartupFailure(string tmp,Action<bool,string> check)
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(tmp,"watch-startup")).FullName;
+        using var store=new Store(Path.Combine(tmp,"watch-startup-db"));
+        var state=store.Load();
+        state.Roots.Add(folder);
+        store.Save(state);
+        File.WriteAllText(Path.Combine(folder,"Orbit S01E01.mkv"),"before");
+        var dispatcher=new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int scans=0;
+        var monitor=new FolderMonitor(a=>dispatcher.TrySetResult(a),()=>scans++);
+        try{
+            await monitor.Reset([folder]);
+            try{await new ImportSession(state,()=>throw new IOException()).Run([folder],true,null,false);}
+            catch(IOException){}
+            check(state.Seasons.Count==0&&store.Load().Seasons.Count==0,"startup write rolls back");
+            int before=scans;
+            File.WriteAllText(Path.Combine(folder,"Orbit S01E02.mkv"),"after");
+            (await dispatcher.Task.WaitAsync(TimeSpan.FromSeconds(10)))();
+            if(scans>before)await new ImportSession(state,()=>store.Save(state)).Run([folder],true,null,false);
+            check(store.Load().Seasons.SingleOrDefault()?.Episodes.Count==2,"startup write failure leaves monitoring active");
+        }finally{monitor.Stop();}
+    }
+
+    static async Task ReplacedDirectory(string tmp,Action<bool,string> check)
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(tmp,"watch-replaced")).FullName;
+        var dispatcher=System.Threading.Channels.Channel.CreateUnbounded<Action>();
+        int scans=0;
+        var monitor=new FolderMonitor(a=>dispatcher.Writer.TryWrite(a),()=>scans++);
+        async Task<bool> Notified(){
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            int before=scans;
+            try{
+                while(before==scans)(await dispatcher.Reader.ReadAsync(timeout.Token))();
+                return true;
+            }catch(OperationCanceledException){return false;}
+        }
+        try{
+            await monitor.Reset([folder]);
+            Directory.Move(folder,folder+"-old");
+            Directory.CreateDirectory(folder);
+            check(await Notified(),"moving the watched root itself requests a scan of the configured path");
+            await monitor.Reset([folder]);
+            while(dispatcher.Reader.TryRead(out var action))action();
+            File.WriteAllText(Path.Combine(folder,"Next S01E01.mkv"),"new directory");
+            check(await Notified(),"the new object at the same path delivers additions");
+        }finally{monitor.Stop();}
     }
 
     static async Task ReplacedWithVideo(string tmp,bool parent,Action<bool,string> check)

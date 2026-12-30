@@ -256,24 +256,6 @@ internal static class CoordinationChecks
         check(!draining.IsCompleted,"close waits for active inspection");
         blocker.SetResult();await before;await draining;
         check(following.IsCanceled&&!closing.Busy,"close drops queued snapshot before profile disposal");
-        var watched=Directory.CreateDirectory(Path.Combine(temporary,"watched")).FullName;
-        var queuedChange=new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int scanRequests=0,callbacks=0;
-        var monitor=new FolderMonitor(action=>{Interlocked.Increment(ref callbacks);queuedChange.TrySetResult(action);},()=>scanRequests++);
-        try{
-            await monitor.Reset([watched]);
-            File.WriteAllText(Path.Combine(watched,"watch.mkv"),"synthetic");
-            var changed=await queuedChange.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            for(int i=0;i<20;i++)File.AppendAllText(Path.Combine(watched,"watch.mkv"),"x");
-            await Task.Delay(100);
-            check(Volatile.Read(ref callbacks)==1,"burst queues one dispatcher callback");
-            changed();
-            await monitor.Reset([]);
-            changed();
-            monitor.Stop();
-            changed();
-            check(scanRequests==1,"stale OS watcher callbacks cannot rescan a replacement profile");
-        }finally{monitor.Stop();}
         var warm=new SearchWarmup();
         var building=warm.Prepare(350,[season]);
         warm.Dispose();warm.Dispose();
