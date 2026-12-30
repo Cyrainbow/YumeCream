@@ -172,6 +172,9 @@ internal sealed partial class Shell : Window
         ending=true;
         try{
             mini?.Dispose();
+            // The shell owns the last save on exit. The retiring renderer
+            // must not retry it or show the library from its Closed callback.
+            bossReturn=null;
             player?.Close();
             pref.Maximized=WindowState==WindowState.Maximized;
             var r=RestoreBounds;
@@ -180,9 +183,16 @@ internal sealed partial class Shell : Window
         }catch(Exception ex){
             e.Cancel=true;ending=false;forceQuit=false;
             if(quietExit||bossHidden){EnsureTray();return;}
-            if(!IsVisible)Show();
-            if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
-            Activate();Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+ex.GetBaseException().Message);
+            // WPF forbids Show inside Closing, even after cancellation.
+            var reason=ex.GetBaseException().Message;
+            _=Dispatcher.InvokeAsync(()=>{
+                if(ending||quietExit||bossHidden||Dispatcher.HasShutdownStarted||player!=null)return;
+                if(!IsVisible)Show();
+                if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+                Activate();
+                folders.Resume();
+                Toast("本次更改未能保存，窗口已保留。请检查磁盘空间和权限后重试。"+reason);
+            });
             return;
         }
         // Keep the profile usable if the last save failed. Stop subscriptions

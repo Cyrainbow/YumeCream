@@ -376,6 +376,13 @@ internal sealed partial class Shell
                 sample.Review="测试写入失败后重试";
                 Close();
                 Require(IsVisible&&!ending,"failed close leaves window open");
+                Hide();
+                forceQuit=true;
+                Close();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                Require(IsVisible&&IsLoaded&&!ending&&!forceQuit&&writes.Pending(sample)&&
+                    currentReview?.Editor.Text==sample.Draft&&sample.DraftActive,
+                    "failed tray exit restores a live window with the original unsaved draft");
                 trigger.CommandText="DROP TRIGGER test_no_write";trigger.ExecuteNonQuery();
                 Save();
                 Require(reviewView.Status.Text.Contains("已保存"),"draft status follows successful retry");
