@@ -45,7 +45,7 @@ internal static class DpiEntry
             int zoom=int.Parse(args.Skip(2).FirstOrDefault(x=>int.TryParse(x,out _))??"100");
             shell.ApplyTestZoom(zoom);
             int count=shell.TestDpi(log,args.Contains("--images"),scale);
-            if(count!=104)throw new InvalidOperationException($"Only {count}/104 frames passed.");
+            if(count!=108)throw new InvalidOperationException($"Only {count}/108 frames passed.");
             if(args.Contains("--restore-fonts")){
                 VerifyLiveChange(false,LocalMiSans.Current.RestoreSystem,scale);
                 log.WriteLine("PASS live reset to embedded Source Han Sans");
@@ -243,7 +243,8 @@ internal sealed partial class Shell
                 }
                 try {
                     var audit=GlyphAudit.Check(root,id,scale);
-                    if(root==stage && (pageHost.Content is not ScrollViewer {ViewportWidth:>0,ViewportHeight:>0}
+                    if(root==stage && ((name==GalleryRoute ? pageHost.Content is not GalleryPage {ActualWidth:>0,ActualHeight:>0} :
+                            pageHost.Content is not ScrollViewer {ViewportWidth:>0,ViewportHeight:>0})
                         || VisualTreeHelper.GetDescendantBounds(pageHost).IsEmpty))throw new InvalidOperationException("Empty page");
                     if(root==stage){
                         if(railItems.Any(item=>item.Value.button.ToolTip!=null||
@@ -277,7 +278,7 @@ internal sealed partial class Shell
             Navigate("首页");Check("无本地文件");
             state.Seasons.Remove(unavailable);pref.Hero="最近观看";pref.HeroId="";
 
-            foreach(string name in new[]{"首页","番剧库","收藏","发现","历史","统计"}){ Navigate(name);Check(name); }
+            foreach(string name in new[]{"首页","番剧库","收藏",GalleryRoute,"发现","历史","统计"}){ Navigate(name);Check(name); }
             foreach(string name in new[]{"常规","外观与首页","媒体库","播放与字幕","摸鱼小窗","网络与资料","数据与备份","关于"}){
                 settingsTab=name;Navigate("设置");Check(name);
             }

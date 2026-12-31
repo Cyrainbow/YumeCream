@@ -19,6 +19,8 @@ param(
     [switch]$DialogsOnly,
     [ValidateRange(80,150)][int]$DialogZoom=100,
     [switch]$PerformanceOnly,
+    [switch]$GalleryOnly,
+    [switch]$GalleryStress,
     [string]$FFmpeg,
     [string]$Dotnet,
     [string]$CoreDir=(Join-Path $PSScriptRoot '../artifacts/local-core'),
@@ -32,10 +34,11 @@ if (!$Dotnet) {
     $Dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
     if (!(Test-Path -LiteralPath $Dotnet)) { $Dotnet=(Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source }
 }
-if ($DialogsOnly -and $PerformanceOnly) { throw 'Choose one test suite.' }
-if (!$DialogsOnly -and !$PerformanceOnly -and !$FFmpeg) { $FFmpeg=(Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source }
+if ($GalleryStress) { $GalleryOnly=$true }
+if (($DialogsOnly -and $PerformanceOnly) -or ($GalleryOnly -and ($DialogsOnly -or $PerformanceOnly))) { throw 'Choose one test suite.' }
+if (!$GalleryOnly -and !$DialogsOnly -and !$PerformanceOnly -and !$FFmpeg) { $FFmpeg=(Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source }
 $Dotnet=(Resolve-Path -LiteralPath $Dotnet).Path
-if (!$DialogsOnly -and !$PerformanceOnly) { $FFmpeg=(Resolve-Path -LiteralPath $FFmpeg).Path }
+if (!$GalleryOnly -and !$DialogsOnly -and !$PerformanceOnly) { $FFmpeg=(Resolve-Path -LiteralPath $FFmpeg).Path }
 if (!(Test-Path -LiteralPath $packages -PathType Container)) { throw 'Restore packages into .work/packages first. See Get-Help tests/RunShellChecks.ps1 -Full.' }
 . (Join-Path $root 'build/native/Payload.ps1')
 $CoreDir=(Resolve-Path -LiteralPath $CoreDir).Path
@@ -93,8 +96,13 @@ try {
     }
     & "$PSScriptRoot/CopyTestSources.ps1" -Root $root -Work $run
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
-    $entry=if($DialogsOnly){'DialogVerify.cs'}elseif($PerformanceOnly){'PerfVerify.cs'}else{'ShellVerify.cs'}
+    $entry=if($GalleryOnly){'GalleryVerify.cs'}elseif($DialogsOnly){'DialogVerify.cs'}elseif($PerformanceOnly){'PerfVerify.cs'}else{'ShellVerify.cs'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination (Join-Path $run 'tests/ShellVerify.cs')
+    if (!$DialogsOnly -and !$PerformanceOnly) {
+        foreach ($extra in 'GalleryIntegration.cs','GalleryVisualChecks.cs') {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $extra) -Destination (Join-Path $run 'src')
+        }
+    }
     Write-Host 'Building the verification app from the local package cache...'
     Invoke-ShellTestProcess $Dotnet @('build','src/AnimeDesk.csproj','--disable-build-servers','-c','Release','-o',$out,
         '-p:Verification=true',"-p:NativeCoreDir=$CoreDir",'-p:RestoreLockedMode=true','-p:NuGetAudit=false','--source',$packages)
@@ -103,6 +111,17 @@ try {
     }
     # Even an accidentally non-verification build will write to disposable storage.
     New-Item -ItemType File -Path (Join-Path $out 'portable.flag') -Force | Out-Null
+    if ($GalleryOnly) {
+        $galleryArgs=@('--verify','--quiet-left')
+        if($GalleryStress){$galleryArgs+='--gallery-stress'}
+        foreach ($phase in 'PASS GALLERY','PASS GALLERY RESTART') {
+            Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') $galleryArgs $TimeoutSeconds
+            $lines=[IO.File]::ReadAllLines($log)
+            if ($lines[-1] -ne $phase) { throw 'Incomplete gallery test.' }
+        }
+        Write-Host ($lines -join [Environment]::NewLine)
+        return
+    }
     if ($PerformanceOnly) {
         foreach($marker in 'PASS SEEDED','PASS PERF') {
             Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') @('--verify','--quiet-left') $TimeoutSeconds
