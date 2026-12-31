@@ -58,6 +58,7 @@ try{
     await GalleryOrphanChecks.Run(tmp,Assert);
     await GalleryPictureChecks.Run(tmp,Assert);
     await GalleryBackupChecks.Run(tmp,Assert);
+    await GalleryRotationChecks.Run(tmp,Assert);
     await GalleryArtworkChecks.Run(tmp,Assert);
     WatchChecks.Run(tmp,Assert);
     await RelinkChecks.Run(tmp,Assert);

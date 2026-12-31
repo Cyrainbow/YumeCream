@@ -218,7 +218,9 @@ public sealed partial class Store
                         throw new IOException("图库有失联或损坏的图片，未替换已有备份。请重新定位原图，或另选新文件名保留现有资料。");
                     var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,
                         managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray(),beforeRestore,
-                        damaged.Count==0?null:damaged.ToArray()));
+                        // An explicit empty list distinguishes a checked rollback
+                        // snapshot from an older writer that never examined images.
+                        damaged.Count==0&&(managedSnapshot==null||daily)?null:damaged.ToArray()));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
                     using var manifest=zip.CreateEntry(ManifestName).Open();
                     manifest.Write(bytes);
@@ -256,42 +258,58 @@ public sealed partial class Store
             }
         },cancellation);
 
-    static void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes,bool incomplete)
+    enum SnapshotHealth { Unverified, Incomplete, Complete }
+
+    void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes,bool incomplete)
     {
         var dir=new DirectoryInfo(folder);
         var current=new FileInfo(Path.Combine(folder,newest));
         bytes-=current.Length;
+        var older=dir.EnumerateFiles(prefix+"*.zip")
+            .Where(f=>!FileComparer.Equals(f.Name,newest)&&f.Name.StartsWith(prefix,StringComparison.Ordinal))
+            .OrderByDescending(f=>f.Name,StringComparer.Ordinal).ToArray();
+        if(older.Length<limit&&older.Sum(f=>f.Length)<=bytes)return;
         int kept=1;
         var partials=new List<FileInfo>();
-        void Consider(FileInfo file,bool partialOnly)
+        void RetainOrRemove(FileInfo file)
         {
+            if(kept<limit&&file.Length<=bytes){kept++;bytes-=file.Length;return;}
+            // Deferred candidates may have changed while we checked older ZIPs.
+            var candidate=new FileInfo(file.FullName);
+            if(candidate.Exists&&candidate.Length==file.Length&&candidate.LastWriteTimeUtc==file.LastWriteTimeUtc&&
+                ManagedManifest(candidate)!=null)candidate.Delete();
+        }
+        foreach(var file in older){
             try{
-                if(!ManagedByApp(file,out bool partial))return;
-                if(partialOnly&&!partial)return;
-                // When the first healthy snapshot follows a run of damaged
-                // ones, reserve slots for the older healthy snapshots first.
-                if(!partialOnly&&partial){partials.Add(file);return;}
-                if(kept<limit && file.Length<=bytes){kept++;bytes-=file.Length;}
-                else file.Delete();
+                if(ManagedManifest(file) is not {} manifest)continue;
+                // Unmarked legacy ZIPs can have valid digests for broken images.
+                // Unverifiable archives neither count as healthy nor get deleted.
+                var health=manifest.DamagedPictures switch{
+                    null=>VerifyManaged(file.FullName),
+                    [] when manifest.MissingPictures is not {Length:>0}=>SnapshotHealth.Complete,
+                    _=>SnapshotHealth.Incomplete
+                };
+                if(health==SnapshotHealth.Incomplete)partials.Add(file);
+                else if(!incomplete&&health==SnapshotHealth.Complete)RetainOrRemove(file);
             }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
         }
-        foreach(var file in dir.EnumerateFiles(prefix+"*.zip").OrderByDescending(f=>f.Name,StringComparer.Ordinal)){
-            if(FileComparer.Equals(file.Name,newest)||!file.Name.StartsWith(prefix,StringComparison.Ordinal))continue;
-            Consider(file,incomplete);
+        foreach(var file in partials){
+            try{RetainOrRemove(file);}
+            catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
         }
-        foreach(var file in partials)Consider(file,true);
     }
-    static bool ManagedByApp(FileInfo file,out bool partial)
+    static Manifest? ManagedManifest(FileInfo file)
     {
-        partial=false;
         file.Refresh();
-        if((file.Attributes&FileAttributes.ReparsePoint)!=0)return false;
+        if((file.Attributes&FileAttributes.ReparsePoint)!=0)return null;
         using var zip=ZipFile.OpenRead(file.FullName);
-        if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} entry)return false;
+        if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} entry)return null;
         var m=ReadManifest(entry);
-        if(m?.Version!=Version||m.ManagedSnapshot!=file.Name||m.Files?.ContainsKey(DbName)!=true)return false;
-        partial=m.MissingPictures is {Length:>0}||m.DamagedPictures is {Length:>0};
-        return true;
+        if(m?.Version!=Version||m.ManagedSnapshot!=file.Name||m.Files?.ContainsKey(DbName)!=true)return null;
+        // Cross-check the ZIP directory even for snapshots with an explicit
+        // health marker. A missing entry invalidates that marker.
+        if(m.Files.Count+1!=zip.Entries.Count||m.Files.Keys.Any(name=>zip.GetEntry(name)==null))return null;
+        return m;
     }
     static void CheckIntegrity(SqliteConnection source)
     {
@@ -313,7 +331,7 @@ public sealed partial class Store
                 BackupCore(file,managedSnapshot:name,daily:true);
             }else{
                 bool managed;
-                try{managed=ManagedByApp(new FileInfo(file),out _);}
+                try{managed=ManagedManifest(new FileInfo(file))!=null;}
                 catch(Exception ex)when(ex is InvalidDataException or JsonException){managed=false;}
                 if(!managed)throw new IOException("今日的备份文件名已被占用，请检查备份目录。");
             }
@@ -329,11 +347,11 @@ public sealed partial class Store
             var protectedDates=Retained(snapshots);
             int last=snapshots.FindLastIndex(x=>!protectedDates.Contains(x.Path));
             if(last<0)return;
-            var verified=snapshots.Take(last+1).Where(x=>x.Path==file||VerifiedDaily(x.Path,out _)).ToList();
+            var verified=snapshots.Take(last+1).Where(x=>x.Path==file||VerifyManaged(x.Path)==SnapshotHealth.Complete).ToList();
             var keep=Retained(verified);
             foreach(var old in verified.Where(x=>!keep.Contains(x.Path))){
                 try{
-                    if(ManagedByApp(new FileInfo(old.Path),out _))File.Delete(old.Path);
+                    if(ManagedManifest(new FileInfo(old.Path))!=null)File.Delete(old.Path);
                 }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
             }
         }
@@ -362,33 +380,32 @@ public sealed partial class Store
     {
         var current=File.OpenRead(file);
         try{
-            if(VerifiedDaily(file,out bool incomplete))return current;
+            var health=VerifyManaged(file);
+            if(health==SnapshotHealth.Complete)return current;
             // Only a known, otherwise verified daily archive with missing or damaged
             // registered pictures can be superseded. Never replace a foreign
             // file, a failed integrity check or an inaccessible archive.
-            if(incomplete){
+            if(health==SnapshotHealth.Incomplete){
                 var previous=SHA256.HashData(current);
                 current.Dispose();
                 lock(sync)RecoverRestore();
                 BackupCore(file,managedSnapshot:name,daily:true,repairDaily:previous);
                 current=File.OpenRead(file);
-                if(VerifiedDaily(file,out _))return current;
+                if(VerifyManaged(file)==SnapshotHealth.Complete)return current;
             }
             throw new IOException("今日的自动备份未通过完整性检查，已保留原文件和较早的备份。");
         }catch{current.Dispose();throw;}
     }
 
-    bool VerifiedDaily(string path,out bool incomplete)
+    SnapshotHealth VerifyManaged(string path)
     {
-        incomplete=false;
         try{
-            if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return false;
+            if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return SnapshotHealth.Unverified;
             using var stage=new WorkDirectory(root);
-            var stored=Stage(path,stage.Name,verifyDaily:true);
-            incomplete=stored.Damaged!=0||stored.Missing!=0;
-            return !incomplete;
+            var stored=Stage(path,stage.Name,verifyManaged:true);
+            return stored.Damaged!=0||stored.Missing!=0?SnapshotHealth.Incomplete:SnapshotHealth.Complete;
         }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or SqliteException){
-            return false;
+            return SnapshotHealth.Unverified;
         }
     }
     static Manifest? ReadManifest(ZipArchiveEntry entry)
@@ -427,14 +444,14 @@ public sealed partial class Store
             LocalPicture(owner) is not {} current||!files.TryGetValue(current,out var activeHash)||activeHash!=hash);
     }
 
-    static (LibraryState State,int Missing,int Damaged) Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
+    static (LibraryState State,int Missing,int Damaged) Stage(string path,string folder,bool durable=false,bool verifyManaged=false)
     {
         using var zip=ZipFile.OpenRead(path);
         if(zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
             throw new InvalidDataException("备份缺少有效清单。");
         var manifest=ReadManifest(manifestEntry);
         if(manifest is null||manifest.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true||
-            verifyDaily&&manifest.ManagedSnapshot!=Path.GetFileName(path))
+            verifyManaged&&manifest.ManagedSnapshot!=Path.GetFileName(path))
             throw new InvalidDataException("无法识别备份格式。");
         var known=new HashSet<string>(FileComparer);
         var damaged=new HashSet<string>(FileComparer);
@@ -448,7 +465,7 @@ public sealed partial class Store
             if(!known.Add(name)||!manifest.Files.TryGetValue(name,out string? expected)||(name!=DbName&&!Asset(name)))
                 throw new InvalidDataException("备份清单包含重复或无效路径。");
             // Rotation verifies every byte but only needs a physical database for SQLite.
-            bool materialize=!verifyDaily||name==DbName;
+            bool materialize=!verifyManaged||name==DbName;
             if(entry.Length<0||entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0||materialize&&(free-=entry.Length)<0)
                 throw new InvalidDataException("备份项目过大或剩余空间不足。");
             var target=Path.GetFullPath(Path.Combine(folder,name));
@@ -463,7 +480,7 @@ public sealed partial class Store
             if(probe is {Complete:false})damaged.Add(name);
             if(durable)output?.Flush(flushToDisk:true);
         }
-        if(known.Count!=manifest.Files.Count||verifyDaily&&known.SelectMany(AssetParents).Any(known.Contains))
+        if(known.Count!=manifest.Files.Count||verifyManaged&&known.SelectMany(AssetParents).Any(known.Contains))
             throw new InvalidDataException("备份文件不完整或路径冲突。");
         using var source=Open(Path.Combine(folder,DbName),SqliteOpenMode.ReadOnly);
         CheckIntegrity(source);
