@@ -136,7 +136,7 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 - [迁移与备份](tests/LibraryChecks/GalleryMigrationChecks.cs)、[图片状态](tests/LibraryChecks/GalleryPictureChecks.cs) 和 [删除事务](tests/LibraryChecks/GalleryRecoveryChecks.cs) 随 LibraryChecks 运行。覆盖完整安全快照回退、再次备份和移除失联登记，核验旧包、相册、同帧双图、原图与摘要。模拟空副本、仅写文件头、混合批次和计划改名受阻，重启两次再验证独立删除、迁移和重定位。保留原图或凭据冲突、解码失败、占用、取消、SQLite 中断、回收前后与提交前后重启反例。默认模拟回收站，真实回收测试只在隔离 Windows 环境显式设置进程变量 `YC_GALLERY_RECYCLE_TEST=1`，仅回收本次生成的测试图。
 - [版本筛选](tests/PlaybackHostChecks/GalleryCatalogChecks.cs)覆盖字幕、日期与格式组合、同帧组预览和收藏。`-GalleryOnly` 实际导出匹配版本，检查文件数量、字节一致、同名保护、预取消和明暗主题下的导出数量。
 - [旧档图片引用](tests/LibraryChecks/GalleryArtworkChecks.cs)随 LibraryChecks 覆盖封面、背景、首页图、同帧双图、跨盘同名图、提交前新增引用、保存失败回滚、重启及备份恢复。
-- [图库备份完整性](tests/LibraryChecks/GalleryBackupChecks.cs)随 LibraryChecks 运行。覆盖默认和自定义目录、空图、PNG 截断、JPEG 内嵌缩略图、旧包、重名保护、恢复前快照、修复前后轮换优先级、当日重试及替换前文件变化。图片结构检查不能证明所有像素可正确解码。
+- [图库备份完整性](tests/LibraryChecks/GalleryBackupChecks.cs)随 LibraryChecks 运行。覆盖默认和自定义目录、空图、PNG 截断、等长损坏、分块读取、调色板与校验值、JPEG 内嵌缩略图及行数、BMP 尺寸、旧包、重名保护、恢复前快照、修复前后轮换优先级、当日重试及替换前文件变化。`-GalleryOnly` 另用 WPF 解码验证原图受损后已有好包仍能恢复。图片结构检查不能证明所有像素可正确解码。
 - [档案删除](tests/LibraryChecks/GalleryArchiveDeleteChecks.cs)与[旧档丢失登记](tests/LibraryChecks/GalleryOrphanChecks.cs)使用隔离 SQLite 和模拟回收站。覆盖断盘、同名不同季、备份期间新增计划、日志被占用、事务失败后无关保存、重启、混合批次、取消、确认失效及原件和核对记录保留。`./tests/RunShellChecks.ps1 -GalleryOnly -Keep` 另验档案删除的确认与拦截、图库人工核对弹窗和实际重启。
 - `./tests/RunShellChecks.ps1 -GalleryHd` 单独运行[高清基准](tests/GalleryHdChecks.cs)。启动前需至少 3 GiB 临时空间，生成期间余量低于 1 GiB 时停止。96 张不同的 1080p、4K、竖图和超宽图覆盖冷暖缓存、完整内容校验、连续与跳跃滚动、切图、缩放和释放。另测万条资料的搜索、单张与批量收藏及 SQLite 保存。报告应用缓存和逻辑读取量，分别记录界面响应与加载完成耗时。离屏结果不作实屏帧率或 CI 耗时门槛。
 - `./tests/RunDpiChecks.ps1 -Keep` 覆盖截图库。实机另验拖入、跨应用拖出、剪贴板及外置磁盘，使用临时副本，勿清空回收站。

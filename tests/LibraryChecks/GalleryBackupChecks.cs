@@ -12,8 +12,16 @@ internal static class GalleryBackupChecks
     {
         CheckFormats(check);
         foreach(bool custom in new[]{false,true})
-            await Exercise(Path.Combine(tmp,"gallery-zip-"+custom),custom,check);
+            foreach(bool equalLength in new[]{false,true})
+                await Exercise(Path.Combine(tmp,$"gallery-zip-{custom}-{equalLength}"),custom,equalLength,check);
         Console.WriteLine("PASS damaged gallery assets, protected ZIP, snapshot rotation, legacy daily retry and rollback");
+    }
+
+    static byte[] Flip(int offset)
+    {
+        var changed=Png.ToArray();
+        changed[offset]^=1;
+        return changed;
     }
 
     static void CheckFormats(Action<bool,string> check)
@@ -22,6 +30,25 @@ internal static class GalleryBackupChecks
         byte[] jpeg=Convert.FromBase64String("/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/wAALCAABAAEBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APlSv//Z");
         int size=jpeg.Length+2;
         byte[] pair=[0xff,0xd8,0xff,0xe1,(byte)(size>>8),(byte)size,..jpeg,..jpeg[2..]];
+        int frame=jpeg.AsSpan().IndexOf(new byte[]{0xff,0xc0});
+        byte[] badWidth=jpeg.ToArray(),noHeight=jpeg.ToArray();
+        badWidth[frame+8]=0;
+        noHeight[frame+6]=0;
+        byte[] withLines=[..noHeight[..^2],0xff,0xdc,0,4,0,1,0xff,0xd9];
+        // 1x1, 24-bit bitmap and the same file with no image width.
+        byte[] bmp=Convert.FromHexString("424D3A000000000000003600000028000000010000000100000001001800"+
+            "000000000400000000000000000000000000000000000000FFFFFF00");
+        byte[] badBitmap=bmp.ToArray();
+        badBitmap[18]=0;
+        // Identical pixels split into two consecutive IDATs. CRCs in these
+        // fixtures are independent constants, not supplied by the probe.
+        byte[] split=[..Png[..33],..Convert.FromHexString(
+            "000000044944415478DA6364C0B942B70000000749444154F80F00010501013FFAB916"),..Png[56..]];
+        byte[] indexed=Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAMAAAAoyzS7AAAAA1BMVEUBAgMNh2TVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==");
+        byte[] badPalette=indexed.ToArray();
+        badPalette[42]^=1;
+        byte[] badCompression=[..Png[..41],..new byte[11],0x6c,0x29,0x3e,0x42,..Png[56..]];
         bool Valid(string name,byte[] data,int block)
         {
             var probe=new GalleryImageProbe(name,data.Length);
@@ -34,10 +61,28 @@ internal static class GalleryBackupChecks
                 "embedded JPEG end marker cannot hide a truncated main image "+block);
             check(Valid("shot.PNG",[..Png,42],block)&&!Valid("shot.png",Png[..^1],block),
                 "PNG chunk and trailer across buffers "+block);
+            check(Valid("shot.png",split,block),"PNG consecutive data chunks "+block);
+            check(Valid("shot.png",indexed,block)&&!Valid("shot.png",badPalette,block),"PNG indexed palette and CRC "+block);
+            check(!Valid("shot.png",badCompression,block),"PNG invalid zlib header with valid chunk CRC "+block);
+            foreach(int offset in new[]{19,29,45,54,67})
+                check(!Valid("shot.png",Flip(offset),block),$"PNG same-size damage at {offset}, buffer {block}");
+            foreach(var (offset,value,crc) in new[]{
+                (19,0,"5ADE673C"),(23,0,"7E40DFA7"),(24,1,"B80C6E73"),(25,3,"28CB34BB"),
+                (26,1,"B4DE6635"),(27,1,"AC073D43"),(28,2,"5B126D2E")}){
+                var malformed=Png.ToArray();
+                malformed[offset]=(byte)value;
+                Convert.FromHexString(crc).CopyTo(malformed,29);
+                check(!Valid("shot.png",malformed,block),$"PNG invalid header or absent palette with valid CRC at {offset}, buffer {block}");
+            }
+            check(!Valid("shot.png",[..Png[..33],..Png[8..]],block),"PNG repeated header "+block);
+            check(!Valid("shot.jpg",badWidth,block),"JPEG zero width "+block);
+            check(!Valid("shot.jpg",noHeight,block)&&Valid("shot.jpg",withLines,block),
+                "JPEG zero frame height requires a valid line count "+block);
+            check(Valid("shot.bmp",bmp,block)&&!Valid("shot.bmp",badBitmap,block),"BMP width "+block);
         }
     }
 
-    static async Task Exercise(string folder,bool custom,Action<bool,string> check)
+    static async Task Exercise(string folder,bool custom,bool equalLength,Action<bool,string> check)
     {
         string root=Path.Combine(folder,"profile");
         string external=Directory.CreateDirectory(Path.Combine(folder,"disk")).FullName;
@@ -53,7 +98,7 @@ internal static class GalleryBackupChecks
         if(custom)await files.MoveAsync(external,true);
         var current=archive.All().Single();
         string full=GalleryPaths.Resolve(root,current.StorageRoot,current.Path);
-        void Expect(bool ok,string text)=>check(ok,$"gallery backup custom={custom} {text}");
+        void Expect(bool ok,string text)=>check(ok,$"gallery backup custom={custom} equalLength={equalLength} {text}");
         bool Refused(Action write)
         {
             try{write();return false;}catch(IOException){return true;}
@@ -72,23 +117,26 @@ internal static class GalleryBackupChecks
         File.Move(full,full+".missing");
         Expect(Refused(()=>store.Backup(manual))&&File.ReadAllBytes(manual).SequenceEqual(good),"missing original");
         File.Move(full+".missing",full);
-        foreach(int size in new[]{0,8,64}){
-            File.WriteAllBytes(full,Png[..size]);
-            Expect(files.Inspect(current)==GalleryPicture.Damaged,"gallery can relink the damaged asset "+size);
-            Expect(Refused(()=>store.Backup(manual))&&File.ReadAllBytes(manual).SequenceEqual(good),"preserve good ZIP "+size);
-            string salvage=Path.Combine(folder,$"partial-{size}.zip");
-            Expect(!store.Backup(salvage,false)&&store.Preview(salvage).Contains("1 张损坏"),"visible partial "+size);
-            using var target=new Store(Path.Combine(folder,"restore-"+size));
+        byte[][] examples=equalLength?[Flip(45),Flip(19),Flip(54)]:[[],Png[..8],Png[..64]];
+        for(int sample=0;sample<examples.Length;sample++){
+            byte[] damaged=examples[sample];
+            File.WriteAllBytes(full,damaged);
+            Expect(files.Inspect(current)==GalleryPicture.Damaged,"gallery can relink the damaged asset "+sample);
+            Expect(Refused(()=>store.Backup(manual))&&File.ReadAllBytes(manual).SequenceEqual(good),"preserve good ZIP "+sample);
+            string salvage=Path.Combine(folder,$"partial-{sample}.zip");
+            Expect(!store.Backup(salvage,false)&&store.Preview(salvage).Contains("1 张损坏"),"visible partial "+sample);
+            string destination=Path.Combine(folder,"restore-"+sample);
+            using var target=new Store(destination);
             var restored=target.Restore(salvage);
             var image=restored.Captures.Single();
             Expect(image.Id==current.Id&&image.Favorite&&image.StorageRoot==""&&restored.Seasons.Single().Rating==9&&
-                File.ReadAllBytes(Path.Combine(folder,"restore-"+size,image.Path)).SequenceEqual(Png[..size]),"partial salvage "+size);
-            var backups=Path.Combine(folder,"restore-"+size,"backups");
+                File.ReadAllBytes(Path.Combine(destination,image.Path)).SequenceEqual(damaged),"partial salvage "+sample);
+            var backups=Path.Combine(destination,"backups");
             var before=Directory.GetFiles(backups,"恢复前-*.zip");
             target.Restore(manual);
             string rollback=Directory.GetFiles(backups,"恢复前-*.zip").Except(before).Single();
             Expect(target.Preview(rollback).Contains("1 张损坏")&&target.Restore(rollback).Captures.Single().Id==current.Id&&
-                File.ReadAllBytes(Path.Combine(folder,"restore-"+size,image.Path)).SequenceEqual(Png[..size]),"complete safety snapshot "+size);
+                File.ReadAllBytes(Path.Combine(destination,image.Path)).SequenceEqual(damaged),"complete safety snapshot "+sample);
             await store.BackupBeforeChangeAsync(prior,true);
         }
         Expect(File.Exists(protectedCopy)&&Directory.GetFiles(prior,"*.zip").Length==4,"bad snapshots cannot evict a good one");
@@ -98,7 +146,7 @@ internal static class GalleryBackupChecks
         Expect(File.ReadAllBytes(today).SequenceEqual(healthy),"healthy daily protected while live image is damaged");
         // An older writer produced a consistent checksum for an incomplete
         // image. Remove any modern warning so validation must inspect the bytes.
-        File.Copy(Path.Combine(folder,"partial-8.zip"),today,true);
+        File.Copy(Path.Combine(folder,"partial-1.zip"),today,true);
         using(var zip=ZipFile.Open(today,ZipArchiveMode.Update)){
             var entry=zip.GetEntry("manifest.json")!;
             JsonNode manifest;
@@ -126,7 +174,9 @@ internal static class GalleryBackupChecks
         store.AutoBackup(oldDaily);
         foreach(string zip in new[]{today,Path.Combine(daily,name)}){
             using var file=ZipFile.OpenRead(zip);
-            Expect(file.Entries.Single(e=>e.Name.EndsWith(".png")).Length==Png.Length&&
+            using var input=file.Entries.Single(e=>e.Name.EndsWith(".png")).Open();
+            var contents=new byte[Png.Length];
+            Expect(input.ReadAtLeast(contents,contents.Length,false)==Png.Length&&contents.SequenceEqual(Png)&&input.ReadByte()==-1&&
                 !store.Preview(zip).Contains("损坏"),"daily repair on the same date");
         }
         Expect(Directory.GetFiles(oldDaily,"*.zip").Any(p=>File.ReadAllBytes(p).SequenceEqual(previous)),

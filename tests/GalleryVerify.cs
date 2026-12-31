@@ -70,6 +70,46 @@ internal sealed partial class Shell
         }finally{preview.Closed-=Done;}
     }
 
+    static async Task EqualLengthDamage(string folder,Action<bool,string> check)
+    {
+        string input=Path.Combine(folder,"pixel.png");
+        byte[] png=Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        File.WriteAllBytes(input,png);
+        static void Decode(string file){
+            using var stream=File.OpenRead(file);
+            GalleryBitmap.Read(stream,256);
+        }
+        foreach(string location in new[]{"default","custom"}){
+            string root=Path.Combine(folder,location);
+            using var db=new Store(root);
+            var data=new LibraryState();
+            var archive=new GalleryArchive(data.Captures,()=>db.Save(data),data.Gallery);
+            var files=new GalleryFiles(root,archive,Decode);
+            await files.ImportAsync([input]);
+            if(location=="custom")await files.MoveAsync(Directory.CreateDirectory(Path.Combine(folder,"disk")).FullName,true);
+            var item=archive.All().Single();
+            string path=GalleryPaths.Resolve(root,item.StorageRoot,item.Path);
+            string zip=root+".zip";
+            check(files.Inspect(item)==GalleryPicture.Available&&db.Backup(zip,false),location+" decodable pixel backed up");
+            var bad=png.ToArray();
+            bad[19]^=1; // Width 1 becomes 0 without changing chunk lengths.
+            File.WriteAllBytes(path,bad);
+            bool rejected=false;
+            try{Decode(path);}catch(Exception e)when(e is FormatException or InvalidDataException or NotSupportedException){rejected=true;}
+            check(rejected&&files.Inspect(item)==GalleryPicture.Damaged,location+" gallery and WPF reject invalid PNG width");
+            bool refused=false;
+            try{db.Backup(zip);}catch(IOException){refused=true;}
+            string destination=root+"-restored";
+            using var copy=new Store(destination);
+            var restored=copy.Restore(zip).Captures.Single();
+            string file=GalleryPaths.Resolve(destination,restored.StorageRoot,restored.Path);
+            check(refused&&restored.Id==item.Id&&File.ReadAllBytes(file).SequenceEqual(png)&&
+                new ProfileImages(destination).Picture(restored.Path,1) is {PixelWidth:1,PixelHeight:1},
+                location+" protected backup restores the original WPF pixel");
+        }
+    }
+
     async Task GallerySafety(Action<string> log,Func<string,Task> snapshot,Action<UIElement,Key> press)
     {
         var failures=new List<string>();
@@ -78,6 +118,7 @@ internal sealed partial class Shell
             if(!ok)failures.Add(message);
         }
         var dir=Directory.CreateDirectory(Local("safety")).FullName;
+        await EqualLengthDamage(dir,Check);
         var input=Path.Combine(dir,"fresh.png");Fixture(input,3);
         var data=new LibraryState();
         var fixture=new GalleryArchive(data.Captures,()=>{},data.Gallery);
