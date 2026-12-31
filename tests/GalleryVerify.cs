@@ -184,6 +184,11 @@ internal sealed partial class Shell
             Log($"VIEW {name} dpi={dpi} {stage.ActualWidth:F0}x{stage.ActualHeight:F0}");
         }
         try{
+            if(Environment.GetCommandLineArgs().Contains("--gallery-hd")){
+                Hide();
+                await GalleryHdChecks.RunAsync(Local("gallery-hd"),Log);
+                Log("PASS GALLERY HD");Close();return;
+            }
             Width=1170;Height=764;
             if(File.Exists(Local("done"))){
                 Navigate(GalleryRoute);

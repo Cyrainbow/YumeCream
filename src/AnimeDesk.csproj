@@ -33,6 +33,7 @@
   <ItemGroup>
     <Compile Condition="'$(Verification)' == 'true'" Include="../tests/ShellVerify.cs" />
     <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GalleryIntegration.cs')" Include="../tests/GalleryIntegration.cs;../tests/GalleryVisualChecks.cs" />
+    <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GalleryHdChecks.cs')" Include="../tests/GalleryHdChecks.cs" />
     <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GlyphAudit.cs')" Include="../tests/GlyphAudit.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />

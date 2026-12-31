@@ -224,7 +224,7 @@ internal static class GalleryVisualChecks
         viewer.Close();
     }
 
-    static IEnumerable<Button> Buttons(DependencyObject node)
+    internal static IEnumerable<Button> Buttons(DependencyObject node)
     {
         if(node is Button button){yield return button;yield break;}
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
@@ -253,7 +253,7 @@ internal static class GalleryVisualChecks
         Check(await images.LoadAsync(file,false,CancellationToken.None)==null,"Deleted file must not return old pixels.");
     }
 
-    static void Draw(FrameworkElement view,double width=1070)
+    internal static void Draw(FrameworkElement view,double width=1070)
     {
         var size=new Size(width,630);
         view.Measure(size);
@@ -261,7 +261,7 @@ internal static class GalleryVisualChecks
         view.UpdateLayout();
     }
 
-    static async Task Settle(GalleryWall wall)
+    internal static async Task Settle(GalleryWall wall)
     {
         var elapsed=Stopwatch.StartNew();
         do{
@@ -286,7 +286,7 @@ internal static class GalleryVisualChecks
         encoder.Save(stream);
     }
 
-    static void Check(bool condition,string name)
+    internal static void Check(bool condition,string name)
     {
         if(!condition)throw new InvalidOperationException(name);
     }
