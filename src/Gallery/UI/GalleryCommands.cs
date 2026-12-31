@@ -160,8 +160,8 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     internal void Delete(IReadOnlyList<GalleryItem> items,CancellationToken token)
     {
         string scope=items.Count>1?"包含整组的所有版本，即使另一版本被筛选隐藏。":"只删除当前版本。";
-        if(items.Count==0||!DialogFrame.Confirm(null,$"将 {items.Count} 张图片移入 Windows 回收站？{scope}相册中的对应记录也会移除。原视频和外部原图会保留。","删除图片"))return;
-        _=Run(t=>files.DeleteAsync(items,t),"已移到回收站",token);
+        if(items.Count==0||!DialogFrame.Confirm(null,$"从截图库和相册中删除 {items.Count} 张图片？{scope}仍用作封面、背景或其他截图的文件会保留，其余图库文件移入 Windows 回收站。原视频和外部原图不受影响。","删除图片"))return;
+        _=Run(t=>files.DeleteAsync(items,t),"已从截图库移除",token);
     }
     internal void Storage(CancellationToken token)
     {

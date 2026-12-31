@@ -43,7 +43,7 @@ internal sealed partial class Shell
         var files=new GalleryFiles(root,gallery,path=>{
             using var stream=File.OpenRead(path);
             GalleryBitmap.Read(stream,256);
-        });
+        },()=>GalleryPaths.Artwork(root,state.Seasons,pref.HeroImage));
         var actions=new GalleryCommands(gallery,files,dialogs,Resolve,
             ()=>!ending&&!restore&&!backups.Busy&&!preparingChange&&!scanning&&player==null&&mini==null&&!switchingPlayer,
             ()=>pref.Private,GallerySources,ReplayGallery,GalleryArtwork);

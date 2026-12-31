@@ -52,6 +52,23 @@ internal static class GalleryPaths
     internal static string Key(string profile,string storageRoot,string path)=>
         Path.GetFullPath(Path.Combine(string.IsNullOrEmpty(storageRoot)?profile:Path.Combine(storageRoot,"YumeCream"),path));
 
+    // Artwork is always relative to the profile, even when new captures go
+    // to a different disk. No file probes or mutable rows cross this boundary.
+    internal static IReadOnlySet<string> Artwork(string profile,IEnumerable<Season> seasons,string? heroImage)
+    {
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string prefix=Path.TrimEndingDirectorySeparator(Path.GetFullPath(profile))+Path.DirectorySeparatorChar;
+        void Keep(string? relative)
+        {
+            if(string.IsNullOrWhiteSpace(relative)||Path.IsPathRooted(relative)||relative.Contains('\0'))return;
+            string full=Key(profile,"",relative);
+            if(full.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))paths.Add(full);
+        }
+        Keep(heroImage);
+        foreach(var season in seasons){Keep(season.Cover);Keep(season.Background);}
+        return paths;
+    }
+
     internal static string Resolve(string profile,string storageRoot,string path)
     {
         var parts=path.Split(['\\','/']);

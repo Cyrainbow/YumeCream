@@ -4,15 +4,16 @@ namespace AnimeDesk;
 
 // Take immutable selections on the UI thread. Only disk work runs off-thread.
 // The archive revalidates the selected records at the synchronous save boundary.
-internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<string>? validateImage=null)
+internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<string>? validateImage=null,
+    Func<IReadOnlySet<string>>? artwork=null)
 {
     readonly Action<string> recycle=GalleryRecycle.Send;
 
     internal bool Busy {get;private set;}
 
 #if LIBRARY_CHECKS
-    internal GalleryFiles(string profile,GalleryArchive archive,Action<string> validate,Action<string> recycle)
-        :this(profile,archive,validate)=>this.recycle=recycle;
+    internal GalleryFiles(string profile,GalleryArchive archive,Action<string> validate,Action<string> recycle,
+        Func<IReadOnlySet<string>>? artwork=null):this(profile,archive,validate,artwork)=>this.recycle=recycle;
 #endif
 
     internal static void RequireRelease(string root,GalleryArchive gallery,string seasonId)=>
@@ -93,6 +94,7 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         archive.RequireCurrent(selected);
         var all=archive.All();
         var shared=all.Where(i=>!ids.Contains(i.Id)).Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(artwork!=null)shared.UnionWith(artwork());
         var targets=selected.Where(i=>!shared.Contains(Key(i))).DistinctBy(Key,StringComparer.OrdinalIgnoreCase).ToArray();
         if(targets.Length==0){archive.Remove(selected);return Task.CompletedTask;}
         archive.EnsureCaptureIds();
@@ -100,7 +102,13 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         return Change("",copies=>{
             var receipt=copies.Preserve(targets,previous);
             copies.Recycle(recycle);
-            return ()=>archive.Remove(selected,receipt);
+            return ()=>{
+                // Recheck on the owner thread. A new reference during recycling
+                // requires the same file rollback as a failed database commit.
+                if(artwork?.Invoke() is {} live&&targets.Any(i=>live.Contains(Key(i))))
+                    throw new InvalidOperationException("图片已用作封面或背景，请重新选择。");
+                archive.Remove(selected,receipt);
+            };
         },token,shell:true);
     }
 
