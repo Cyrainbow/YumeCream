@@ -42,6 +42,10 @@
     <EmbeddedResource Include="$(NativeCoreDir)/manifest.json" LogicalName="YumeCream.PlaybackManifest"
                       Condition="Exists('$(NativeCoreDir)/manifest.json')" />
   </ItemGroup>
+  <Target Name="RejectVerificationPublish" BeforeTargets="PrepareForPublish">
+    <Error Condition="'$(Verification)' == 'true' or $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;, ])VERIFY([;, ]|$)'))"
+           Text="Verification builds cannot be published." />
+  </Target>
   <Target Name="CheckPlaybackCore" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(Verification)' != 'true'">
     <Error Condition="'$(SelfContained)' != 'false'" Text="YumeCream requires the .NET Desktop runtime." />
     <Error Condition="!Exists('$(NativeCoreDir)/manifest.json') or !Exists('$(NativeCoreDir)/bin/libmpv-2.dll')"

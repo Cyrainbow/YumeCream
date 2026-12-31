@@ -135,9 +135,9 @@ internal static class GalleryFileChecks
         await bin.DeleteAsync([both[0]]);
         Verify(!File.Exists(Location(both[0]))&&archive.All().Count==1&&File.Exists(unmanaged),
             "recycle removes selected record only");
-        File.Move(Location(both[1]),Location(both[1])+".missing");
-        await files.ForgetMissingAsync(both[1]);
-        Verify(archive.All().Count==0&&File.Exists(unmanaged)&&File.ReadAllBytes(input).SequenceEqual(Png),
+        archive.Relocate([(both[1],both[1].StorageRoot,"shots/gallery/absent.png")]);
+        await files.ForgetMissingAsync(archive.All().Single());
+        Verify(archive.All().Count==0&&File.Exists(unmanaged)&&File.Exists(Location(both[1]))&&File.ReadAllBytes(input).SequenceEqual(Png),
             "forget missing never deletes the source");
         await MultipleRoots(folder,Verify);
         await MissingOriginals(folder,Verify);
@@ -160,7 +160,9 @@ internal static class GalleryFileChecks
         await db.BackupBeforeChangeAsync(target,true);
         string protectedCopy=Directory.GetFiles(target,"*.zip").Single();
         var before=File.ReadAllBytes(complete);
-        File.Move(original,original+".away");
+        var registered=shot.Path;
+        shot.Path=@"shots\Missing.png";
+        db.Save(state);
         bool refused=false;
         try{db.Backup(complete);}catch(IOException){refused=true;}
         check(refused&&before.SequenceEqual(File.ReadAllBytes(complete)),"missing local original cannot replace a complete backup");
@@ -191,7 +193,8 @@ internal static class GalleryFileChecks
         string daily=Path.Combine(folder,"daily");
         try{db.AutoBackup(daily);}catch(IOException){dailyRefused=true;}
         check(dailyRefused&&Directory.GetFiles(daily,"*.zip").Length==0,"no partial daily backup blocks a later retry");
-        File.Move(original+".away",original);
+        shot.Path=registered;
+        db.Save(state);
         db.AutoBackup(daily);
         check(!db.Preview(Directory.GetFiles(daily,"*.zip").Single()).Contains("失联"),"complete daily retry uses normalized path");
     }

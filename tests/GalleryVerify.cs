@@ -89,15 +89,17 @@ internal sealed partial class Shell
             await files.ImportAsync([input]);
             if(location=="custom")await files.MoveAsync(Directory.CreateDirectory(Path.Combine(folder,"disk")).FullName,true);
             var item=archive.All().Single();
-            string path=GalleryPaths.Resolve(root,item.StorageRoot,item.Path);
             string zip=root+".zip";
             check(files.Inspect(item)==GalleryPicture.Available&&db.Backup(zip,false),location+" decodable pixel backed up");
             var bad=png.ToArray();
             bad[19]^=1; // Width 1 becomes 0 without changing chunk lengths.
-            File.WriteAllBytes(path,bad);
+            const string relative="shots/gallery/bad-width.png";
+            string path=GalleryPaths.Resolve(root,item.StorageRoot,relative);
+            using(var output=File.Open(path,FileMode.CreateNew,FileAccess.Write))output.Write(bad);
+            archive.Relocate([(item,item.StorageRoot,relative)]);
             bool rejected=false;
             try{Decode(path);}catch(Exception e)when(e is FormatException or InvalidDataException or NotSupportedException){rejected=true;}
-            check(rejected&&files.Inspect(item)==GalleryPicture.Damaged,location+" gallery and WPF reject invalid PNG width");
+            check(rejected&&files.Inspect(archive.All().Single())==GalleryPicture.Damaged,location+" gallery and WPF reject invalid PNG width");
             bool refused=false;
             try{db.Backup(zip);}catch(IOException){refused=true;}
             string destination=root+"-restored";
@@ -160,10 +162,10 @@ internal sealed partial class Shell
         }
         var names=await Options();
         Check(names.Contains("从头播放")&&!names.Contains("回到这一刻"),"imported image starts at beginning");
-        File.Move(path,path+".missing");
+        video.Path=Path.Combine(dir,"absent.mkv");
         names=await Options();
         Check(!names.Contains("从头播放")&&!names.Contains("回到这一刻"),"missing video blocked before rescan");
-        File.Move(path+".missing",path);
+        video.Path=path;
         Check((await Options()).Contains("从头播放"),"original available again");
         await adapter.ImportAsync([input]);
         fixture.Link(fixture.All()[1],two.Id,"","");
@@ -200,9 +202,15 @@ internal sealed partial class Shell
             Check(Headers()==2,"renaming preserves two sections");
             fixture.Link(fixture.All()[1],one.Id,"","");view.Refresh();
             Check(Headers()==1,"same season stays together");
-            File.WriteAllBytes(damaged,File.ReadAllBytes(input)[..64]);
+            void SelectBroken(string relative,byte[] bytes){
+                damaged=GalleryPaths.Resolve(dir,original.StorageRoot,relative);
+                using(var output=File.Open(damaged,FileMode.CreateNew,FileAccess.Write))output.Write(bytes);
+                fixture.Relocate([(original,original.StorageRoot,relative)]);
+                original=Shot();
+            }
+            SelectBroken("shots/gallery/truncated.png",File.ReadAllBytes(input)[..64]);
             Check(await Task.Run(()=>adapter.Inspect(original))==GalleryPicture.Damaged,"truncated PNG via WPF decoder");
-            File.WriteAllBytes(damaged,[]);
+            SelectBroken("shots/gallery/empty.png",[]);
             view.Refresh();
             await Preview(false);
             names=await Options();
