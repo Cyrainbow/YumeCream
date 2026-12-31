@@ -20,7 +20,20 @@ internal readonly record struct CaptureBatch(IReadOnlyList<PlayerCapture> Saved,
 
 internal static class CaptureFiles
 {
-    internal static string Folder(string root,PlayerItem item)=>Path.Combine(root,Name(item.Title));
+    // An unavailable destination disables saving/opening, never playback.
+    // Check at the point of use: the season or title folder can have been
+    // replaced by a junction since the host created the playback request.
+    internal static string Folder(string root,PlayerItem item)
+    {
+        if(!Path.IsPathFullyQualified(root)||root[1]!=':')return "";
+        try{
+            var folder=Path.Combine(root,Name(item.Title));
+            for(DirectoryInfo? current=new(folder);current!=null;current=current.Parent){
+                if(current.LinkTarget!=null)return "";
+            }
+            return folder;
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){return "";}
+    }
 
     static string Name(string name)
     {
@@ -38,6 +51,7 @@ internal static class CaptureFiles
         CaptureWriter write,Action<string>? copy,CancellationToken cancel,DateTime? timestamp=null)
     {
         cancel.ThrowIfCancellationRequested();
+        if(folder=="")throw new IOException("截图目录不可用。");
         Directory.CreateDirectory(folder);
         string temp=Path.Combine(folder,".capture-"+Guid.NewGuid().ToString("N"));
         string plain=temp+"-0.png", captioned=temp+"-1.png";
@@ -68,6 +82,11 @@ internal static class CaptureFiles
                 catch(Exception e) when(shots.Count==1 && e is IOException or UnauthorizedAccessException){
                     incomplete=true;
                 }
+            }
+            // Only two published files from this single frame read share a token.
+            if(shots.Count==2){
+                string token=Guid.NewGuid().ToString("N");
+                for(int i=0;i<shots.Count;i++)shots[i]=shots[i] with{GroupId=token};
             }
             return new(shots,frame.Subtitles&&!incomplete,incomplete);
         }

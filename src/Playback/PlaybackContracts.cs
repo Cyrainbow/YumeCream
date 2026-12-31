@@ -6,7 +6,10 @@ public sealed record PlayerRequest(IReadOnlyList<PlayerItem> Items, int Index, s
     bool Private = false, double? StartSeconds = null, string SeasonKey = "", bool Silent = false, bool Hold = false, bool StartMuted = false, double Rate = 1);
 public sealed record PlayerProgress(PlayerItem Item, double Position, double Duration, double Elapsed,
     double From, double To, bool Flush, bool Ended, string SessionId);
-public sealed record PlayerCapture(PlayerItem Item, double Position, string Path, bool Subtitles);
+public sealed record PlayerCapture(PlayerItem Item, double Position, string Path, bool Subtitles)
+{
+    public string GroupId {get;init;} = "";
+}
 
 // A snapshot can outlive the normal player. It contains no live renderer, HWND or callbacks.
 internal sealed record PlaybackPoint(int Index, double Position, bool Playing, double Rate, string Preferred,

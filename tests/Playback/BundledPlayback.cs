@@ -604,8 +604,9 @@ internal sealed partial class Shell
         }
         var clean = Pixels(false);
         var withSubs = Pixels(true);
-        PlaybackProbe.Require(state.Captures.Count==2&&state.Captures.All(c=>c.Favorite==c.Subtitles),
-            "only the captioned preview is marked favorite");
+        PlaybackProbe.Require(state.Captures.Count==2&&state.Captures.All(c=>c.Favorite&&c.GroupId!="")&&
+            state.Captures[0].GroupId==state.Captures[1].GroupId&&state.Captures[0].Id!=state.Captures[1].Id,
+            "a paired favorite retains two distinct images with the same frame token");
         // The fixture has a moving pattern above an entirely black lower band.
         const int split = 960 * 320;
         PlaybackProbe.Require(clean.AsSpan(0, split).SequenceEqual(withSubs.AsSpan(0, split)) &&

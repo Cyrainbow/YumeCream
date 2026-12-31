@@ -13,5 +13,6 @@
     <Compile Include="../../src/Playback/Capture/**/*.cs;../../src/Playback/PlayerState/**/*.cs" />
     <Compile Include="../../src/PlaybackHost/**/*.cs" />
     <Compile Include="../../src/Gallery/GalleryArchive.cs;../../src/Playback/CaptureExport.cs" />
+    <Compile Include="../../src/Gallery/Core/*.cs;../../src/Library/GalleryPaths.cs" />
   </ItemGroup>
 </Project>
