@@ -89,7 +89,7 @@ internal sealed partial class Shell
         var info=new DisplayInfo{Size=Marshal.SizeOf<DisplayInfo>()};
         if(!GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info))return 0;
         var limits=Marshal.PtrToStructure<MinMaxInfo>(lParam);
-        var area=info.Work;
+        var area=galleryFullScreen?info.Monitor:info.Work;
         limits.MaxPosition=new(area.Left-info.Monitor.Left,area.Top-info.Monitor.Top);
         limits.MaxSize=new(area.Right-area.Left,area.Bottom-area.Top);
         var dpi=VisualTreeHelper.GetDpi(this);

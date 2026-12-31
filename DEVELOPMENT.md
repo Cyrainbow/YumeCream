@@ -53,7 +53,9 @@ Set-Location YumeCream
 | src/Fonts | 内置思源黑体、可选的 MiSans 导入与校验，源码压缩包不含字体二进制文件，来源与校验见[字体说明](src/Fonts/README.md) |
 | src/AppProfile.cs、ProfileImages.cs | 只读档案位置、图标和按档案隔离的图片读取 |
 | src/Presentation/ | 导航与返回位置、评价草稿和显式保存、设置失败回退。ShelfQuery、HomeQuery、SeasonDetail、HistoryQuery 分别负责列表、首页、剧集、历史和统计的展示数据。共用 PlaybackSummary 计算续播版本与进度 |
-| src/Gallery/ | GalleryArchive 管理登记、查询、收藏和失败回滚。GalleryView 呈现已有的「我的截图」，菜单使用 GalleryItem 快照 |
+| src/Gallery/ 与 Core | GalleryArchive 负责截图登记、收藏、相册和存储位置的事务。GalleryQuery 用同帧令牌及来源证据分组。GalleryView 为详情页保留快速回看 |
+| src/Gallery/UI 与 Visual | GalleryPage 管理浏览状态，GalleryCommands 协调用户请求。GalleryWall 按视口取图，GalleryPreview 只保留当前预览，GalleryThumbnails 管理可清理缓存 |
+| src/Gallery/Files | GalleryFiles 管理导入、迁移、定位与删除，GalleryCopies 校验新副本，GalleryRecycle 要求 Windows 回执。跨模块入口见 [GalleryHost](src/GalleryHost.cs)和[接入契约](docs/adr/0016-gallery.md) |
 | src/Settings/ | 各分区负责设置控件、对话框和反馈。SettingsForm 复用 PreferenceChange，网络设置继续由资料模块维护 |
 | src/Coordination/、src/FolderSchedule.cs | ProfileWrites 追踪待保存档案，BackupCoordinator 串行协调保护性备份和恢复，SearchWarmup 管理检索预热，FolderSchedule 管理定时器及目录监听 |
 | src/TrayIcon.cs、MiniPreferences.cs | 托盘和图标生命周期、小窗偏好与禁止自动播放标志 |

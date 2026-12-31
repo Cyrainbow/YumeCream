@@ -28,11 +28,13 @@ internal sealed class BackupCoordinator(Store store,Func<string> folder,Action s
         return active=Task.Run(()=>store.AutoBackup(directory));
     }
 
-    internal Task Manual(string destination)
+    internal Task<bool> Manual(string destination)
     {
         RequireIdle();
         save();
-        return active=Task.Run(()=>store.Backup(destination));
+        var work=Task.Run(()=>store.Backup(destination,beforeExtras:false));
+        active=work;
+        return work;
     }
 
     internal Task<(int Seasons,int History,int Pending,int Unavailable)> Check()=>Inspect(store.CheckRecords);

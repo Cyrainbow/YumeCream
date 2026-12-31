@@ -123,6 +123,8 @@ internal static class CaptureSessionChecks
         Task<CaptureBatch> Publish()=>CaptureFiles.WriteAsync(Item,folder,CaptureMode.Both,Pair,null,default,stamp);
         var batch=await Publish();
         check(batch.Saved is [{Subtitles:false,Position:7},{Subtitles:true,Position:7}]&&!batch.Incomplete,"pair published with common origin");
+        check(batch.Saved[0].GroupId!=""&&batch.Saved[0].GroupId==batch.Saved[1].GroupId,
+            "only a completed pair is assigned one frame token");
         var clean=batch.Saved[0].Path;
         var captioned=batch.Saved[1].Path;
         File.WriteAllText(clean,"original");
@@ -132,10 +134,19 @@ internal static class CaptureSessionChecks
         File.Delete(clean);
         File.WriteAllText(captioned,"existing");
         var partial=await Publish();
+        check(partial.Saved.Single().GroupId=="","partial publication does not claim a pair");
         check(partial.Incomplete&&partial.Saved is [{Subtitles:false}]&&File.ReadAllText(clean)=="clean"
             &&File.ReadAllText(captioned)=="existing"&&Directory.GetFiles(folder).Length==2,"second collision retains both the user's original and the new clean image");
         check(Path.GetFileName(CaptureFiles.Folder(root,Item with {Title="CON"}))=="_CON"
             &&Path.GetFileName(CaptureFiles.Folder(root,Item with {Title=".."}))=="未命名","folder stays under configured root");
+        check(CaptureFiles.Folder("",Item)==""&&CaptureFiles.Folder("relative",Item)=="","offline storage does not select the working directory");
+        int calls=0;
+        var unavailable=new CaptureSession("",false,_=>calls++,_=>{});
+        var refused=await unavailable.TakeAsync(new(Item,default,()=>true,(mode,plain,captioned)=>{
+            calls++;
+            return Pair(mode,plain,captioned);
+        }),CaptureMode.Both,false,_=>true,_=>{});
+        check(calls==0&&refused.Count==0,"unavailable root fails before requesting or publishing a frame");
 
         var registered=new List<PlayerCapture>();
         string notice="";
@@ -194,8 +205,12 @@ internal static class CaptureSessionChecks
         check(session.PendingCount==0&&calls.SequenceEqual([pair[0],pair[1],pair[1]]),"retry only failed variant once across episode reset");
         preview.SetFavorite(pair[1],true);
         preview.SelectOther();
-        check(preview.Selected==pair[0]&&!preview.Starred(pair[0])&&preview.Starred(pair[1]),"favorites stay per variant");
+        check(preview.Selected==pair[0]&&preview.Starred(pair[0])&&preview.Starred(pair[1]),"a paired preview shares favorite state");
         check(preview.Dismiss()&&!preview.Dismiss()&&!preview.Open&&preview.Selected==null,"resume exactly once");
+        var unpaired=pair.Select(s=>s with{GroupId=""}).ToArray();
+        preview.Replace(unpaired,_=>false);
+        preview.SetFavorite(unpaired[0],true);
+        check(!preview.Starred(unpaired[1]),"independent frames never share favorite state by time");
         preview.Replace(pair,session.NeedsRegistration);
         preview.Show(false);
         check(!preview.Dismiss(),"original pause kept");

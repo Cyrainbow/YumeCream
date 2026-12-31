@@ -200,6 +200,7 @@ resumed.Report(Sample(44,45));
 Check(file.Position==44&&queue.Resolve(state,queue.Items[0])==null,"ignore detached file");
 OwnershipChecks.Run(Check);
 GalleryChecks.Run(Check);
+GalleryCatalogChecks.Run(Check);
 await OpenChecks.Run(Check);
 using(var exchange=new MiniHandoff(queue.Items,point,false,_=>throw new IOException())){
     var update=exchange.Presentation(new(){ReturnMode="pause"},new(){ReturnMode="play",Width=460});

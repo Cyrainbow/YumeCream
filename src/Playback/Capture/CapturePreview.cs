@@ -28,10 +28,11 @@ internal sealed class CapturePreview
     }
 
     internal void SelectOther(){if(Open && HasPair)index=1-index;}
-    internal bool Starred(PlayerCapture shot)=>starred.Contains(shot.Path);
+    static string FavoriteKey(PlayerCapture shot)=>shot.GroupId!=""?shot.GroupId:shot.Path;
+    internal bool Starred(PlayerCapture shot)=>starred.Contains(FavoriteKey(shot));
     internal void SetFavorite(PlayerCapture shot,bool value)
     {
-        if(value)starred.Add(shot.Path);else starred.Remove(shot.Path);
+        if(value)starred.Add(FavoriteKey(shot));else starred.Remove(FavoriteKey(shot));
     }
 
     internal bool Dismiss()

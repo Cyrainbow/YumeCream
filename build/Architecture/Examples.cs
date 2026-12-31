@@ -14,6 +14,7 @@ internal static class Examples
         valid.Add("src/Ui.cs","class Ui { object Create()=>new System.Windows.Window(); }");
         valid.Add("src/Settings/WindowsStartup.cs","namespace AnimeDesk; class WindowsStartup { object Read()=>Microsoft.Win32.Registry.CurrentUser; }");
         valid.Add("src/Gallery/GalleryView.cs","class GalleryView { object Create()=>new System.Windows.Controls.Image(); }");
+        valid.Add("src/Gallery/Visual/Viewer.cs","class Viewer { object Create()=>new System.Windows.Controls.Image(); }");
         valid.Add("src/Playback/PlaybackOverlay.xaml.cs","class PlaybackOverlay : System.Windows.Window {}");
         valid.Add("src/Playback/PlayerCaptureUi.cs","class PlayerCaptureUi { void Focus(PlaybackOverlay overlay)=>overlay.Focus(); }");
         valid.Add("src/Playback/FrameImage.cs","using System.Windows.Media.Imaging; class FrameImage { void Read()=>new BitmapImage { CacheOption=BitmapCacheOption.OnLoad }.Freeze(); }");
@@ -35,6 +36,10 @@ internal static class Examples
         var unexpected=valid.Check("legal adapters",null);
         if(unexpected.Count>0)throw new InvalidOperationException(string.Join("\n",unexpected));
         var invalid=new Analysis("Forbidden",[],references);
+        invalid.Add("src/Gallery/Core/Query.cs","class Albums { object Create()=>new System.Windows.Window(); }");
+        invalid.Add("src/Gallery/Core/Data.cs","class Data { object Open()=>new Microsoft.Data.Sqlite.SqliteConnection(); }");
+        invalid.Add("src/Gallery/UI/Vault.cs","class Vault { object Open()=>new Microsoft.Data.Sqlite.SqliteConnection(); }");
+        invalid.Add("src/Gallery/Files/Copy.cs","class Copy { object Create()=>new System.Windows.Window(); }");
         invalid.Add("src/Library/NewRule.cs","""
             using Dialog=System.Windows.Window;
             class NewRule {
@@ -82,7 +87,11 @@ internal static class Examples
             }
             """);
         var blocked=invalid.Check("platform rejection fixture",null);
-        if(blocked.Count!=16||
+        if(blocked.Count!=20||
+            !blocked.Any(x=>x.Contains("gallery -> Windows UI")&&x.Contains("Query.cs:1"))||
+            !blocked.Any(x=>x.Contains("gallery -> SQLite")&&x.Contains("Data.cs:1"))||
+            !blocked.Any(x=>x.Contains("gallery-ui -> SQLite")&&x.Contains("Vault.cs:1"))||
+            !blocked.Any(x=>x.Contains("gallery-files -> Windows UI")&&x.Contains("Copy.cs:1"))||
             !blocked.Any(x=>x.Contains("metadata-match -> Windows UI")&&x.Contains("Search.cs:1"))||
             !blocked.Any(x=>x.Contains("metadata-discovery -> SQLite")&&x.Contains("Board.cs:1"))||
             !blocked.Any(x=>x.Contains("metadata-discovery -> direct HTTP")&&x.Contains("Poster.cs:1"))||!blocked.Any(x=>x.Contains("native import")&&x.Contains("MiniWindow.Native.cs:3"))||
@@ -148,7 +157,100 @@ internal static class Examples
                 class Episode { public List<int> Files {get;set;}=[]; }
                 class Settings { public Dictionary<string,string> Filters {get;set;}=[]; }
                 """);
+        if(name is "gallery" or "gallery-direction"){
+            scan.Add("src/Models.cs","""
+                using System.Collections.Generic;
+                namespace AnimeDesk;
+                class GallerySettings { public bool Blur {get;set;} public List<string> Albums {get;}=[]; public string StorageRoot {get;set;}=""; }
+                class Capture { public string Id {get;set;}=""; public List<string> AlbumIds {get;}=[]; }
+                class LibraryState { public GallerySettings Gallery {get;set;}=new(); public List<Capture> Captures {get;}=[]; }
+                """);
+            scan.Add("src/Gallery/Core/Albums.cs","""
+                namespace AnimeDesk;
+                class GalleryArchive(System.Collections.Generic.List<Capture> records,GallerySettings settings) {
+                    public void AddImports(Capture row)=>records.Add(row);
+                    public void Relocate(string path)=>settings.StorageRoot=path;
+                    public void Remove(Capture row)=>records.Remove(row);
+                    public void CreateAlbum(string id){ settings.Albums.Add(id);records[0].AlbumIds.Add(id); }
+                    public void SetDisplay(bool blur)=>settings.Blur=blur;
+                }
+                """);
+            scan.Add("src/Gallery/Files/GalleryCopies.cs","namespace AnimeDesk; class GalleryCopies { public void Publish(string a,string b)=>System.IO.File.Copy(a,b); }");
+            scan.Add("src/Gallery/Files/GalleryRecycle.cs","""
+                using System.Runtime.InteropServices;
+                namespace AnimeDesk;
+                class GalleryRecycle {
+                    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                    [DllImport("shell32.dll",ExactSpelling=true)] static extern int SHCreateItemFromParsingName();
+                    public static void Send()=>SHCreateItemFromParsingName();
+                }
+                """);
+        }
         switch(name){
+            case "gallery":
+                scan.Add("src/GalleryHost.cs","namespace AnimeDesk; class Shell { GalleryArchive Compose(LibraryState s)=>new(s.Captures,s.Gallery); }");
+                scan.Add("src/Gallery/Files/GalleryFiles.cs","""
+                    namespace AnimeDesk;
+                    class GalleryFiles {
+                        void Manage(GalleryArchive a,Capture row){
+                            new GalleryCopies().Publish("source","copy");
+                            a.AddImports(row); a.Relocate("copy");
+                            GalleryRecycle.Send(); a.Remove(row);
+                        }
+                    }
+                    """);
+                scan.Add("src/Gallery/UI/Page.cs","namespace AnimeDesk; class Page { void Edit(GalleryArchive a){ a.SetDisplay(true);a.CreateAlbum(\"album\"); } }");
+                scan.Add("src/Gallery/Visual/GalleryThumbnails.cs","namespace AnimeDesk; class GalleryThumbnails { void Purge(System.IO.FileInfo cache)=>cache.Delete(); }");
+                scan.Add("src/Library/Backup.cs","namespace AnimeDesk; class Store { void Restore(LibraryState s)=>s.Gallery.StorageRoot=string.Empty; }");
+                break;
+            case "gallery-direction":
+                scan.Add("src/Playback/PlayerWindow.cs","namespace AnimeDesk; class PlayerWindow {}");
+                scan.Add("src/Gallery/Core/Query.cs","namespace AnimeDesk; class Query { bool Read(PlayerWindow p,string path)=>System.IO.File.Exists(path); }");
+                scan.Add("src/GalleryHost.cs","""
+                    namespace AnimeDesk;
+                    class Shell {
+                        void Bypass(GalleryArchive a,LibraryState s,GallerySettings options,Capture row){
+                            s.Gallery.Blur=true;
+                            var albums=options.Albums;albums.Clear();
+                            row.Id="duplicate";
+                            a.SetDisplay(false);
+                            a.Remove(row);
+                            GalleryRecycle.Send();
+                            System.IO.File.Delete("original");
+                        }
+                    }
+                    """);
+                scan.Add("src/Gallery/UI/Page.cs","""
+                    namespace AnimeDesk;
+                    class Page {
+                        void Bypass(GalleryArchive a,LibraryState s,Capture row){
+                            var ids=row.AlbumIds;ids.Clear();
+                            _=s.Captures;
+                            a.AddImports(row);a.Relocate("");
+                            new GalleryCopies().Publish("source","copy");
+                            System.IO.File.Move("source","copy");
+                        }
+                    }
+                    """);
+                scan.Add("src/Gallery/Files/Other.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class Other {
+                        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+                        [DllImport("shell32.dll",ExactSpelling=true)] static extern int SHCreateItemFromParsingName();
+                    }
+                    """);
+                break;
+            case "gallery-native":
+                scan.Add("src/Gallery/Files/GalleryRecycle.cs","""
+                    using System.Runtime.InteropServices;
+                    namespace AnimeDesk;
+                    class GalleryRecycle {
+                        [DllImport("shell32.dll",ExactSpelling=true)] static extern int SHCreateItemFromParsingName();
+                        [DllImport("shell32.dll",ExactSpelling=true,EntryPoint="SHFileOperationW")] static extern int SHCreateItemFromParsingName(int x);
+                    }
+                    """);
+                break;
             case "ambient-access":
                 scan.Add("src/Models.cs","class Profile {}");
                 scan.Add("src/Ui.cs","class View { public Profile Open()=>new(); }");

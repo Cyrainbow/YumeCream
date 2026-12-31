@@ -11,6 +11,12 @@ static class GalleryChecks
             File.WriteAllText(source,"frame");
             File.WriteAllText(target,"previous");
             check(!CaptureExport.Copy(source,Path.Combine(dir.FullName,".","shot.png")),"same target no-op");
+            try{CaptureExport.Copy(source,target,overwrite:false);check(false,"collision should not replace user image");}
+            catch(IOException){}
+            check(File.ReadAllText(target)=="previous"&&dir.GetFiles().Length==2,"batch export refuses existing files and cleans staging");
+            var copy=Path.Combine(dir.FullName,"new.png");
+            check(CaptureExport.Copy(source,copy,overwrite:false)&&File.ReadAllText(copy)=="frame","batch export creates new files");
+            File.Delete(copy);
             using(var locked=File.OpenRead(target)){
                 try{CaptureExport.Copy(source,target);check(false,"locked destination preserved");}
                 catch(Exception e) when(e is IOException or UnauthorizedAccessException){}

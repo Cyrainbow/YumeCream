@@ -741,6 +741,9 @@ internal sealed partial class Shell
             score.SelectedItem="9";season.Collections.AddRange(["假期补番","喜欢的作品"]);
             OpenDetail(season);tab="我的截图";Render();await Shot("gallery");
             await CheckGallery(season,Require);
+            await CheckGalleryEntry(Print);
+            Print(await GalleryVisualChecks.RunAsync(Local("gallery-checks")));
+            OpenDetail(season,"我的截图");
             Width=798;Height=562;Navigate("番剧库");await Shot("narrow");
             Width=1230;Height=760;
             pref.Theme="深灰";Palette(pref.Theme);Navigate("首页");await Shot("dark");

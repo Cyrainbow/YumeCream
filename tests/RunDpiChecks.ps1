@@ -88,7 +88,7 @@ try {
         Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') $options
         $lines=[IO.File]::ReadAllLines($log)
         $shapes=@($lines -match '^OK ' -replace '-(100|125|150)-','-' -replace ' \d+x\d+ ',' ' -replace ' dpi=.*$','')
-        if($shapes.Count -ne 104 -or $lines[-1] -ne 'PASS 104 DPI views'){throw "Incomplete $percent% run."}
+        if($shapes.Count -ne 108 -or $lines[-1] -ne 'PASS 108 DPI views'){throw "Incomplete $percent% run."}
         if($baseline){
             $diff=Compare-Object -ReferenceObject $baseline -DifferenceObject $shapes
             if($diff){throw "Label or button count changed at $percent%: $($diff | Out-String)"}
@@ -101,7 +101,7 @@ try {
         Invoke-DpiProcess (Join-Path $run 'bin/YumeCream.exe') @('--verify','--check-reset')
         Write-Host (Get-Content -LiteralPath $log -Tail 1)
     }
-    Write-Host 'PASS 312 frames (26 views x 2 sizes x 2 themes x 3 DPI settings).'
+    Write-Host 'PASS 324 frames (27 views x 2 sizes x 2 themes x 3 DPI settings).'
 } catch {
     $Keep=$true
     if($log -and (Test-Path -LiteralPath $log)){Write-Host ([IO.File]::ReadAllText($log))}

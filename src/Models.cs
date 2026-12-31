@@ -9,6 +9,19 @@ public partial class LibraryState
     public List<string> Roots { get; set; } = [];
     public Settings Prefs { get; set; } = new();
     public List<Capture> Captures { get; set; } = [];
+    public GallerySettings Gallery {get;set=>field=value??new();} = new();
+}
+
+public sealed record GalleryAlbum(string Id="",string Name="");
+
+public sealed class GallerySettings
+{
+    public string StorageRoot {get;set=>field=value??"";} = "";
+    public string RestoredRoot {get;set=>field=value??"";} = "";
+    public bool Blur {get;set;}
+    public bool BySeries {get;set;}
+    public double TileHeight {get;set;} = 164;
+    public List<GalleryAlbum> Albums {get;set=>field=value??[];} = [];
 }
 
 public partial class Settings
@@ -135,6 +148,12 @@ public partial class WatchSession
 
 public class Capture
 {
+    // Pre-gallery records have no ID. Persist the new ID on the next save.
+    public string Id {get;set=>field=string.IsNullOrWhiteSpace(value)?Guid.NewGuid().ToString("N"):value;} = Guid.NewGuid().ToString("N");
+    public string GroupId {get;set=>field=value??"";} = "";
+    public string StorageRoot {get;set=>field=value??"";} = "";
+    public bool Imported {get;set;}
+    public List<string> AlbumIds {get;set=>field=value??[];} = [];
     public string SeasonId {get;set=>field=value??"";} = "";
     public string EpisodeId {get;set=>field=value??"";} = "";
     public string FileId {get;set=>field=value??"";} = "";

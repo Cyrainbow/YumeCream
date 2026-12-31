@@ -59,7 +59,7 @@ internal static class Checks
             "src/MiSansDownload.cs" or "src/FontRetry.cs"=>"fonts",
             "src/Actions.cs" or "src/Collection.cs" or "src/Media.cs" or "src/MiniCoordinator.cs" or "src/MiniShortcuts.cs"
                 or "src/Pages.cs" or "src/PlaybackLaunch.cs" or "src/Preferences.cs" or "src/SeasonReview.cs"
-                or "src/Shell.cs" or "src/WindowFrame.cs"=>"application",
+                or "src/GalleryHost.cs" or "src/Shell.cs" or "src/WindowFrame.cs"=>"application",
             "src/MiniPreferences.cs" or "src/MiniSession.cs" or "src/MiSansSetup.cs" or "src/TrayIcon.cs" or "src/FolderSchedule.cs"
                 when type!="AnimeDesk.Shell"=>"application",
             "src/Presentation/ShelfQuery.cs" or "src/Presentation/HistoryQuery.cs"
@@ -69,6 +69,9 @@ internal static class Checks
             "src/Presentation/HomeRowSettings.cs" or "src/Presentation/NavigationState.cs"
                 or "src/Presentation/PreferenceChange.cs" or "src/Presentation/ProfilePreferences.cs"
                 or "src/Presentation/ReviewViewModel.cs" or "src/Presentation/ShelfPreferences.cs"=>"presentation",
+            _ when file.StartsWith("src/Gallery/Core/")=>"gallery",
+            _ when file.StartsWith("src/Gallery/Files/")=>"gallery-files",
+            _ when file.StartsWith("src/Gallery/UI/")||file.StartsWith("src/Gallery/Visual/")=>"gallery-ui",
             "src/Gallery/GalleryView.cs"=>"gallery-ui",
             "src/Gallery/GalleryArchive.cs"=>"gallery",
             "src/Settings/WindowsStartup.cs"=>"startup",
@@ -87,12 +90,13 @@ internal static class Checks
     internal static ModulePolicy Policy { get; }=new(new Dictionary<string,string[]>(StringComparer.Ordinal){
         {"bootstrap",["application","design","environment","views"]},
         {"application",["contracts","design","environment","fonts","host","library","media","metadata",
-            "metadata-ui","model","player","presentation","storage","views","gallery","gallery-ui","query",
+            "metadata-ui","model","player","presentation","storage","views","gallery","gallery-ui","gallery-files","query",
             "settings-ui","coordination"]},
         {"settings-ui",["design","views","environment","contracts","presentation","model","coordination","fonts","startup"]},
         {"startup",["environment"]},
         {"coordination",["storage","model","library"]},
-        {"gallery-ui",["gallery","views","design","capture-export"]},
+        {"gallery-ui",["gallery","gallery-files","views","design","capture-export","model"]},
+        {"gallery-files",["gallery","library","model"]},
         {"gallery",["library","model"]},
         {"query",["library","model"]},
         {"mini",["contracts","media","design","fonts"]},
@@ -122,6 +126,30 @@ internal static class Checks
         {"network",[]}
     });
 
+    static string? GalleryFileAccess(string source,string owner,INamedTypeSymbol type,ISymbol target,SyntaxNode node)
+    {
+        if(source is not ("gallery" or "gallery-ui")&&owner!="AnimeDesk.Shell")return null;
+        if(type.Name is not ("File" or "Directory" or "FileSystemInfo" or "FileInfo" or "DirectoryInfo" or "FileStream" or "StreamWriter")
+            ||type.ContainingNamespace.ToDisplayString()!="System.IO")return null;
+        // Pure queries may use Path, but never open files. The thumbnail cache
+        // owns its own disposable files. Export is a separate reviewed adapter.
+        if(source=="gallery")return "gallery file access";
+        if(source=="gallery-ui"&&owner=="AnimeDesk.GalleryThumbnails")return null;
+        bool writer=type.Name is "FileStream" or "StreamWriter"&&
+            (node is ImplicitObjectCreationExpressionSyntax||
+             node.FirstAncestorOrSelf<ObjectCreationExpressionSyntax>()?.Type.Span.Contains(node.Span)==true);
+        bool change=target is IMethodSymbol&&(target.Name is "Copy" or "CopyTo" or "Move" or "MoveTo" or "Delete"
+            or "Replace" or "Create" or "CreateDirectory" or "CreateText" or "Open" or "OpenWrite" or "OpenHandle"
+            ||target.Name.StartsWith("Write",StringComparison.Ordinal)||target.Name.StartsWith("Append",StringComparison.Ordinal));
+        if(!writer&&!change)return null;
+        if(owner=="AnimeDesk.Shell"&&node.SyntaxTree.FilePath=="src/Actions.cs"){
+            string? action=node.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.Identifier.ValueText;
+            if(action=="CopyArt"&&(type.Name=="FileStream"||target.Name=="CreateDirectory")||
+                action=="DiscardNewImage"&&type.Name=="File"&&target.Name=="Delete")return null;
+        }
+        return "direct gallery file write";
+    }
+
     // Symbol-derived, not text matching. A using alias, fully qualified
     // constructor, static import and target-typed new all see the same policy.
     internal static string? ForbiddenPlatform(string source,string owner,INamedTypeSymbol type,
@@ -129,6 +157,7 @@ internal static class Checks
     {
         string? assembly=type.ContainingAssembly?.Identity.Name;
         if(assembly is "YumeCream" or "YumeCream.Mini")return "other process assembly";
+        if(GalleryFileAccess(source,owner,type,target,node) is {} access)return access;
         if(source is not ("metadata" or "fonts" or "network")&&assembly=="System.Net.Http"&&
             type.Name is "HttpClient" or "HttpMessageInvoker" or "SocketsHttpHandler" or "HttpClientHandler")
             return "direct HTTP";
@@ -179,6 +208,11 @@ internal static class Checks
                     or "AssignProcessToJobObject" or "CloseHandle"} jobFunction&&
                 jobFunction.GetDllImportData() is {ExactSpelling:true} data&&
                 (data.EntryPointName==null||data.EntryPointName==jobFunction.Name),
+            "shell32.dll"=>source=="gallery-files"&&owner=="AnimeDesk.GalleryRecycle"&&
+                node.SyntaxTree.FilePath=="src/Gallery/Files/GalleryRecycle.cs"&&
+                node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is {} shellMethod&&
+                model.GetDeclaredSymbol(shellMethod) is IMethodSymbol {Name:"SHCreateItemFromParsingName"} parse&&
+                parse.GetDllImportData() is {EntryPointName:null or "SHCreateItemFromParsingName",ExactSpelling:true},
             "icu.dll"=>source=="library"&&owner=="AnimeDesk.SearchIndex",
             "dwmapi.dll"=>source=="mini"&&owner=="YumeCream.Mini.MiniWindow"&&
                 node.SyntaxTree.FilePath=="mini/MiniWindow.Native.cs"&&
@@ -190,7 +224,7 @@ internal static class Checks
             _=>false
         };
         if(!allowed)return "native import";
-        if(library is "icu.dll" or "dwmapi.dll" or "shcore" or "shcore.dll"||library=="kernel32.dll"&&source=="application"){
+        if(library is "shell32.dll" or "icu.dll" or "dwmapi.dll" or "shcore" or "shcore.dll"||library=="kernel32.dll"&&source=="application"){
             if(node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not {} declaration||
                 model.GetDeclaredSymbol(declaration) is not IMethodSymbol import)return "unsafe native search path";
             var paths=import.GetAttributes().Concat(import.ContainingType.GetAttributes())

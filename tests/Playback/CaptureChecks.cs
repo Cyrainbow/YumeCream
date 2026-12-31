@@ -315,7 +315,7 @@ partial class PlayerWindow
         Click(_ui.ShotFavorite);
         Check(favorite==pair[1] && _ui.ShotFavorite.Content.ToString()=="已收藏","favorite callback targets captioned variant");
         Press(Key.Left);
-        Check(_ui.ShotFavorite.Content.ToString()=="收藏","independent favorite state on clean variant");
+        Check(_ui.ShotFavorite.Content.ToString()=="已收藏","same-frame favorite on clean variant");
         Press(Key.Right);
         Check(_ui.ShotFavorite.Content.ToString()=="已收藏","favorite persists when switching back");
         Press(Key.Escape);

@@ -52,6 +52,7 @@ var tmp=Path.Combine(Path.GetTempPath(),"AnimeDesk-LibraryChecks-"+Guid.NewGuid(
 Directory.CreateDirectory(tmp);
 try{
     await SeasonScanChecks.Run(tmp,Assert);
+    await GalleryFileChecks.Run(tmp,Assert);
     WatchChecks.Run(tmp,Assert);
     await RelinkChecks.Run(tmp,Assert);
     await SeasonSourceChecks.Run(tmp,Assert);

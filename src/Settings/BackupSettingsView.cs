@@ -65,7 +65,12 @@ internal sealed class BackupSettingsView(Window owner,BackupCoordinator backups,
         if(Busy())return;
         var d=new SaveFileDialog{FileName=$"{AppProfile.ProductName}-番剧库-{DateTime.Now:yyyyMMdd-HHmmss}.zip",Filter="完整备份|*.zip"};
         if(d.ShowDialog(owner)!=true||Busy())return;
-        try{notify("正在备份…");await backups.Manual(d.FileName);notify("备份已保存");}
+        try{
+            notify("正在备份…");
+            if(await backups.Manual(d.FileName))notify("备份已保存");
+            else if(owner.IsVisible&&owner.IsEnabled)
+                DialogFrame.Alert(owner,"备份已另存。有些图片暂时找不到，只保存了对应记录。请重新连接磁盘或定位原图后再备份。");
+        }
         catch(Exception ex){if(owner.IsVisible&&owner.IsEnabled)DialogFrame.Alert(owner,"备份未完成。"+ex.Message);}
     }
 

@@ -1,0 +1,70 @@
+using System.IO;
+
+namespace AnimeDesk;
+
+// Only a local, application-managed subtree can be addressed by a capture.
+// Both old Windows separators and the portable form used by backups are valid.
+internal static class GalleryPaths
+{
+    internal static bool Disconnected(string root)
+    {
+        if(!Path.IsPathFullyQualified(root)||root[1]!=':'||!char.IsAsciiLetter(root[0]))return false;
+        var drive=new DriveInfo(root[..1]);
+        return drive.DriveType==DriveType.NoRootDirectory||drive.DriveType==DriveType.Removable&&!drive.IsReady;
+    }
+
+    internal static bool ValidPart(string part)
+    {
+        if(part.Length==0||part.EndsWith('.')||part.EndsWith(' ')||part.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return false;
+        var dot=part.IndexOf('.');
+        var first=(dot<0?part:part[..dot]).TrimEnd(' ').ToUpperInvariant();
+        if(first is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")return false;
+        return first.Length!=4||first[..3] is not ("COM" or "LPT")||!"0123456789¹²³".Contains(first[3]);
+    }
+
+    internal static void CheckLocal(string path)
+    {
+        if(!Path.IsPathFullyQualified(path)||path[1]!=':'||!char.IsAsciiLetter(path[0])||
+            new DriveInfo(path[..1]).DriveType is not (DriveType.Fixed or DriveType.Removable))
+            throw new IOException("请使用已连接的本地磁盘。");
+        var current=Path.GetPathRoot(path)!;
+        foreach(var part in Path.TrimEndingDirectorySeparator(path)[current.Length..].Split(['\\','/'])){
+            if(part.Length==0&&path.Length==current.Length)break;
+            if(!ValidPart(part))throw new InvalidDataException("图片路径无效。");
+            current=Path.Combine(current,part);
+            try{
+                if(File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("图片路径包含链接，请选择其他位置。");
+            }catch(FileNotFoundException){}
+            catch(DirectoryNotFoundException){}
+        }
+    }
+
+    internal static string Shots(string profile,string storageRoot)
+    {
+        string target=string.IsNullOrEmpty(storageRoot)?Path.Combine(profile,"shots"):
+            Path.Combine(storageRoot,"YumeCream","shots");
+        CheckLocal(target);
+        return target;
+    }
+
+    internal static string Resolve(string profile,string storageRoot,string path)
+    {
+        var parts=path.Split(['\\','/']);
+        if(parts.Length<2||!parts[0].Equals("shots",StringComparison.OrdinalIgnoreCase)||!parts.All(ValidPart)||
+            Path.GetExtension(path).ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg" or ".bmp"))
+            throw new InvalidDataException("图片不在截图库管理范围内。");
+        string target=Path.Combine(string.IsNullOrEmpty(storageRoot)?profile:Path.Combine(storageRoot,"YumeCream"),
+            Path.Combine(parts));
+        CheckLocal(target);
+        return target;
+    }
+
+    internal static string? TryResolve(string profile,string storageRoot,string path)
+    {
+        try{return Resolve(profile,storageRoot,path);}
+        catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException){
+            return null;
+        }
+    }
+}
