@@ -131,6 +131,7 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 - [列表与统计](tests/LibraryChecks/QueryChecks.cs)和[首页与剧集](tests/LibraryChecks/PageQueryChecks.cs)不创建窗口。核对多条件筛选、系列分组、缺集、收藏夹、重看、年份及默认版本与续播版本不同的情形。
 - [档案协调](tests/LibraryChecks/CoordinationChecks.cs)使用临时目录和 SQLite。检查修改失败后重试、排队取消、恢复意图失效、重复关闭和目录监听替换后的旧事件。失败的备份应保留原成品，失败的保存仍允许显式重试。
 - [图库目录和分组](tests/PlaybackHostChecks/GalleryCatalogChecks.cs)及[文件操作与恢复](tests/LibraryChecks/GalleryFileChecks.cs)进入常规 Windows 检查。核对截图令牌冲突、版本顺序、跨相册、SQLite 中断、换盘、并发改写、缺图备份、删除中断及失联恢复。
+- [原始像素预览](tests/GalleryVisualChecks.cs)在 100 图阶段控制 4K 原图的解码顺序，检查缩略图存在或缺失、适应窗口、滚轮、切图、同帧换版、关闭及迟到回调。离屏 WPF 组合不同 DPI 和应用缩放，不能代替实机多屏验证。
 - `./tests/RunShellChecks.ps1 -GalleryStress -Keep -TimeoutSeconds 300` 在独立测试资料中额外执行 [WPF 控件压力测试](tests/GalleryVisualChecks.cs)。记录 100、1000、5000、10000 张小图的首屏、30 次跳滚、缓存和重开四次后私有内存。首组包含预热。读数来自离屏控件，不等于实屏帧率。另以 512 像素合成图验证缓存淘汰。
 - [迁移与备份](tests/LibraryChecks/GalleryMigrationChecks.cs)、[图片状态](tests/LibraryChecks/GalleryPictureChecks.cs) 和 [删除事务](tests/LibraryChecks/GalleryRecoveryChecks.cs) 随 LibraryChecks 运行。覆盖完整安全快照回退、再次备份和移除失联登记，核验旧包、相册、同帧双图、原图与摘要。模拟空副本、仅写文件头、混合批次和计划改名受阻，重启两次再验证独立删除、迁移和重定位。保留原图或凭据冲突、解码失败、占用、取消、SQLite 中断、回收前后与提交前后重启反例。默认模拟回收站，真实回收测试只在隔离 Windows 环境显式设置进程变量 `YC_GALLERY_RECYCLE_TEST=1`，仅回收本次生成的测试图。
 - [旧档图片引用](tests/LibraryChecks/GalleryArtworkChecks.cs)随 LibraryChecks 覆盖封面、背景、首页图、同帧双图、跨盘同名图、提交前新增引用、保存失败回滚、重启及备份恢复。

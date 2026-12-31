@@ -29,6 +29,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
     readonly SemaphoreSlim decoder=new(1);
     IReadOnlyList<GalleryTile> tiles;
     CancellationTokenSource? loading;
+    bool actualPending;
     int index,version;
     bool disposed,closing,hidden,ready;
     Point? drag;
@@ -41,6 +42,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
     bool playable;
     internal bool IsShowing(string id)=>!disposed&&!closing&&!hidden&&Photo.Id==id;
     internal ImageSource? CurrentImage=>image.Source;
+    internal Task CurrentLoad {get;private set;}=Task.CompletedTask;
     internal event Action? Closed;
     internal event Action<bool>? FullScreen;
     internal event Action<GalleryPhoto>? More,Replay,Favorite;
@@ -139,7 +141,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
             Add(Btn("",()=>Favorite?.Invoke(Photo),Tile.Favorite?"\uEB52":"\uEB51","ghost",Tile.Favorite?"取消收藏":"收藏"));
             if(playable)Add(Btn("",()=>Replay?.Invoke(Photo),"\uE768","ghost",Photo.ReplayLabel));
             Add(Btn("100%",Actual,"","ghost","原始像素"));
-            Add(Btn("",Fit,"\uE9A6","ghost","适应窗口"));
+            Add(Btn("",()=>{actualPending=false;Fit();},"\uE9A6","ghost","适应窗口"));
             Add(Btn("",()=>More?.Invoke(Photo),"\uE712","ghost","更多操作"));
             controls.Children.Add(Ui.Panel(bar,Design.Sheet,5,"#D1333337").Center().AtBottom().Pad(8,0,8,16));
         }
@@ -192,7 +194,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
             Animate(direction);
         }
         loading=new();
-        _=ReadAsync(Photo,direction,loading.Token);
+        CurrentLoad=ReadAsync(Photo,direction,loading.Token);
     }
 
     async Task ReadAsync(GalleryPhoto photo,int direction,CancellationToken token)
@@ -218,12 +220,16 @@ internal sealed class GalleryPreview : Grid,IDisposable
             details.Text=photo.Details+"\n\n"+dimensions;
             if(first){
                 ShowImage(result.bitmap);
-                Animate(direction);
+                if(!actualPending)Animate(direction);
             }else{
                 // Keep a running thumbnail transition and any user zoom. Only
                 // replace the pixels when the original arrives.
                 image.Source=result.bitmap;
                 image.Height=image.Width*result.bitmap.PixelHeight/result.bitmap.PixelWidth;
+            }
+            if(actualPending){
+                actualPending=false;
+                CenterOriginal(result.bitmap);
             }
         }catch(Exception){
             if(token.IsCancellationRequested)return;
@@ -291,9 +297,14 @@ internal sealed class GalleryPreview : Grid,IDisposable
 
     void Actual()
     {
-        if(image.Source is not BitmapSource bitmap)return;
-        CenterImage(bitmap.PixelWidth/image.Width/(VisualTreeHelper.GetDpi(stage).DpiScaleX*Design.GetZoom(stage)));
+        // A thumbnail has no reliable original dimensions. Keep the current
+        // view until this particular load can honor one pixel per device pixel.
+        if(!CurrentLoad.IsCompleted){actualPending=true;return;}
+        if(image.Source is BitmapSource bitmap)CenterOriginal(bitmap);
     }
+
+    void CenterOriginal(BitmapSource bitmap)=>
+        CenterImage(bitmap.PixelWidth/image.Width/(VisualTreeHelper.GetDpi(stage).DpiScaleX*Design.GetZoom(stage)));
 
     void CenterImage(double z)=>Place((stage.ActualWidth-image.Width*z)/2,(stage.ActualHeight-image.Height*z)/2,z);
 
@@ -305,6 +316,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
 
     void Wheel(object sender,MouseWheelEventArgs e)
     {
+        actualPending=false;
         if(image.Source==null||zoom<=0)return;
         var p=e.GetPosition(stage);
         double fit=Math.Min(stage.ActualWidth/image.Width,stage.ActualHeight/image.Height);
@@ -327,6 +339,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
     void Pan(object sender,MouseEventArgs e)
     {
         if(drag is not Point last)return;
+        actualPending=false;
         var current=e.GetPosition(stage);
         MoveTo(offset.X+current.X-last.X,offset.Y+current.Y-last.Y,zoom);
         drag=current;
@@ -413,6 +426,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
 
     void CancelLoad()
     {
+        actualPending=false;
         loading?.Cancel();
         loading?.Dispose();
         loading=null;
