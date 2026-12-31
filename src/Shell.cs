@@ -36,8 +36,8 @@ internal sealed partial class Shell : Window
     readonly DispatcherTimer toastTimer=new(){Interval=TimeSpan.FromMilliseconds(3600)};
     readonly DispatcherTimer delayedSave=new(){Interval=TimeSpan.FromMilliseconds(650)};
     readonly DispatcherTimer resizer=new(){Interval=TimeSpan.FromMilliseconds(165)};
-    static readonly string[] Pages=["首页","番剧库","收藏","发现","历史","统计","设置"];
-    static readonly string[] Icons=["\uE80F","\uE714","\uEB51","\uE774","\uE81C","\uE9D9","\uE713"];
+    static readonly string[] Pages=["首页","番剧库","收藏",GalleryRoute,"发现","历史","统计","设置"];
+    static readonly string[] Icons=["\uE80F","\uE714","\uEB51","\uEB9F","\uE774","\uE81C","\uE9D9","\uE713"];
     const string Library="番剧库";
     readonly NavigationState navigation=new();
     readonly SeasonEdits edits;
@@ -57,7 +57,7 @@ internal sealed partial class Shell : Window
     bool restore=>backups.Restored;
     double viewWidth=>ActualWidth/Design.Zoom;
     double viewHeight=>ActualHeight/Design.Zoom;
-    bool shortRail=>viewHeight<425;
+    bool shortRail=>viewHeight<475;
     double railWidth=>pref.Collapsed||viewWidth<820?ClosedRail:OpenRail;
     double bodyWidth=>Math.Max(320,viewWidth-railWidth-86);
     int columnCount=>Math.Clamp((int)((bodyWidth+14)/182),bodyWidth<500?2:3,10);
@@ -81,11 +81,11 @@ internal sealed partial class Shell : Window
         writes=new(db,state);
         backups=new(db,BackupDirectory,Save,()=>FlushEdits());
         archive=new(state,Save);
-        gallery=new(state.Captures,Save);
+        gallery=new(state.Captures,Save,state.Gallery);
         mediaEdits=new(state,Save);
         preferences=new(pref,()=>FlushEdits());
         imports=new(state,Save,()=>!ending&&!restore&&player==null&&mini==null&&!switchingPlayer,SaveManualImport);
-        folders=new(pref,()=>state.Roots,()=>scanning||preparingChange,()=>IsVisible,
+        folders=new(pref,()=>state.Roots,()=>scanning||preparingChange||GalleryBusy,()=>IsVisible,
             paths=>_=Import(paths,true),()=>_=RunAutoBackup());
         if(deferred)Loaded+=(_,_)=>Toast("这次未能安全整理附加内容，已保留原有片单，下次启动再试。");
         miniPreferences=new(profile.Root);
@@ -138,7 +138,7 @@ internal sealed partial class Shell : Window
             resizer.Stop();
             if(ending||!initialized||!IsVisible)return;
             // Reflow the frame without discarding discovery results or a settings edit.
-            if(detail==null&&page is "发现" or "设置")RenderChrome();
+            if(detail==null&&page is "发现" or "设置" or GalleryRoute)RenderChrome();
             else Render(true);
         };
         SizeChanged+=(_,_)=>{if(!ending&&initialized&&WindowState!=WindowState.Minimized){resizer.Stop();resizer.Start();}};
@@ -147,7 +147,7 @@ internal sealed partial class Shell : Window
         PreviewMouseDown+=(_,_)=>navigation.NextIntent();
         PreviewMouseWheel+=(_,e)=>{
             if(ActiveFlyout!=null){e.Handled=true;return;}
-            if(Keyboard.Modifiers!=ModifierKeys.Control || e.Delta==0)return;
+            if(galleryOverlay!=null||Keyboard.Modifiers!=ModifierKeys.Control || e.Delta==0)return;
             e.Handled=true;
             if(Math.Sign(wheelRemainder)!=Math.Sign(e.Delta))wheelRemainder=0;
             wheelRemainder+=e.Delta;
@@ -159,17 +159,25 @@ internal sealed partial class Shell : Window
         DragOver+=(_,e)=>{if(ActiveFlyout!=null){e.Effects=DragDropEffects.None;e.Handled=true;return;}if(e.Data.GetDataPresent(DataFormats.FileDrop)){e.Effects=DragDropEffects.Copy;e.Handled=true;}};
         Drop+=async(_,e)=>{
             try{
-                if(ActiveFlyout==null && e.Data.GetData(DataFormats.FileDrop) is string[] paths)await Import(paths);
+                if(ActiveFlyout!=null||GalleryBusy||galleryOverlay!=null||e.Data.GetDataPresent("YumeCream.Gallery.Export"))return;
+                if(e.Data.GetData(DataFormats.FileDrop) is not string[] paths)return;
+                if(galleryPage!=null){
+                    if(paths.Any(GalleryPage.ImagePath))galleryPage.Import(paths);
+                    if(paths.Any(p=>!GalleryPage.ImagePath(p)))Toast("截图库只接收图片，请从番剧库添加视频。");
+                }else await Import(paths);
             }catch(Exception){if(!ending)Toast("无法读取拖入的文件。");}
         };
         Closing+=OnClosing;
-        Closed+=(_,_)=>{RemoveMiniKeys();RemoveTray();db.Dispose();};
+        Closed+=(_,_)=>{galleryPage?.Dispose();RemoveMiniKeys();RemoveTray();db.Dispose();};
         DpiChanged+=(_,_)=>RefreshTrayIcon();
     }
     void OnClosing(object? sender,System.ComponentModel.CancelEventArgs e)
     {
         if(ending){e.Cancel=draining;return;}
+        if(GalleryBusy){galleryPage?.Cancel();e.Cancel=true;Toast("正在结束图片操作，请稍后再关闭。");return;}
         if(!forceQuit&&!profile.Test&&pref.ToTray){EnsureTray();Hide();e.Cancel=true;return;}
+        if(galleryFullScreen)SetGalleryFullScreen(false);
+        if(!restore)galleryPage?.CommitSize();
         ending=true;
         try{
             mini?.Dispose();
@@ -309,12 +317,13 @@ internal sealed partial class Shell : Window
     string BackupDirectory()=>string.IsNullOrWhiteSpace(pref.BackupFolder)?Local("backups"):pref.BackupFolder;
     async Task RunAutoBackup()
     {
-        try{await backups.Automatic(state.Seasons.Count!=0);}
+        if(GalleryBusy)return;
+        try{await backups.Automatic(state.Seasons.Count!=0||gallery.HasAny);}
         catch(Exception ex){Toast("自动备份未完成，原档案仍在。"+ex.Message);}
     }
     Task PrepareBatchBackupAsync(bool automatic,CancellationToken token)
     {
-        if(preparingChange)throw new IOException("正在保护当前资料。");
+        if(preparingChange||GalleryBusy)throw new IOException("正在保护当前资料。");
         return backups.Protect(automatic,token);
     }
     async void WithSnapshot(Action change,Panel? form=null)
@@ -395,7 +404,7 @@ internal sealed partial class Shell : Window
         ApplyZoom(percent);
         SaveSoon();
         // Keep unsaved network fields, search results and the zoom stepper alive.
-        if(detail==null && page is "发现" or "设置")RenderChrome();
+        if(detail==null && page is "发现" or "设置" or GalleryRoute)RenderChrome();
         else Render(true);
         if(page=="设置"&&settingsTab=="外观与首页"&&detail==null)RefreshZoomControl();
         else if(shortcut)Toast($"界面缩放  {percent}%",950);
@@ -409,6 +418,16 @@ internal sealed partial class Shell : Window
             if(e.Key==Key.Escape)flyout.Close();
             else if(!flyout.IsActive)flyout.Activate();
             return;
+        }
+        if(GalleryBusy){if(e.Key==Key.Escape)galleryPage?.Cancel();e.Handled=true;return;}
+        if(galleryOverlay!=null)return;
+        if(galleryPage!=null){
+            if(e.Key==Key.Escape&&galleryPage.Escape()){e.Handled=true;return;}
+            if(Keyboard.Modifiers==ModifierKeys.Control&&e.Key is Key.K or Key.O){
+                e.Handled=true;
+                if(e.Key==Key.K)galleryPage.Search();else galleryPage.PickImages();
+                return;
+            }
         }
         if(Keyboard.Modifiers==ModifierKeys.Control||
             (Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)&&e.Key==Key.OemPlus)){
@@ -426,6 +445,7 @@ internal sealed partial class Shell : Window
     }
     void Navigate(string name)
     {
+        if(GalleryBusy){Toast("正在处理图片，请稍候");return;}
         navigation.Navigate(name);
         pref.LastPage=page;
         Render();
@@ -459,20 +479,21 @@ internal sealed partial class Shell : Window
         zoomControls=null;
         collapseOption=null;
         Foreground=B("Text");
+        if((detail!=null||page!=GalleryRoute)&&galleryPage!=null){galleryPage.CommitSize();galleryPage.Dispose();galleryPage=null;}
         UIElement? section=null;
         var inner=detail!=null?Detail(detail,out section):page switch{
             "首页"=>Home(),"番剧库" or "收藏"=>Shelf(),"发现"=>hub.Discovery(discoveryQuery),"历史"=>History(),
-            "统计"=>Statistics(),"设置"=>Preferences(out section),_=>Home()};
+            GalleryRoute=>OpenGallery(),"统计"=>Statistics(),"设置"=>Preferences(out section),_=>Home()};
         if(page=="发现")discoveryQuery="";
         RenderChrome();
-        var scroll=inner is ScrollViewer sv?sv:Scroll(inner);
+        var scroll=inner is GalleryPage?null:inner as ScrollViewer??Scroll(inner);
         var route=(page,detail?.Id,detail!=null?tab:page=="设置"?settingsTab:"");
         bool changed=displayed!=null && displayed!=route;
         bool tabChanged=changed && section!=null && displayed is {} oldRoute &&
             oldRoute.page==page && oldRoute.id==detail?.Id;
         displayed=route;
-        pageHost.Content=scroll;
-        if(keep||tabChanged)scroll.ScrollToVerticalOffset(previous);
+        pageHost.Content=scroll??inner;
+        if(keep||tabChanged)scroll?.ScrollToVerticalOffset(previous);
         if(changed&&!keep&&IsLoaded&&IsVisible&&pageHost.Opacity>=1){
             if(tabChanged)Design.RevealContent(section!,section:true);
             else Design.RevealContent(pageHost);
@@ -586,7 +607,7 @@ internal sealed partial class Shell : Window
             if(selectedRail!=null)ChooseRail(selectedRail,false);
             ChooseRail(selected,true);selectedRail=selected;
         }
-        var captionKey=(Dark,detail!=null,page!=Library&&page!="收藏",pref.Private);
+        var captionKey=(Dark,detail!=null,page!=Library&&page!="收藏"&&page!=GalleryRoute,pref.Private);
         if(captionStyle!=captionKey){
             captionLayer.Children.Clear();DrawCaption();captionStyle=captionKey;
         }
@@ -627,7 +648,7 @@ internal sealed partial class Shell : Window
         const string look="plain";
         var row=Row();
         if(detail!=null)row.Children.Add(Btn("",Back,"\uE72B",look,"返回"));
-        else if(page!="番剧库"&&page!="收藏")row.Children.Add(Btn("",QuickFind,"\uE721",look,"搜索   Ctrl+K"));
+        else if(page!="番剧库"&&page!="收藏"&&page!=GalleryRoute)row.Children.Add(Btn("",QuickFind,"\uE721",look,"搜索   Ctrl+K"));
         if(pref.Private)row.Children.Add(Btn("隐私模式",()=>SetPrivacy(false),"","","退出隐私模式").Pad(8,0,0,0));
         captionTools=row;row.IsEnabled=!preparingChange;row.VerticalAlignment=VerticalAlignment.Top;row.HorizontalAlignment=HorizontalAlignment.Left;
         WindowChrome.SetIsHitTestVisibleInChrome(row,true);captionLayer.Children.Add(row);

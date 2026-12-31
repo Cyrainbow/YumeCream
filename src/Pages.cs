@@ -22,8 +22,18 @@ internal sealed partial class Shell
     // current work and lives inside its own layout, moving with the page.
     BitmapImage? FeatureImage(Season s,bool home)
     {
-        foreach(var (path,width) in HomeQuery.Artwork(s,home,pref,gallery.LatestFavorite))
-            if(Picture(path,width) is {} image)return image;
+        GalleryItem? favorite=null;
+        string? Favorite(string id){
+            if(gallery.Blur)return null;
+            favorite=gallery.LatestFavoriteItem(id);
+            return favorite?.Path;
+        }
+        foreach(var (path,width) in HomeQuery.Artwork(s,home,pref,Favorite)){
+            if(gallery.Blur&&GalleryView.ManagedArtwork(path))continue;
+            if(favorite!=null&&path==favorite.Path){
+                if(GalleryView.ImageAt(GalleryPath(favorite),width) is {} shot)return shot;
+            }else if(Picture(path,width) is {} image)return image;
+        }
         return null;
     }
 

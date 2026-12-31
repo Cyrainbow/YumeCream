@@ -94,7 +94,14 @@ internal sealed partial class Shell
             _=PrepareAndPlay();
             return;
         }
-        var request=new PlayerRequest(queue.Items,queue.Index,profile.Root,Path.Combine(profile.Root,"shots",s.Id),
+        string storageRoot=gallery.StorageRoot;
+        string shots="";
+        try{
+            if(!miniOnly&&GalleryPaths.ValidPart(s.Id))shots=Path.Combine(GalleryPaths.Shots(profile.Root,storageRoot),s.Id);
+        }catch(Exception ex)when(ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException){
+            // An unavailable image volume should only disable capture for this launch.
+        }
+        var request=new PlayerRequest(queue.Items,queue.Index,profile.Root,shots,
             pref.Private,at,s.Id,silent,hold,startMuted,rate);
         var recorder=new WatchRecorder(state,queue,request.Private,resume,db.SavePlayback,Save);
         // Revalidate the history selection around the opening read only.
@@ -114,7 +121,7 @@ internal sealed partial class Shell
         }
         // The direct mini path never initializes an ordinary player, even on failure.
         if(miniOnly){EnterMini(null,request,s,Report,Reopen,Acquire);return;}
-        var captures=new CaptureRegistry(state,queue,profile.Root,gallery);
+        var captures=new CaptureRegistry(state,queue,profile.Root,gallery,storageRoot);
         var p=new PlayerWindow(request,Acquire);
         void Ready(){
             p.MediaReady-=Ready;
