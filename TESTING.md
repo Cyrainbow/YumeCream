@@ -31,6 +31,7 @@
 | --- | --- | --- |
 | 模块、编译项、进程契约 | `./build/Architecture.ps1`、`./build/CheckModuleBoundaries.ps1` 和 `dotnet run --project tests/PlaybackHostChecks -c Release` | 依赖方向、独立编译、交接和过期事件。验证范围见下文。 |
 | 片库、匹配、备份、共用模型 | `./build/CheckWindows.ps1` | 构建主程序与小窗、检查字体和许可、编译播放测试、运行片库、交接、离线资料和备份检查。 |
+| 截图库 | `./tests/RunShellChecks.ps1 -GalleryOnly -Keep` | 实际启动两次，生成百张合成图，检查主题、空库、键盘选图、全屏、搜索、相册、关联、隐私和重启。 |
 | 播放、字幕、截图、交接 | `./tests/NativeCore/BundledPlayback.ps1` | 用自编内核和合成视频验证实际播放、字幕、两类原帧截图、续播、小窗及重启。 |
 | 静音、隐藏、切集、播放设备 | `./tests/Mini/VerifySilence.ps1 -Cycles 60` | 有音轨的合成视频、有效的 Windows 播放端点和可检测的对照会话。手工补测拔出耳机、切换默认设备与恢复。 |
 | 页面和弹窗 | `./tests/RunShellChecks.ps1 -Keep`，弹窗加 `-DialogsOnly` | 在交互桌面走完受影响操作，检查两种主题和焦点行为。 |
@@ -129,6 +130,9 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 
 - [列表与统计](tests/LibraryChecks/QueryChecks.cs)和[首页与剧集](tests/LibraryChecks/PageQueryChecks.cs)不创建窗口。核对多条件筛选、系列分组、缺集、收藏夹、重看、年份及默认版本与续播版本不同的情形。
 - [档案协调](tests/LibraryChecks/CoordinationChecks.cs)使用临时目录和 SQLite。检查修改失败后重试、排队取消、恢复意图失效、重复关闭和目录监听替换后的旧事件。失败的备份应保留原成品，失败的保存仍允许显式重试。
+- [图库目录和分组](tests/PlaybackHostChecks/GalleryCatalogChecks.cs)及[文件操作与恢复](tests/LibraryChecks/GalleryFileChecks.cs)进入常规 Windows 检查。核对截图令牌冲突、版本顺序、跨相册、SQLite 中断、换盘、并发改写、缺图备份、删除中断及失联恢复。
+- `./tests/RunShellChecks.ps1 -GalleryStress -Keep -TimeoutSeconds 300` 在独立测试资料中额外执行 [WPF 控件压力测试](tests/GalleryVisualChecks.cs)。记录 100、1000、5000、10000 张小图的首屏、30 次跳滚、缓存和重开四次后私有内存。首组包含预热。读数来自离屏控件，不等于实屏帧率。另以 512 像素合成图验证缓存淘汰。
+- `./tests/RunDpiChecks.ps1 -Keep` 覆盖截图库。实机另验拖入、跨应用拖出、剪贴板及外置磁盘，使用临时副本，勿清空回收站。
 - [图库与导出](tests/PlaybackHostChecks/GalleryChecks.cs)覆盖保存失败、旧资料缺 ID、收藏去重、过期来源、锁定目标、复制失败和临时文件清理。图像预览及收藏不应更改进度。
 - 以上随 CheckWindows 执行。另在隔离桌面运行 `./tests/RunShellChecks.ps1 -Keep` 和 `-DialogsOnly`，检查详情页收藏及回看、真实重启、备份等待时连续关闭、设置分区与弹窗。再用 `./tests/RunDpiChecks.ps1 -Keep` 核对两种窗口尺寸与明暗主题。离屏结果与桌面缩放分别记录，比较历史页时注意生成样本的时间。
 

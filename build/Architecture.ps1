@@ -36,6 +36,29 @@ Test-CheckerExample ambient-access 1 @(
     'Forbidden views -> model.*Ui.cs:1', 'Forbidden presentation -> metadata.*NavigationState.cs:1'
 )
 Test-CheckerExample ownership 0 'PASS'
+Test-CheckerExample gallery 0 'PASS'
+Test-CheckerExample gallery-direction 1 @(
+    'Forbidden gallery -> player .*Query.cs:1', 'Forbidden gallery -> gallery file access.*Query.cs:1',
+    'Forbidden raw library query LibraryState.Gallery.*GalleryHost.cs:4',
+    'Forbidden model write GallerySettings.Blur.*GalleryHost.cs:4',
+    'Forbidden model write GallerySettings.Albums.*GalleryHost.cs:5',
+    'Forbidden model write Capture.Id.*GalleryHost.cs:6',
+    'Forbidden write entry GalleryArchive.SetDisplay.*GalleryHost.cs:7',
+    'Forbidden write entry GalleryArchive.Remove.*GalleryHost.cs:8',
+    'Forbidden gallery file implementation GalleryRecycle.*GalleryHost.cs:9',
+    'Forbidden application -> direct gallery file write.*GalleryHost.cs:10',
+    'Forbidden model write Capture.AlbumIds.*Page.cs:4',
+    'Forbidden raw library query LibraryState.Captures.*Page.cs:5',
+    'Forbidden write entry GalleryArchive.AddImports.*Page.cs:6',
+    'Forbidden write entry GalleryArchive.Relocate.*Page.cs:6',
+    'Forbidden gallery file implementation GalleryCopies.*Page.cs:7',
+    'Forbidden gallery-ui -> direct gallery file write.*Page.cs:8',
+    'Forbidden gallery-files -> native import.*Other.cs:5'
+)
+Test-CheckerExample gallery-native 1 @(
+    'Forbidden gallery-files -> unsafe native search path.*GalleryRecycle.cs:4',
+    'Forbidden gallery-files -> native import.*GalleryRecycle.cs:5'
+)
 Test-CheckerExample safe-collections 0 'PASS'
 Test-CheckerExample conditional-writes 1 @(
     'model write LibraryState.History.*Panel.cs:5', 'model write Settings.Filters.*Panel.cs:6',

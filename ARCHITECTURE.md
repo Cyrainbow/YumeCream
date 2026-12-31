@@ -29,7 +29,11 @@ YumeCream 是在 Windows 本地运行的番剧管理器。我们以一个产品�
 | 保存、备份与恢复 | [存储](src/Library/Store.cs)、[备份](src/Library/Backup.cs)、[恢复保护](src/RestoreSafety.cs) | 业务模块决定写什么，存储层负责事务及恢复 |
 | 主题、字体、控件 | [设计参数](src/Design.cs)、[控件入口](src/Ui.cs) | 共享视觉规则不持有片库、播放会话或网络任务 |
 
-截图库已为详情页提供归档和视图。独立页面与 GIF 编辑器仍为后续设计。见[决策 0006](docs/adr/0006-capture-editing.md)和[主窗口边界](docs/adr/0011-shell-modules.md)。
+[截图库接入契约](docs/adr/0016-gallery.md)落实了[决策 0006](docs/adr/0006-capture-editing.md)中的图片归档部分。独立页面与详情页共用相册和收藏，主窗口仅装配、切换页面、校验回看和接收设图请求。[主窗口边界](docs/adr/0011-shell-modules.md)保持不变。编辑器仍是后续设计。
+
+- `gallery-ui` 读取快照，负责虚拟化、预览和筛选。关闭页面取消解码。控件不能持有播放会话、修改档案或写入原图。
+- `gallery` 负责成组证据、收藏、相册和图库偏好。文件地址变更由 `gallery-files` 申请归档事务。库内文件路径校验和备份仍由片库负责。
+- `gallery-files` 仅在用户指定的本地目录操作受管副本，使用临时文件、校验、回收站回执和失败恢复。磁盘操作期间宿主阻止冲突的扫描、备份和导航。
 
 ## 模块内部与依赖方向
 

@@ -10,6 +10,12 @@ internal static class Ownership
 {
     internal static string? Violation(string role,string owner,ISymbol member,SyntaxNode node,SemanticModel model)
     {
+        // The host can construct GalleryFiles and the page can request a file
+        // transaction. Neither may bypass it to copy or recycle individual paths.
+        var receiver=member as INamedTypeSymbol??member.ContainingType;
+        if(role!="gallery-files"&&receiver?.Name is "GalleryCopies" or "GalleryRecycle"
+            &&receiver.ContainingNamespace.ToDisplayString()=="AnimeDesk")
+            return "gallery file implementation "+receiver.Name;
         // Match the actual write site even when the owner property was read
         // earlier. Reading an indexed item or rebinding a local is harmless.
         bool borrowed=false;
@@ -32,7 +38,8 @@ internal static class Ownership
         if(owner=="AnimeDesk.Shell"&&key is "LibraryState.History" or "WatchSession.Seconds"
             or "LibraryScanner.Matcher" or "LibraryScanner.Matches")
             return "raw library query "+key;
-        if(owner=="AnimeDesk.Shell"&&key=="LibraryState.Captures"&&!InjectedInto("AnimeDesk.GalleryArchive"))
+        if(key is "LibraryState.Captures" or "LibraryState.Gallery"&&
+            (role is "gallery-ui" or "gallery-files"||owner=="AnimeDesk.Shell"&&!InjectedInto("AnimeDesk.GalleryArchive")))
             return "raw library query "+key;
         if(member is IMethodSymbol method){
             bool allowed=key switch{
@@ -40,6 +47,11 @@ internal static class Ownership
                 "Watch.MarkUnwatched" or "Watch.Rewatch"=>owner=="AnimeDesk.SeasonEdits",
                 "CaptureIdentity.FoldDuplicates"=>role=="storage",
                 "GalleryArchive.Register"=>owner=="AnimeDesk.CaptureRegistry",
+                "GalleryArchive.AddImports" or "GalleryArchive.Relocate" or "GalleryArchive.Remove"
+                    =>role=="gallery-files"&&owner=="AnimeDesk.GalleryFiles",
+                "GalleryArchive.SetDisplay" or "GalleryArchive.CreateAlbum" or "GalleryArchive.RenameAlbum"
+                    or "GalleryArchive.DeleteAlbum" or "GalleryArchive.SetFavorite" or "GalleryArchive.SetAlbum"
+                    or "GalleryArchive.Link"=>role=="gallery-ui"||owner=="AnimeDesk.GalleryArchive",
                 "GalleryArchive.ToggleFavorite" when method.Parameters is [{Type.Name:"Capture"}]=>owner=="AnimeDesk.CaptureRegistry",
                 "LibraryScanner.Apply"=>owner is "AnimeDesk.LibraryImport" or "AnimeDesk.LibraryScanner",
                 "LibraryScanner.Detach" or "LibraryScanner.Unbind" or "LibraryScanner.MoveRoot"
@@ -59,7 +71,7 @@ internal static class Ownership
                 "Store.Backup" or "Store.AutoBackup" or "Store.BackupBeforeChangeAsync" or "Store.Restore"
                     or "Store.Preview" or "Store.CheckRecords"=>role=="storage"||owner=="AnimeDesk.BackupCoordinator",
                 _ when type.Name=="MediaChanges"=>role=="library",
-                _ when role is "query" or "gallery"=>type.Name is not ("SeasonEdits" or "ArchiveEdits"
+                _ when role is "query" or "gallery" or "gallery-files"=>type.Name is not ("SeasonEdits" or "ArchiveEdits"
                     or "ImportSession" or "MediaEdits" or "LibraryImport" or "EpisodeAssignment"),
                 _=>true
             };
@@ -86,20 +98,29 @@ internal static class Ownership
             "Season.Review" or "Season.Draft" or "Season.DraftActive" or "Season.ReviewUtc"=>owner=="AnimeDesk.ReviewViewModel",
             "LibraryState.History"=>owner is "AnimeDesk.Watch" or "AnimeDesk.Store" or "AnimeDesk.ArchiveEdits",
             "LibraryState.Captures"=>owner is "AnimeDesk.GalleryArchive" or "AnimeDesk.Store" or "AnimeDesk.ArchiveEdits",
+            "LibraryState.Gallery"=>false,
+            "GallerySettings.StorageRoot" or "GallerySettings.RestoredRoot"=>owner is "AnimeDesk.GalleryArchive" or "AnimeDesk.Store",
+            _ when type.Name=="GallerySettings"=>owner=="AnimeDesk.GalleryArchive",
             "LibraryState.Seasons"=>owner is "AnimeDesk.ArchiveEdits" or "AnimeDesk.LibraryScanner" or "AnimeDesk.Store"
                 or "AnimeDesk.SeasonRetention" or "AnimeDesk.MetadataWriter",
             "Season.Episodes"=>owner is "AnimeDesk.LibraryScanner" or "AnimeDesk.EpisodeAssignment",
             "Episode.Files"=>owner is "AnimeDesk.LibraryScanner" or "AnimeDesk.EpisodeAssignment" or "AnimeDesk.MediaPathClaims"
                 or "AnimeDesk.OverwrittenCuts",
             "Settings.Filters" or "Settings.Sort" or "Settings.Group"=>owner=="AnimeDesk.ShelfPreferences",
+            "Capture.Id"=>owner=="AnimeDesk.CaptureIdentity",
             "Capture.Favorite"=>owner is "AnimeDesk.GalleryArchive" or "AnimeDesk.CaptureIdentity",
-            "Capture.FileId" or "Capture.Path" or "Capture.CreatedUtc" or "Capture.Position" or "Capture.Subtitles"
+            "Capture.FileId"=>owner is "AnimeDesk.CaptureRegistry" or "AnimeDesk.GalleryArchive",
+            "Capture.Path" or "Capture.StorageRoot"=>owner is "AnimeDesk.CaptureRegistry" or "AnimeDesk.GalleryArchive"
+                or "AnimeDesk.GalleryFiles" or "AnimeDesk.Store",
+            "Capture.AlbumIds"=>owner is "AnimeDesk.CaptureIdentity" or "AnimeDesk.GalleryArchive",
+            "Capture.Imported"=>owner=="AnimeDesk.GalleryFiles",
+            "Capture.GroupId" or "Capture.CreatedUtc" or "Capture.Position" or "Capture.Subtitles"
                 =>owner=="AnimeDesk.CaptureRegistry",
-            "Capture.EpisodeId" or "Capture.SeasonId"=>owner is "AnimeDesk.CaptureRegistry" or "AnimeDesk.EpisodeAssignment",
+            "Capture.EpisodeId" or "Capture.SeasonId"=>owner is "AnimeDesk.CaptureRegistry" or "AnimeDesk.EpisodeAssignment" or "AnimeDesk.GalleryArchive",
             "WatchSession.Id" or "WatchSession.StartedUtc" or "WatchSession.FileId" or "WatchSession.Round"
                 =>owner is "AnimeDesk.WatchRecorder" or "AnimeDesk.Watch",
             "WatchSession.EpisodeId" or "WatchSession.SeasonId"=>owner is "AnimeDesk.WatchRecorder" or "AnimeDesk.Watch" or "AnimeDesk.EpisodeAssignment",
-            _=>role is not ("query" or "metadata-ui" or "metadata-match" or "metadata-discovery")||
+            _=>role is not ("query" or "metadata-ui" or "metadata-match" or "metadata-discovery" or "gallery" or "gallery-ui" or "gallery-files")||
                 type.Name is not ("Season" or "MediaFile" or "Episode" or "WatchSession"
                     or "Capture" or "LibraryState" or "Settings" or "BangumiSnapshot")
         };
