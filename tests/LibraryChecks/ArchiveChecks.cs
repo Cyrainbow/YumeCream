@@ -9,6 +9,8 @@ internal static class ArchiveChecks
         void Case(string name,Action<ArchiveEdits,ProfilePreferences,LibraryState> change,Func<LibraryState,bool> committed)
         {
             var dir=Path.Combine(tmp,"edits-"+name);
+            ArchiveEdits Edits(LibraryState data,Action save)=>new(data,save,
+                id=>GalleryFiles.RequireRelease(dir,new GalleryArchive(data.Captures,save,data.Gallery),id));
             Directory.CreateDirectory(dir);
             var media=new[]{"原片.mkv","原片.ass","原截图.png","旧封面.png","现有备份.zip"};
             foreach(var path in media)File.WriteAllText(Path.Combine(dir,path),"original");
@@ -41,7 +43,7 @@ internal static class ArchiveChecks
                 // First fail in the save callback. Then abort a real SQL write,
                 // including cases in which DELETE statements already ran.
                 void Fail()=>throw new IOException("simulated write failure");
-                try{change(new(state,Fail),new(state.Prefs,Fail),state);throw new Exception(name+" expected IO failure");}
+                try{change(Edits(state,Fail),new(state.Prefs,Fail),state);throw new Exception(name+" expected IO failure");}
                 catch(IOException){}
                 Unchanged("IO");
                 using var connection=new SqliteConnection(new SqliteConnectionStringBuilder{
@@ -51,7 +53,7 @@ internal static class ArchiveChecks
                 cmd.CommandText="CREATE TRIGGER fail_write BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'archive fault'); END";
                 cmd.ExecuteNonQuery();
                 void Persist()=>db.Save(state);
-                try{change(new(state,Persist),new(state.Prefs,Persist),state);throw new Exception(name+" expected SQLite failure");}
+                try{change(Edits(state,Persist),new(state.Prefs,Persist),state);throw new Exception(name+" expected SQLite failure");}
                 catch(SqliteException ex)when(ex.Message.Contains("archive fault")){}
                 Unchanged("SQLite");
                 cmd.CommandText="DROP TRIGGER fail_write";cmd.ExecuteNonQuery();
@@ -69,7 +71,7 @@ internal static class ArchiveChecks
                 check(JsonSerializer.Serialize(after)==before,name+" unchanged on restart after unrelated save");
                 int writes=0;
                 void Persist(){writes++;db.Save(after);}
-                change(new(after,Persist),new(after.Prefs,Persist),after);
+                change(Edits(after,Persist),new(after.Prefs,Persist),after);
                 check(writes==1&&committed(after),name+" one explicit retry");
                 db.Save(after);
             }

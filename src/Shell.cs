@@ -80,8 +80,8 @@ internal sealed partial class Shell : Window
         db=new Store(profile.Root,interactive:true);state=db.LoadForStartup(out bool deferred);
         writes=new(db,state);
         backups=new(db,BackupDirectory,Save,()=>FlushEdits());
-        archive=new(state,Save);
         gallery=new(state.Captures,Save,state.Gallery);
+        archive=new(state,Save,id=>GalleryFiles.RequireRelease(profile.Root,gallery,id));
         mediaEdits=new(state,Save);
         preferences=new(pref,()=>FlushEdits());
         imports=new(state,Save,()=>!ending&&!restore&&player==null&&mini==null&&!switchingPlayer,SaveManualImport);

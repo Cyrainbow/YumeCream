@@ -171,8 +171,54 @@ internal sealed partial class Shell
         try{await adapter.RelinkAsync(original,input);}catch(IOException){}
         Check(Shot().Id==original.Id&&Shot().Path!=original.Path&&File.Exists(damaged)&&
             File.ReadAllBytes(Resolve(Shot())).SequenceEqual(File.ReadAllBytes(input)),"broken copy replaced without touching original");
+        // Model an old archive deletion on this disposable fixture. Use the
+        // same command as the gallery menu, including its asynchronous prompt.
+        string id=InterruptedCopy.Stage(dir,fixture,one.Id);
+        var detached=fixture.All().Single(i=>i.Id==id);
+        fixture.Remove([detached]);
+        foreach(bool accept in new[]{false,true}){
+            async Task<bool> Respond()
+            {
+                for(int i=0;i<160;i++){
+                    await Task.Delay(30);
+                    if(!actions.Busy)break;
+                    var prompt=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>w.IsVisible&&
+                        w.Title=="核对上次删除"&&Visuals<SharpText>(w).Any(t=>t.Text.Contains("没有档案登记")));
+                    if(prompt?.Content is not FrameworkElement panel||panel.ActualHeight==0)continue;
+                    if(accept)Snapshot(panel,Local("review.png"),(int)panel.ActualWidth,(int)panel.ActualHeight,
+                        VisualTreeHelper.GetDpi(panel).PixelsPerInchX);
+                    DialogFrame.Answer(prompt,accept);
+                    return true;
+                }
+                return false;
+            }
+            var response=Respond();
+            actions.Recover(CancellationToken.None);
+            bool shown=await response;
+            for(int i=0;i<160&&actions.Busy;i++)await Task.Delay(30);
+            Check(shown&&!actions.Busy&&actions.RecoveryPending!=accept&&File.Exists(Resolve(detached))&&
+                fixture.All().All(i=>i.Id!=id)&&Directory.GetFiles(dir,"*.review").Length==(accept?1:0),
+                accept?"confirmed detached review retains the file and journal":"cancelled detached review stays pending");
+        }
         Check(data.History.Count==0&&video.Position==0,"browsing never records playback");
         if(failures.Count>0)throw new InvalidOperationException(string.Join(", ",failures));
+    }
+
+    async Task<bool> DeleteWithPlan(Season target,bool allow)
+    {
+        // Observe only the new, in-process confirmation during ShowDialog's
+        // nested dispatcher loop. Never send input to the active desktop.
+        var existing=Application.Current.Windows.OfType<Window>().ToHashSet();
+        var visit=Dispatcher.InvokeAsync(()=>{
+            var dialog=Application.Current.Windows.OfType<Window>().SingleOrDefault(w=>
+                w.IsVisible&&!existing.Contains(w)&&w.Title=="请确认"&&
+                Visuals<SharpText>(w).Any(t=>t.Text.Contains($"删除「{target.Name}」")&&t.Text.Contains("截图登记")));
+            if(dialog==null)return false;
+            DialogFrame.Answer(dialog,allow);
+            return true;
+        },System.Windows.Threading.DispatcherPriority.Background);
+        Delete(target);
+        return await visit;
     }
 
     async Task Verify()
@@ -293,8 +339,22 @@ internal sealed partial class Shell
             gallery.SetDisplay(blur:false);
             Require(FeatureImage(season,true)!=null,"reveal gallery background");
             gallery.SetDisplay(blur:true);
+            var unrelated=new Season{Name=season.Name,Series="独立测试档案"};
+            state.Seasons.Add(unrelated);
             Save();
-            File.WriteAllText(Local("done"),InterruptedCopy.Stage(profile.Root,gallery));
+            var id=InterruptedCopy.Stage(profile.Root,gallery,season.Id);
+            var before=state.Captures.ToArray();
+            message.Visibility=Visibility.Collapsed;
+            Require(!await DeleteWithPlan(season,false)&&!preparingChange&&message.Visibility==Visibility.Visible&&
+                message.Child is SharpText warning&&warning.Text.Contains("截图")&&state.Seasons.Contains(season)&&
+                state.Captures.SequenceEqual(before)&&GalleryRecovery.Pending(profile.Root),
+                "archive deletion blocked before confirmation and backup while its picture needs recovery");
+            Require(await DeleteWithPlan(unrelated,true),"unrelated same-name archive reaches deletion confirmation");
+            for(int i=0;i<800&&preparingChange;i++)await Task.Delay(40);
+            Require(!preparingChange&&!state.Seasons.Contains(unrelated)&&state.Seasons.Contains(season)&&
+                state.Captures.SequenceEqual(before)&&GalleryRecovery.Pending(profile.Root),
+                "unrelated archive removed after protective backup without changing the pending pictures");
+            File.WriteAllText(Local("done"),id);
             Log("PASS GALLERY");Close();
         }catch(Exception e){Log("FAIL "+e);Application.Current.Shutdown(4);}
     }
@@ -304,10 +364,10 @@ internal sealed partial class Shell
 // deterministic boundary for the next process to discover during real startup.
 file static class InterruptedCopy
 {
-    internal static string Stage(string root,GalleryArchive archive)
+    internal static string Stage(string root,GalleryArchive archive,string seasonId)
     {
         archive.EnsureCaptureIds();
-        var item=archive.All().First(i=>i is {Imported:true,StorageRoot:""});
+        var item=archive.ForSeason(seasonId).First(i=>i is {Imported:true,StorageRoot:""});
         var operation=GalleryRecovery.Begin(root,archive.DeleteReceipt,[item],default);
         var target=operation.Targets().Single();
         File.WriteAllBytes(target.Safety,File.ReadAllBytes(target.File)[..8]);

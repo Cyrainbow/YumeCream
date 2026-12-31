@@ -33,9 +33,19 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     internal bool RecoveryPending=>files.RecoveryPending;
     internal const string RetainedCopyNotice="原图已核验。残缺副本和 .review 记录已保留，可继续使用图库。";
     internal void Recover(CancellationToken token)=>_=Run(async t=>{
-        var result=await files.RecoverAsync();
-        if(!t.IsCancellationRequested)dialogs.Notify(result==GalleryRecoveryResult.PartialCopyRetained?
-            RetainedCopyNotice:"已核对上次删除的图片");
+        GalleryRecoveryResult result;
+        try{result=await files.RecoverAsync();}
+        catch(GalleryDetachedReview review){
+            if(t.IsCancellationRequested||!DialogFrame.Confirm(null,
+                $"有 {review.Count} 张截图已没有档案登记。将保留现有原图和安全副本，留下核对记录，不重建登记。继续恢复其余截图吗？",
+                "核对上次删除")||t.IsCancellationRequested)return;
+            result=await files.RecoverAsync(review);
+        }
+        if(!t.IsCancellationRequested)dialogs.Notify(result switch{
+            GalleryRecoveryResult.PartialCopyRetained=>RetainedCopyNotice,
+            GalleryRecoveryResult.DetachedRetained=>"未登记的图片已保留，请按资料目录中的 .review 记录核对原图和 .recover 副本。",
+            _=>"已核对上次删除的图片"
+        });
     },"",token);
 
     void Error(Exception ex)

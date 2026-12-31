@@ -4,7 +4,16 @@ using System.Text.Json;
 
 namespace AnimeDesk;
 
-internal enum GalleryRecoveryResult { None, Completed, PartialCopyRetained }
+internal enum GalleryRecoveryResult { None, Completed, PartialCopyRetained, DetachedRetained }
+
+// Explicit consent applies only to the missing registrations in this exact plan.
+internal sealed class GalleryDetachedReview(string profile,string receipt,HashSet<string> missing)
+    :IOException("上次删除的部分截图已没有档案登记，请在截图库的更多选项中重试恢复并核对。")
+{
+    internal int Count=>missing.Count;
+    internal bool Matches(string root,string operation,HashSet<string> current)=>
+        profile==root&&receipt==operation&&missing.SetEquals(current);
+}
 
 internal sealed class GalleryCleanupPending(Exception inner)
     :IOException("删除已保存。安全副本尚未清理，请检查磁盘后重试恢复。",inner);
@@ -56,26 +65,63 @@ internal sealed class GalleryRecovery
         return operation;
     }
 
+    // Read only the local journal. No external volume needs to be online
+    // to determine whether deleting this season would discard an owner.
+    internal static void RequireRelease(string profile,GalleryArchive gallery,string seasonId)
+    {
+        try{
+            string file=Path.Combine(profile,Name);
+            GalleryPaths.CheckLocal(file);
+            GalleryRecovery operation;
+            try{operation=Read(profile,file);}
+            catch(FileNotFoundException){return;}
+            operation.Committed(gallery.DeleteReceipt);
+            var ids=operation.plan.Items.Select(i=>i.Id).ToHashSet();
+            var paths=operation.plan.Items.Select(i=>GalleryPaths.Key(profile,i.Root,i.Path))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if(gallery.ForSeason(seasonId).Any(i=>string.IsNullOrWhiteSpace(i.Id)||ids.Contains(i.Id)||
+                paths.Contains(GalleryPaths.Key(profile,i.StorageRoot,i.Path))))
+                throw new InvalidOperationException("本季有截图等待恢复，请连接磁盘，在截图库的更多选项中重试恢复后再删除。");
+        }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException){
+            throw new InvalidOperationException("无法核验待恢复的截图，请在截图库中重试恢复后再删除。",e);
+        }
+    }
+
+    bool Committed(string receipt)
+    {
+        if(receipt==Receipt)return true;
+        if(receipt==plan.Previous)return false;
+        throw new InvalidDataException("图库已从其他备份恢复。");
+    }
+
     internal static bool Recover(string profile,GalleryArchive gallery)=>
         Recover(profile,gallery.DeleteReceipt,gallery.All())!=GalleryRecoveryResult.None;
 
-    internal static GalleryRecoveryResult Recover(string profile,string receipt,IReadOnlyList<GalleryItem> images)
+    internal static GalleryRecoveryResult Recover(string profile,string receipt,IReadOnlyList<GalleryItem> images,GalleryDetachedReview? approval=null)
     {
         if(!Pending(profile))return GalleryRecoveryResult.None;
         string file=Path.Combine(profile,Name);
         try{
             GalleryPaths.CheckLocal(file);
             var operation=Read(profile,file);
-            if(receipt!=operation.Receipt&&receipt!=operation.plan.Previous)
-                throw new InvalidDataException("图库已从其他备份恢复。");
-            bool committed=receipt==operation.Receipt;
+            bool committed=operation.Committed(receipt);
             var byId=images.ToLookup(i=>i.Id);
+            var missing=new HashSet<string>();
+            HashSet<string>? locations=null;
             foreach(var entry in operation.plan.Items){
                 var rows=byId[entry.Id].Take(2).ToArray();
-                if(committed?rows.Length!=0:rows.Length!=1||rows[0].StorageRoot!=entry.Root||rows[0].Path!=entry.Path)
+                if(rows.Length==0){
+                    locations??=images.Select(i=>GalleryPaths.Key(profile,i.StorageRoot,i.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if(locations.Contains(GalleryPaths.Key(profile,entry.Root,entry.Path)))
+                        throw new IOException("截图位置已被其他记录使用，请核对原图和安全副本。");
+                    if(!committed)missing.Add(entry.Id);
+                }else if(committed||rows.Length!=1||rows[0].StorageRoot!=entry.Root||rows[0].Path!=entry.Path)
                     throw new IOException("图库记录或位置已更改，请核对原图和安全副本后重试。");
             }
-            return operation.Finish(committed,ownerVerified:!committed);
+            if(approval!=null&&!approval.Matches(profile,operation.Receipt,missing))
+                throw new IOException("待恢复的截图已变化，请重新核对。");
+            if(missing.Count>0&&approval==null)throw new GalleryDetachedReview(profile,operation.Receipt,missing);
+            return operation.Finish(committed,ownerVerified:!committed,missing);
         }catch(Exception e)when(e is InvalidDataException or JsonException){
             // Never interpret a stale receipt from a different restored profile.
             // Keep the journal for manual inspection and leave every image alone.
@@ -165,11 +211,13 @@ internal sealed class GalleryRecovery
     // explicit recovery have validated all identities against persisted data.
     internal void Finish(bool committed)=>Finish(committed,false);
 
-    GalleryRecoveryResult Finish(bool committed,bool ownerVerified)
+    GalleryRecoveryResult Finish(bool committed,bool ownerVerified,HashSet<string>? detached=null)
     {
         Exception? failure=null;
-        bool retained=false;
+        bool retained=detached?.Count>0;
         foreach(var item in plan.Items){
+            // Never touch a file without its owner, even after confirmation.
+            if(detached?.Contains(item.Id)==true)continue;
             try{retained|=Settle(item,committed,ownerVerified);}
             catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException){failure??=e;}
         }
@@ -181,7 +229,7 @@ internal sealed class GalleryRecovery
             // Keep the incomplete bytes in place. A single no-overwrite rename
             // retires the whole verified plan or leaves it pending for retry.
             File.Move(Filename,Path.Combine(profile,$".gallery-delete-{plan.Token}.review"));
-            return GalleryRecoveryResult.PartialCopyRetained;
+            return detached?.Count>0?GalleryRecoveryResult.DetachedRetained:GalleryRecoveryResult.PartialCopyRetained;
         }
         File.Delete(Filename);
         return GalleryRecoveryResult.Completed;

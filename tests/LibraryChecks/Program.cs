@@ -54,6 +54,8 @@ try{
     await SeasonScanChecks.Run(tmp,Assert);
     await GalleryFileChecks.Run(tmp,Assert);
     await GalleryRecoveryChecks.Run(tmp,Assert);
+    await GalleryArchiveDeleteChecks.Run(tmp,Assert);
+    await GalleryOrphanChecks.Run(tmp,Assert);
     await GalleryPictureChecks.Run(tmp,Assert);
     WatchChecks.Run(tmp,Assert);
     await RelinkChecks.Run(tmp,Assert);

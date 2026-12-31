@@ -48,6 +48,10 @@ internal static class GalleryPaths
         return target;
     }
 
+    // Compare managed locations without probing a possibly disconnected volume.
+    internal static string Key(string profile,string storageRoot,string path)=>
+        Path.GetFullPath(Path.Combine(string.IsNullOrEmpty(storageRoot)?profile:Path.Combine(storageRoot,"YumeCream"),path));
+
     internal static string Resolve(string profile,string storageRoot,string path)
     {
         var parts=path.Split(['\\','/']);

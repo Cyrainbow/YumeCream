@@ -15,15 +15,18 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         :this(profile,archive,validate)=>this.recycle=recycle;
 #endif
 
-    internal static Task<GalleryRecoveryResult> RecoverAsync(string root,GalleryArchive gallery)
+    internal static void RequireRelease(string root,GalleryArchive gallery,string seasonId)=>
+        GalleryRecovery.RequireRelease(root,gallery,seasonId);
+
+    internal static Task<GalleryRecoveryResult> RecoverAsync(string root,GalleryArchive gallery,GalleryDetachedReview? approval=null)
     {
         if(!GalleryRecovery.Pending(root))return Task.FromResult(GalleryRecoveryResult.None);
         var receipt=gallery.DeleteReceipt;
         var items=gallery.All();
-        return Task.Run(()=>GalleryRecovery.Recover(root,receipt,items));
+        return Task.Run(()=>GalleryRecovery.Recover(root,receipt,items,approval));
     }
     internal bool RecoveryPending=>GalleryRecovery.Pending(profile);
-    internal Task<GalleryRecoveryResult> RecoverAsync()=>RecoverAsync(profile,archive);
+    internal Task<GalleryRecoveryResult> RecoverAsync(GalleryDetachedReview? approval=null)=>RecoverAsync(profile,archive,approval);
 
     void RequireSettled()
     {
@@ -83,7 +86,7 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         var ids=selected.Select(i=>i.Id).ToHashSet();
         // Legacy rows may reference the same managed file. Removing one row
         // cannot make an unselected picture disappear.
-        static string Key(GalleryItem item)=>(Path.TrimEndingDirectorySeparator(item.StorageRoot)+"|"+item.Path).Replace('/','\\');
+        string Key(GalleryItem item)=>GalleryPaths.Key(profile,item.StorageRoot,item.Path);
         if(Busy)throw new InvalidOperationException("正在处理图片，请稍后再试。");
         token.ThrowIfCancellationRequested();
         RequireSettled();
