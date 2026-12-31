@@ -122,6 +122,7 @@ internal sealed partial class Shell
         var dir=Directory.CreateDirectory(Local("safety")).FullName;
         await EqualLengthDamage(dir,Check);
         await GalleryCodecChecks.RunAsync(dir,Check);
+        ArtworkMask(Check);
         var input=Path.Combine(dir,"fresh.png");Fixture(input,3);
         var data=new LibraryState();
         var fixture=new GalleryArchive(data.Captures,()=>{},data.Gallery);
@@ -255,6 +256,84 @@ internal sealed partial class Shell
         if(failures.Count>0)throw new InvalidOperationException(string.Join(", ",failures));
     }
 
+    void ArtworkMask(Action<bool,string> check,bool restart=false)
+    {
+        const string legacy=@"./SHOTS//old.png",derived=@"IMAGES\.\Gallery-card.png",ordinary="images/ordinary.png";
+        void Mark(string path,Brush fill){
+            var image=new DrawingVisual();
+            using(var dc=image.RenderOpen())dc.DrawRectangle(fill,null,new(0,0,160,90));
+            var file=Local(path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            Snapshot(image,file,160,90);
+        }
+        if(!restart){
+            Mark("shots/old.png",Brushes.Magenta);
+            Mark("images/gallery-card.png",Brushes.Magenta);
+            Mark(ordinary,Brushes.Lime);
+        }
+
+        // Render the actual page trees. A hidden source must contribute no
+        // magenta pixels, even when the image cache still holds the original.
+        const int width=1024,height=680;
+        var pixels=new int[width*height];
+        void RenderCheck(FrameworkElement view,string label,bool privateArt,bool normalArt=false){
+            view.Measure(new(width,height));view.Arrange(new(0,0,width,height));view.UpdateLayout();
+            var frame=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            frame.Render(view);frame.CopyPixels(pixels,width*4,0);
+            int pink=0,green=0;
+            foreach(int pixel in pixels){
+                if((pixel&0xffffff)==0xff00ff)pink++;
+                if((pixel&0xffffff)==0x00ff00)green++;
+            }
+            check((privateArt?pink>100:pink==0)&&(normalArt?green>100:green==0),
+                $"artwork mask {label} gallery={pink} ordinary={green}");
+        }
+        Season Sample(string name,int minutes)=>new(){Name=name,Series=name,Favorite=true,
+            Episodes=[new(){Number=1,Files=[new(){Position=84,Duration=600,UpdatedUtc=DateTime.UtcNow.AddMinutes(-minutes)}]}]};
+        var hero=Sample("主图",1);
+        var next=Sample("继续观看",2);
+        var old=(state.Seasons,pref.Hero,pref.HeroId,pref.HomeRows,page,pageSearch,tab,kind);
+        void PagesFor(string phase,bool masked){
+            try{
+                state.Seasons=[hero,next];
+                pref.Hero="指定作品";pref.HeroId=hero.Id;pref.HomeRows=["继续观看"];
+                navigation.Initialize("首页");
+                check(HomeQuery.Read(state.Seasons,pref,0,4,2).Rows.Single().Seasons.Single()==next,
+                    phase+" second season is in the continue row");
+                next.Cover="";
+                next.Background=derived;
+                RenderCheck(Home(),phase+" derived wide",!masked);
+                next.Background=legacy;
+                RenderCheck(Home(),phase+" legacy wide",!masked);
+                next.Cover=ordinary;
+                RenderCheck(Home(),phase+" fallback cover",!masked,masked);
+                next.Cover=legacy;next.Background="";
+                foreach(string route in new[]{Library,"收藏"}){
+                    navigation.Initialize(route);
+                    RenderCheck(Shelf(),phase+" "+route,!masked);
+                }
+                tab="剧集";
+                RenderCheck(Detail(next,out _),phase+" detail cover",!masked);
+                next.Cover=derived;
+                RenderCheck(Feature(next),phase+" hero cover",!masked);
+                next.Cover=ordinary;
+                RenderCheck(Detail(next,out _),phase+" ordinary cover",false,true);
+            }finally{
+                (state.Seasons,pref.Hero,pref.HeroId,pref.HomeRows,_,pageSearch,tab,kind)=old;
+                navigation.Initialize(old.page);
+            }
+        }
+        if(restart){PagesFor("restart",true);return;}
+        PagesFor("visible",false);
+        var warm=new[]{Picture(derived,640),Picture(legacy,640),Picture(legacy,420),Picture(legacy,480)};
+        check(warm.All(image=>image!=null),"protected pictures can be decoded");
+        gallery.SetDisplay(blur:true);
+        PagesFor("cached",true);
+        gallery.SetDisplay(blur:false);
+        PagesFor("revealed",false);
+        GC.KeepAlive(warm);
+    }
+
     static async Task MigratedArtwork(string folder,string input,Action<bool,string> check)
     {
         foreach(bool dot in new[]{true,false}){
@@ -384,6 +463,7 @@ internal sealed partial class Shell
                 await Shot("reopened");
                 Require(gallery.BySeries&&gallery.Blur&&gallery.Albums.Count==1&&gallery.All().Count==100,
                     "mode, mask, album and 100 files survived close and reopen");
+                ArtworkMask(Require,restart:true);
                 Require(gallery.Groups(state.Seasons,new(AlbumId:gallery.Albums[0].Id)).Count==8,"album membership");
                 Require(state.History.Count==0,"no preview sessions after restart");
                 Log("PASS GALLERY RESTART");Close();return;
@@ -464,6 +544,17 @@ internal sealed partial class Shell
             Click(pageHost,"按番剧");await Shot("series");
             Click(pageHost,"模糊缩略图");await Shot("masked");
             Require(gallery.Blur&&gallery.BySeries&&state.History.Count==0,"masked album and preview isolation");
+            var maskedWall=Visuals<GalleryWall>(pageHost).Single();
+            Press(maskedWall,Key.Home);Press(maskedWall,Key.Enter);
+            await Dispatcher.InvokeAsync(()=>UpdateLayout(),System.Windows.Threading.DispatcherPriority.Background);
+            var maskedPreview=galleryOverlay??throw new Exception("missing masked preview");
+            Require(maskedPreview.CurrentImage==null,"masked preview starts hidden");
+            Click(maskedPreview,"显示这张图片");
+            await maskedPreview.CurrentLoad.WaitAsync(TimeSpan.FromSeconds(3));
+            Require(maskedPreview.CurrentImage!=null&&gallery.Blur,"explicit reveal is local to the preview");
+            Press(maskedPreview,Key.Right);
+            Require(maskedPreview.CurrentImage==null,"next image is hidden again");
+            await ClosePreview(maskedPreview,Press);
             var legacy="./"+checks[0].Path.Replace('\\','/').Replace("shots/","shots//");
             archive.SetArtwork(season,legacy,true,true);
             Require(Picture(legacy,256)!=null&&FeatureImage(season,true)==null&&FeatureImage(season,false)==null,

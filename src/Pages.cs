@@ -18,6 +18,14 @@ internal sealed partial class Shell
     static bool Available(Season s)=>SeasonQuery.Available(s);
     static int CountLocal(Season s)=>SeasonQuery.CountLocal(s);
 #endif
+    // Mask passive artwork before consulting the cache. Explicit gallery
+    // previews have their own per-picture reveal control.
+    BitmapImage? ArtworkImage(string? path,int width=480)
+    {
+        if(gallery.Blur&&GalleryView.ManagedArtwork(GalleryPaths.ArtworkName(profile.Root,path)))return null;
+        return Picture(path,width);
+    }
+
     // The window only paints its theme color. Artwork always belongs to the
     // current work and lives inside its own layout, moving with the page.
     BitmapImage? FeatureImage(Season s,bool home)
@@ -29,10 +37,9 @@ internal sealed partial class Shell
             return favorite?.Path;
         }
         foreach(var (path,width) in HomeQuery.Artwork(s,home,pref,Favorite)){
-            if(gallery.Blur&&GalleryView.ManagedArtwork(GalleryPaths.ArtworkName(profile.Root,path)))continue;
             if(favorite!=null&&path==favorite.Path){
                 if(GalleryView.ImageAt(GalleryPath(favorite),width) is {} shot)return shot;
-            }else if(Picture(path,width) is {} image)return image;
+            }else if(ArtworkImage(path,width) is {} image)return image;
         }
         return null;
     }
@@ -167,7 +174,7 @@ internal sealed partial class Shell
     FrameworkElement Card(Season s,double w,bool wide)
     {
         double h=Math.Round(w*(wide?.56:1.47));
-        var pic=(wide?Picture(s.Background,640):null)??Picture(s.Cover,420);
+        var pic=(wide?ArtworkImage(s.Background,640):null)??ArtworkImage(s.Cover,420);
         var tile=new Grid{Height=h,Width=w};
         var face=Poster(s,pic);
         if(pic!=null && incomingCovers.Remove(s.Id)){
@@ -225,7 +232,7 @@ internal sealed partial class Shell
     static string SeasonLabel(Season s)=>s.Name+"  ·  第 "+s.Number+" 季";
     FrameworkElement Detail(Season s,out UIElement section)
     {
-        var cover=Picture(s.Cover);
+        var cover=ArtworkImage(s.Cover);
         var scene=FeatureImage(s,false);
         var view=new SeasonDetail(s,s.Metadata.Cast.Count>0,s.Metadata.Related.Any(x=>x.Animation),
             gallery.HasCaptures(s.Id));
