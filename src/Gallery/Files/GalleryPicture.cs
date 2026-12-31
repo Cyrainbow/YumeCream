@@ -17,7 +17,12 @@ internal static class GalleryPictureCheck
             if(input.Length==0)return GalleryPicture.Damaged;
             if(input.Length>256L<<20)return GalleryPicture.Unreadable;
             try{
-                CheckHeader(input,path);
+                var probe=new GalleryImageProbe(path,input.Length);
+                Span<byte> block=stackalloc byte[8192];
+                int read;
+                while((read=input.Read(block))>0)probe.Append(block[..read]);
+                if(input.Position!=input.Length)return GalleryPicture.Unreadable;
+                if(!probe.Complete)return GalleryPicture.Damaged;
                 decode?.Invoke(path);
             }catch(Exception ex)when(ex is InvalidDataException or FormatException or NotSupportedException){
                 return GalleryPicture.Damaged;
@@ -30,20 +35,5 @@ internal static class GalleryPictureCheck
         catch(IOException ex)when((ex.HResult&0xffff) is 32 or 33){return GalleryPicture.Locked;}
         catch(IOException ex)when((ex.HResult&0xffff) is 15 or 21 or 1167){return GalleryPicture.Offline;}
         catch(Exception){return GalleryPicture.Unreadable;}
-    }
-
-    internal static void CheckHeader(Stream input,string source)
-    {
-        Span<byte> header=stackalloc byte[8];
-        if(input.Length<header.Length)throw new InvalidDataException("图片文件不完整。");
-        input.ReadExactly(header);
-        bool recognized=Path.GetExtension(source).ToLowerInvariant() switch{
-            ".png"=>header[0]==0x89&&header[1..].SequenceEqual("PNG\r\n\u001a\n"u8)&&input.Length>=45,
-            ".jpg" or ".jpeg"=>header[0]==0xff&&header[1]==0xd8&&header[2]==0xff&&input.Length>=16,
-            ".bmp"=>header[..2].SequenceEqual("BM"u8)&&input.Length>=26,
-            _=>false
-        };
-        input.Position=0;
-        if(!recognized)throw new InvalidDataException("请选择有效的 PNG、JPEG 或 BMP 图片。");
     }
 }

@@ -22,7 +22,8 @@ public sealed partial class Store
     static readonly JsonSerializerOptions StrictJson=new(){AllowDuplicateProperties=false};
     sealed record Manifest(int Version,DateTime CreatedUtc,Dictionary<string,string> Files,bool BeforeExtras=false,
         string? ManagedSnapshot=null,string? GalleryBucket=null,string[]? MissingPictures=null,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]bool BeforeRestore=false);
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]bool BeforeRestore=false,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]string[]? DamagedPictures=null);
     sealed record RestoreJournal(string Id,string[] Previous,string[] Incoming,string[] NewDirectories);
     sealed class WorkDirectory : IDisposable
     {
@@ -64,7 +65,8 @@ public sealed partial class Store
             }
         }
     }
-    static string Copy(Stream input,Stream output,long length,byte[] buffer,CancellationToken cancellation=default)
+    static string Copy(Stream input,Stream output,long length,byte[] buffer,CancellationToken cancellation=default,
+        GalleryImageProbe? probe=null)
     {
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long total=0;
@@ -72,11 +74,18 @@ public sealed partial class Store
         while((read=input.Read(buffer,0,buffer.Length))>0){
             cancellation.ThrowIfCancellationRequested();
             if((total+=read)>length)throw new InvalidDataException("备份文件超过预期大小。");
+            probe?.Append(buffer.AsSpan(0,read));
             hash.AppendData(buffer,0,read);output.Write(buffer,0,read);
         }
         if(total!=length)throw new InvalidDataException("备份文件长度与声明不一致。");
         return Convert.ToHexString(hash.GetHashAndReset());
     }
+
+    // Older backups may contain other asset types. Do not infer damage for
+    // unknown formats or unregistered artwork in the same directory.
+    static GalleryImageProbe? Probe(string name,long length)=>
+        name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&
+        Path.GetExtension(name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp"?new(name,length):null;
 
     static long EntryByteLimit(string name)=>name==DbName?4L<<30:256L<<20;
 
@@ -162,7 +171,7 @@ public sealed partial class Store
     }
 
     (string Bucket,bool Incomplete) BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,
-        CancellationToken cancellation=default,bool daily=false,bool beforeRestore=false)
+        CancellationToken cancellation=default,bool daily=false,bool beforeRestore=false,byte[]? repairDaily=null)
     {
         string dest=Path.GetFullPath(path);
         if(!Path.GetExtension(dest).Equals(".zip",StringComparison.OrdinalIgnoreCase))
@@ -173,6 +182,7 @@ public sealed partial class Store
         string snapshot=Path.Combine(stage.Name,DbName);
         string bucket="shots/"+Guid.NewGuid().ToString("N")+"/";
         var missing=new HashSet<string>(FileComparer);
+        var damaged=new HashSet<string>(FileComparer);
         List<(string name,string full)> pictures;
         Dictionary<string,string>? retained;
         using(var target=Open(snapshot,SqliteOpenMode.ReadWriteCreate)){
@@ -199,13 +209,16 @@ public sealed partial class Store
                         if(files.Count>=ArchiveEntryLimit-1||(remaining-=source.Length)<0)
                             throw new InvalidDataException("资料超过当前备份格式的大小或数量限制。");
                         using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
-                        files.Add(item.name,Copy(source,copy,source.Length,buffer,cancellation));
+                        var probe=missing.Contains(item.name)?Probe(item.name,source.Length):null;
+                        files.Add(item.name,Copy(source,copy,source.Length,buffer,cancellation,probe));
+                        if(probe is {Complete:false})damaged.Add(item.name);
                     }
                     missing.ExceptWith(files.Keys);
-                    if(missing.Count!=0&&(daily||File.Exists(dest)))
-                        throw new IOException("图库有失联原图，已保留原备份。请重新定位图片，或另选新文件名保留现有资料。");
+                    if((missing.Count!=0||damaged.Count!=0)&&(daily||File.Exists(dest)))
+                        throw new IOException("图库有失联或损坏的图片，未替换已有备份。请重新定位原图，或另选新文件名保留现有资料。");
                     var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,
-                        managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray(),beforeRestore));
+                        managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray(),beforeRestore,
+                        damaged.Count==0?null:damaged.ToArray()));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
                     using var manifest=zip.CreateEntry(ManifestName).Open();
                     manifest.Write(bytes);
@@ -213,8 +226,10 @@ public sealed partial class Store
                 output.Flush(flushToDisk:true);
             }
             cancellation.ThrowIfCancellationRequested();
-            File.Move(tmp,dest,managedSnapshot==null&&missing.Count==0);
-            return (bucket,missing.Count!=0);
+            bool incomplete=missing.Count!=0||damaged.Count!=0;
+            if(repairDaily!=null)PublishDailyRepair(tmp,dest,repairDaily);
+            else File.Move(tmp,dest,managedSnapshot==null&&!incomplete);
+            return (bucket,incomplete);
         }finally{
             try{if(File.Exists(tmp))File.Delete(tmp);}
             catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
@@ -247,24 +262,36 @@ public sealed partial class Store
         var current=new FileInfo(Path.Combine(folder,newest));
         bytes-=current.Length;
         int kept=1;
-        foreach(var file in dir.EnumerateFiles(prefix+"*.zip").OrderByDescending(f=>f.Name,StringComparer.Ordinal)){
-            if(FileComparer.Equals(file.Name,newest)||!file.Name.StartsWith(prefix,StringComparison.Ordinal))continue;
+        var partials=new List<FileInfo>();
+        void Consider(FileInfo file,bool partialOnly)
+        {
             try{
-                // An incomplete recovery point can only displace other incomplete points.
-                if(!ManagedByApp(file,incomplete))continue;
+                if(!ManagedByApp(file,out bool partial))return;
+                if(partialOnly&&!partial)return;
+                // When the first healthy snapshot follows a run of damaged
+                // ones, reserve slots for the older healthy snapshots first.
+                if(!partialOnly&&partial){partials.Add(file);return;}
                 if(kept<limit && file.Length<=bytes){kept++;bytes-=file.Length;}
                 else file.Delete();
             }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
         }
+        foreach(var file in dir.EnumerateFiles(prefix+"*.zip").OrderByDescending(f=>f.Name,StringComparer.Ordinal)){
+            if(FileComparer.Equals(file.Name,newest)||!file.Name.StartsWith(prefix,StringComparison.Ordinal))continue;
+            Consider(file,incomplete);
+        }
+        foreach(var file in partials)Consider(file,true);
     }
-    static bool ManagedByApp(FileInfo file,bool incompleteOnly=false)
+    static bool ManagedByApp(FileInfo file,out bool partial)
     {
+        partial=false;
+        file.Refresh();
         if((file.Attributes&FileAttributes.ReparsePoint)!=0)return false;
         using var zip=ZipFile.OpenRead(file.FullName);
         if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} entry)return false;
         var m=ReadManifest(entry);
-        return m?.Version==Version && m.ManagedSnapshot==file.Name && m.Files?.ContainsKey(DbName)==true&&
-            (!incompleteOnly||m.MissingPictures is {Length:>0});
+        if(m?.Version!=Version||m.ManagedSnapshot!=file.Name||m.Files?.ContainsKey(DbName)!=true)return false;
+        partial=m.MissingPictures is {Length:>0}||m.DamagedPictures is {Length:>0};
+        return true;
     }
     static void CheckIntegrity(SqliteConnection source)
     {
@@ -286,13 +313,12 @@ public sealed partial class Store
                 BackupCore(file,managedSnapshot:name,daily:true);
             }else{
                 bool managed;
-                try{managed=ManagedByApp(new FileInfo(file));}
+                try{managed=ManagedByApp(new FileInfo(file),out _);}
                 catch(Exception ex)when(ex is InvalidDataException or JsonException){managed=false;}
                 if(!managed)throw new IOException("今日的备份文件名已被占用，请检查备份目录。");
             }
             // Keep today's verified recovery point open until rotation finishes.
-            using var current=File.OpenRead(file);
-            if(!VerifiedDaily(file))throw new IOException("今日的自动备份未通过完整性检查，已保留原文件和较早的备份。");
+            using var current=OpenDaily(file,name);
             var snapshots=Directory.EnumerateFiles(folder,prefix+"????-??-??.zip")
                 .Where(p=>Path.GetFileName(p).StartsWith(prefix,StringComparison.Ordinal))
                 .Select(p=>(Path:p,Date:DateTime.TryParseExact(Path.GetFileNameWithoutExtension(p)[prefix.Length..],
@@ -303,11 +329,11 @@ public sealed partial class Store
             var protectedDates=Retained(snapshots);
             int last=snapshots.FindLastIndex(x=>!protectedDates.Contains(x.Path));
             if(last<0)return;
-            var verified=snapshots.Take(last+1).Where(x=>x.Path==file||VerifiedDaily(x.Path)).ToList();
+            var verified=snapshots.Take(last+1).Where(x=>x.Path==file||VerifiedDaily(x.Path,out _)).ToList();
             var keep=Retained(verified);
             foreach(var old in verified.Where(x=>!keep.Contains(x.Path))){
                 try{
-                    if(ManagedByApp(new FileInfo(old.Path)))File.Delete(old.Path);
+                    if(ManagedByApp(new FileInfo(old.Path),out _))File.Delete(old.Path);
                 }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
             }
         }
@@ -317,13 +343,50 @@ public sealed partial class Store
             .Concat(snapshots.GroupBy(x=>x.Date.AddDays(-((int)x.Date.DayOfWeek+6)%7)).Take(4).Select(g=>g.First().Path))
             .Concat(snapshots.GroupBy(x=>(x.Date.Year,x.Date.Month)).Take(12).Select(g=>g.First().Path)).ToHashSet(FileComparer);
 
-    bool VerifiedDaily(string path)
+    // Only the previously verified, incomplete daily ZIP may be replaced.
+    // Keep it outside rotation in case it holds the last copy of other data.
+#if LIBRARY_CHECKS
+    internal
+#endif
+    static void PublishDailyRepair(string draft,string path,byte[] previous)
     {
+        if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException("今日的备份位置已变化，请检查备份目录。");
+        using var held=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+        if(!SHA256.HashData(held).AsSpan().SequenceEqual(previous))
+            throw new IOException("今日的备份已变化，未替换文件。");
+        File.Replace(draft,path,path+".incomplete-"+Guid.NewGuid().ToString("N")+".zip");
+    }
+
+    FileStream OpenDaily(string file,string name)
+    {
+        var current=File.OpenRead(file);
+        try{
+            if(VerifiedDaily(file,out bool incomplete))return current;
+            // Only a known, otherwise verified daily archive with missing or damaged
+            // registered pictures can be superseded. Never replace a foreign
+            // file, a failed integrity check or an inaccessible archive.
+            if(incomplete){
+                var previous=SHA256.HashData(current);
+                current.Dispose();
+                lock(sync)RecoverRestore();
+                BackupCore(file,managedSnapshot:name,daily:true,repairDaily:previous);
+                current=File.OpenRead(file);
+                if(VerifiedDaily(file,out _))return current;
+            }
+            throw new IOException("今日的自动备份未通过完整性检查，已保留原文件和较早的备份。");
+        }catch{current.Dispose();throw;}
+    }
+
+    bool VerifiedDaily(string path,out bool incomplete)
+    {
+        incomplete=false;
         try{
             if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return false;
             using var stage=new WorkDirectory(root);
-            _=Stage(path,stage.Name,verifyDaily:true);
-            return true;
+            var stored=Stage(path,stage.Name,verifyDaily:true);
+            incomplete=stored.Damaged!=0||stored.Missing!=0;
+            return !incomplete;
         }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or SqliteException){
             return false;
         }
@@ -364,7 +427,7 @@ public sealed partial class Store
             LocalPicture(owner) is not {} current||!files.TryGetValue(current,out var activeHash)||activeHash!=hash);
     }
 
-    static (LibraryState State,int Missing) Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
+    static (LibraryState State,int Missing,int Damaged) Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
     {
         using var zip=ZipFile.OpenRead(path);
         if(zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
@@ -374,6 +437,7 @@ public sealed partial class Store
             verifyDaily&&manifest.ManagedSnapshot!=Path.GetFileName(path))
             throw new InvalidDataException("无法识别备份格式。");
         var known=new HashSet<string>(FileComparer);
+        var damaged=new HashSet<string>(FileComparer);
         var drive=Path.GetPathRoot(folder)!;
         if(drive.StartsWith(@"\\?\",StringComparison.Ordinal))drive=drive[4..];
         long remaining=ArchiveByteLimit,free=Math.Max(0,new DriveInfo(drive).AvailableFreeSpace-(64L<<20));
@@ -393,8 +457,10 @@ public sealed partial class Store
             if(materialize)Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             using var input=entry.Open();
             using var output=materialize?new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None):null;
-            if(Copy(input,output??Stream.Null,entry.Length,buffer)!=expected||output!=null&&output.Length!=entry.Length)
+            var probe=Probe(name,entry.Length);
+            if(Copy(input,output??Stream.Null,entry.Length,buffer,probe:probe)!=expected||output!=null&&output.Length!=entry.Length)
                 throw new InvalidDataException("文件校验不一致，已取消本次恢复。");
+            if(probe is {Complete:false})damaged.Add(name);
             if(durable)output?.Flush(flushToDisk:true);
         }
         if(known.Count!=manifest.Files.Count||verifyDaily&&known.SelectMany(AssetParents).Any(known.Contains))
@@ -419,7 +485,7 @@ public sealed partial class Store
         // rows and surface any gap at preview time without reading a live path.
         foreach(var row in restored.Captures)
             if(row.StorageRoot==""&&LocalPicture(row) is {} name&&!known.Contains(name))missing.Add(name);
-        if(missing.Overlaps(known)||verifyDaily&&missing.Count>0)throw new InvalidDataException("失联图片清单异常。");
+        if(missing.Overlaps(known))throw new InvalidDataException("失联图片清单异常。");
         foreach(var picture in restored.Captures.Where(row=>row.StorageRoot!="")){
             if(manifest.GalleryBucket is not {} bucket||bucket.Split('/') is not ["shots",var id,""]||
                 !Guid.TryParseExact(id,"N",out _))throw new InvalidDataException("备份图库位置无效。");
@@ -428,19 +494,23 @@ public sealed partial class Store
                 throw new InvalidDataException("备份缺少自定义位置的图库原图。");
             picture.StorageRoot="";
         }
+        // Recompute from bytes even for old manifests or a stale warning.
+        // External paths have already been mapped to local ZIP entry names.
+        if(damaged.Count!=0)damaged.IntersectWith(restored.Captures.Select(LocalPicture).OfType<string>());
         RestoreReceipts(restored,manifest);
         ResetRestoredNetwork(restored.Prefs);
         // An explicit rollback must survive the next launch, even when the ZIP was renamed.
         if(manifest.BeforeExtras)restored.BonusLayoutReviewed=true;
-        return (restored,missing.Count);
+        return (restored,missing.Count,damaged.Count);
     }
 
     public string Preview(string path)
     {
         using var stage=new WorkDirectory(root);
-        var (s,missing)=Stage(path,stage.Name);
+        var (s,missing,damaged)=Stage(path,stage.Name);
         string gallery=s.Gallery.RestoredRoot!=""?"图库将恢复到本机资料目录，自定义位置需重新选择。":"";
         if(missing>0)gallery+=$"有 {missing} 张失联图片仅保留记录，请重新定位。";
+        if(damaged>0)gallery+=$"有 {damaged} 张损坏图片。将保留现有文件和登记，恢复后请重新定位原图。";
         return $"含 {s.Seasons.Count} 季、{s.History.Count} 条历史、{s.Captures.Count} 张截图。恢复将替换当前档案和设置，并保留恢复前快照。{gallery}自动联网、文件夹监控、代理、外部播放器和备份路径等需要重新设置。请仅选择可信备份。";
     }
 

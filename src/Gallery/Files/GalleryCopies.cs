@@ -76,7 +76,7 @@ internal sealed class GalleryCopies(string profile,string storageRoot,Cancellati
         GalleryPaths.CheckLocal(source);
         using var input=File.OpenRead(source);
         if(input.Length is <=0 or >256L<<20)throw new InvalidDataException("图片为空或超过 256 MiB。");
-        GalleryPictureCheck.CheckHeader(input,source);
+        var probe=new GalleryImageProbe(source,input.Length);
         bool owns=false;
         try{
             using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -86,9 +86,11 @@ internal sealed class GalleryCopies(string profile,string storageRoot,Cancellati
                 int read;
                 while((read=input.Read(buffer,0,buffer.Length))>0){
                     token.ThrowIfCancellationRequested();
+                    probe.Append(buffer.AsSpan(0,read));
                     hash.AppendData(buffer,0,read);
                     output.Write(buffer,0,read);
                 }
+                if(!probe.Complete)throw new InvalidDataException("请选择完整的 PNG、JPEG 或 BMP 图片。");
                 output.Flush(flushToDisk:true);
             }
             using var verify=File.OpenRead(destination);
