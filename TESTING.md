@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | 模块、编译项、进程契约 | `./build/Architecture.ps1`、`./build/CheckModuleBoundaries.ps1` 和 `dotnet run --project tests/PlaybackHostChecks -c Release` | 依赖方向、独立编译、交接和过期事件。验证范围见下文。 |
 | 片库、匹配、备份、共用模型 | `./build/CheckWindows.ps1` | 构建主程序与小窗、检查字体和许可、编译播放测试、运行片库、交接、离线资料和备份检查。 |
-| 截图库 | `./tests/RunShellChecks.ps1 -GalleryOnly -Keep` | 实际启动两次，生成百张合成图，检查主题、空库、键盘选图、全屏、搜索、相册、关联、隐私和重启。 |
+| 截图库 | `./tests/RunShellChecks.ps1 -GalleryOnly -Keep` | 实际启动两次，生成百张合成图，检查主题、空库、键盘选图、全屏、搜索、相册、关联与隐私。退出前保留 8 字节的未完成副本，再次启动核验原图、残片、核对记录和提示。 |
 | 播放、字幕、截图、交接 | `./tests/NativeCore/BundledPlayback.ps1` | 用自编内核和合成视频验证实际播放、字幕、两类原帧截图、续播、小窗及重启。 |
 | 静音、隐藏、切集、播放设备 | `./tests/Mini/VerifySilence.ps1 -Cycles 60` | 有音轨的合成视频、有效的 Windows 播放端点和可检测的对照会话。手工补测拔出耳机、切换默认设备与恢复。 |
 | 页面和弹窗 | `./tests/RunShellChecks.ps1 -Keep`，弹窗加 `-DialogsOnly` | 在交互桌面走完受影响操作，检查两种主题和焦点行为。 |

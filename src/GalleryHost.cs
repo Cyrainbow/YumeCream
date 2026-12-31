@@ -21,7 +21,9 @@ internal sealed partial class Shell
         try{
             var recovery=GalleryFiles.RecoverAsync(profile.Root,gallery);
             if(!recovery.IsCompleted)pageHost.IsEnabled=false;
-            if(await recovery)galleryPage?.Refresh();
+            var result=await recovery;
+            if(result!=GalleryRecoveryResult.None)galleryPage?.Refresh();
+            if(result==GalleryRecoveryResult.PartialCopyRetained)Toast(GalleryCommands.RetainedCopyNotice,6000);
         }catch(Exception e){
             Toast(e is IOException?e.Message:"上次删除尚未核实，请检查磁盘后从图库选项中重试。",6000);
         }finally{

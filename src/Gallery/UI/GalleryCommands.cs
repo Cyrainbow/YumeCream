@@ -31,7 +31,12 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     internal bool Busy=>operation!=null;
     internal void Cancel()=>operation?.Cancel();
     internal bool RecoveryPending=>files.RecoveryPending;
-    internal void Recover(CancellationToken token)=>_=Run(_=>files.RecoverAsync(),"已核对上次删除的图片",token);
+    internal const string RetainedCopyNotice="原图已核验。残缺副本和 .review 记录已保留，可继续使用图库。";
+    internal void Recover(CancellationToken token)=>_=Run(async t=>{
+        var result=await files.RecoverAsync();
+        if(!t.IsCancellationRequested)dialogs.Notify(result==GalleryRecoveryResult.PartialCopyRetained?
+            RetainedCopyNotice:"已核对上次删除的图片");
+    },"",token);
 
     void Error(Exception ex)
     {

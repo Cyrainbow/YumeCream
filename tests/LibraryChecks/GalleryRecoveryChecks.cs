@@ -15,6 +15,9 @@ internal static class GalleryRecoveryChecks
         await NoReceipt(Path.Combine(tmp,"delete-no-receipt"),check);
         await Replacement(Path.Combine(tmp,"delete-replacement"),check);
         Unverified(Path.Combine(tmp,"delete-unverified"),check);
+        await PartialWrite(Path.Combine(tmp,"delete-zero"),0,false,check);
+        await PartialWrite(Path.Combine(tmp,"delete-header"),8,false,check);
+        await PartialWrite(Path.Combine(tmp,"delete-mixed"),8,true,check);
         Console.WriteLine("PASS gallery interrupted deletion: 10 simulated stops, restart, retry and receipt failure");
         if(Environment.GetEnvironmentVariable("YC_GALLERY_RECYCLE_TEST")=="1"){
             string profile=Path.Combine(tmp,"delete-real-recycle");
@@ -141,6 +144,86 @@ internal static class GalleryRecoveryChecks
             File.ReadAllBytes(file).SequenceEqual(Png),"no receipt restores copy, retains record");}
     }
 
+    static async Task PartialWrite(string profile,int bytes,bool mixed,Action<bool,string> check)
+    {
+        void Verify(bool ok,string label)=>check(ok,$"partial {bytes}B {(mixed?"batch":"single")} {label}");
+        var input=Path.Combine(profile,"external.png");
+        string original,safety,other,id,second;
+        byte[] journal;
+        var review=Path.Combine(profile,".gallery-delete.json");
+        using(var db=new Store(profile)){
+            var data=new LibraryState();
+            var gallery=new GalleryArchive(data.Captures,()=>db.Save(data),data.Gallery);
+            var files=new GalleryFiles(profile,gallery);
+            File.WriteAllBytes(input,Png);
+            await files.ImportAsync([input]);
+            await files.ImportAsync([input]);
+            gallery.EnsureCaptureIds();
+            var items=gallery.All();
+            id=items[0].Id;
+            second=items[1].Id;
+            var plan=GalleryRecovery.Begin(profile,gallery.DeleteReceipt,mixed?items:[items[0]],default);
+            journal=File.ReadAllBytes(review);
+            var targets=plan.Targets().ToArray();
+            (original,safety,_)=targets[0];
+            other=GalleryPaths.Resolve(profile,"",items[1].Path);
+            File.WriteAllBytes(safety,Png[..bytes]);
+            if(mixed)File.Move(other,targets[1].Safety);
+            // Simulate exit during copy. No rollback or commit.
+        }
+        if(mixed){
+            using var db=new Store(profile);
+            var data=db.Load();
+            var gallery=new GalleryArchive(data.Captures,()=>db.Save(data),data.Gallery);
+            // Block renaming the journal but allow reading it and recovering the other picture.
+            using var hold=File.OpenRead(review);
+            try{await GalleryFiles.RecoverAsync(profile,gallery);Verify(false,"did not defer a locked journal");}
+            catch(IOException){
+                Verify(GalleryRecovery.Pending(profile)&&File.ReadAllBytes(other).SequenceEqual(Png)&&
+                    File.ReadAllBytes(safety).SequenceEqual(Png[..bytes]),"retry after interrupted journal retirement");
+            }
+        }
+        int blocked=0;
+        for(int restart=0;restart<2;restart++){
+            using var db=new Store(profile);
+            var data=db.Load();
+            var gallery=new GalleryArchive(data.Captures,()=>db.Save(data),data.Gallery);
+            var files=new GalleryFiles(profile,gallery);
+            try{
+                var result=await files.RecoverAsync();
+                Verify(result==(restart==0?GalleryRecoveryResult.PartialCopyRetained:GalleryRecoveryResult.None),
+                    "report retained bytes exactly once");
+            }catch(IOException){blocked++;}
+            Verify(!files.RecoveryPending&&blocked==0,$"restart {restart+1} no pending deletion");
+            var logs=Directory.GetFiles(profile,"*.review");
+            Verify(logs.Length==1&&File.ReadAllBytes(logs[0]).SequenceEqual(journal)&&
+                File.ReadAllBytes(safety).SequenceEqual(Png[..bytes]),"preserve plan and incomplete copy");
+            Verify(File.ReadAllBytes(original).SequenceEqual(Png)&&File.ReadAllBytes(other).SequenceEqual(Png)&&
+                data.Captures.Select(c=>c.Id).ToHashSet().SetEquals([id,second]),"intact images and owners");
+            data.Prefs.Offline=true;db.Save(data);
+        }
+        Verify(blocked==0,$"unexpected recovery errors {blocked}/2");
+        if(blocked!=0||GalleryRecovery.Pending(profile))return;
+        using(var db=new Store(profile)){
+            var data=db.Load();
+            var gallery=new GalleryArchive(data.Captures,()=>db.Save(data),data.Gallery);
+            var files=new GalleryFiles(profile,gallery,_=>{},path=>File.Move(path,path+".mock-bin"));
+            await files.DeleteAsync([gallery.All().Single(i=>i.Id==second)]);
+            Verify(db.Load().Captures.Single().Id==id&&File.ReadAllBytes(other+".mock-bin").SequenceEqual(Png),
+                "independent deletion commits");
+            var root=Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(profile)!,Path.GetFileName(profile)+"-target")).FullName;
+            await files.MoveAsync(root,true);
+            var moved=gallery.All().Single();
+            var path=GalleryPaths.Resolve(profile,root,moved.Path);
+            File.Move(path,path+".aside");
+            await files.RelinkAsync(moved,input);
+            Verify(db.Load().Captures.Single() is {} row&&row.Id==id&&row.StorageRoot==root&&row.Path!=moved.Path&&
+                File.ReadAllBytes(GalleryPaths.Resolve(profile,root,row.Path)).SequenceEqual(Png)&&
+                File.ReadAllBytes(original).SequenceEqual(Png)&&File.ReadAllBytes(safety).SequenceEqual(Png[..bytes])&&
+                Directory.GetFiles(profile,"*.review").Length==1&&!files.RecoveryPending,"move and relink after recovery");
+        }
+    }
+
     static void Unverified(string profile,Action<bool,string> check)
     {
         using var db=new Store(profile);
@@ -159,11 +242,30 @@ internal static class GalleryRecoveryChecks
             try{GalleryRecovery.Recover(profile,archive);check(false,label);}
             catch(IOException){check(File.ReadAllBytes(source).SequenceEqual(Png)&&File.ReadAllBytes(safety).SequenceEqual(Png[..8]),label);}
         }
-        Reject("an incomplete copy is never trusted or silently discarded");
+        File.Move(source,source+".offline");
+        try{GalleryRecovery.Recover(profile,archive);check(false,"missing original with truncated copy");}
+        catch(IOException){
+            check(GalleryRecovery.Pending(profile)&&!File.Exists(source)&&File.ReadAllBytes(safety).SequenceEqual(Png[..8]),
+                "an incomplete copy is never trusted or silently discarded");
+        }
+        File.Move(source+".offline",source);
+        File.WriteAllBytes(safety,[42]);
+        try{GalleryRecovery.Recover(profile,archive);check(false,"mismatched prefix");}
+        catch(IOException){
+            check(GalleryRecovery.Pending(profile)&&File.ReadAllBytes(source).SequenceEqual(Png)&&
+                File.ReadAllBytes(safety).Single()==42,"unrelated short file remains protected");
+        }
+        File.WriteAllBytes(safety,Png[..8]);
         var id=row.Id;
         row.Id=Guid.NewGuid().ToString("N");
         Reject("an unrelated owner at the same path cannot authorize recovery");
         row.Id=id;
+        row.StorageRoot=profile;
+        Reject("root mismatch cannot retire the plan");
+        row.StorageRoot="";
+        row.Path="shots/changed.png";
+        Reject("relative path mismatch cannot retire the plan");
+        row.Path="shots/test.png";
         var file=Path.Combine(profile,".gallery-delete.json");
         File.WriteAllText(file,"{");
         Reject("corrupt journal never authorizes deletion");

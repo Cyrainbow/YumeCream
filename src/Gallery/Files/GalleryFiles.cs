@@ -15,15 +15,15 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         :this(profile,archive,validate)=>this.recycle=recycle;
 #endif
 
-    internal static Task<bool> RecoverAsync(string root,GalleryArchive gallery)
+    internal static Task<GalleryRecoveryResult> RecoverAsync(string root,GalleryArchive gallery)
     {
-        if(!GalleryRecovery.Pending(root))return Task.FromResult(false);
+        if(!GalleryRecovery.Pending(root))return Task.FromResult(GalleryRecoveryResult.None);
         var receipt=gallery.DeleteReceipt;
         var items=gallery.All();
         return Task.Run(()=>GalleryRecovery.Recover(root,receipt,items));
     }
     internal bool RecoveryPending=>GalleryRecovery.Pending(profile);
-    internal Task RecoverAsync()=>RecoverAsync(profile,archive);
+    internal Task<GalleryRecoveryResult> RecoverAsync()=>RecoverAsync(profile,archive);
 
     void RequireSettled()
     {

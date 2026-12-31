@@ -58,6 +58,18 @@ internal sealed partial class Shell
         Snapshot(drawing,path,w,h);
     }
 
+    static async Task ClosePreview(GalleryPreview preview,Action<UIElement,Key> press,bool info=false)
+    {
+        var closed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Done()=>closed.TrySetResult();
+        preview.Closed+=Done;
+        try{
+            if(info)press(preview,Key.Escape);
+            press(preview,Key.Escape);
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }finally{preview.Closed-=Done;}
+    }
+
     async Task GallerySafety(Action<string> log,Func<string,Task> snapshot,Action<UIElement,Key> press)
     {
         var failures=new List<string>();
@@ -138,8 +150,7 @@ internal sealed partial class Shell
                 var overlay=galleryOverlay??throw new InvalidOperationException("Expected image preview");
                 Check(valid?Visuals<Button>(overlay).Any(b=>AutomationProperties.GetName(b)=="从头播放"):
                     Visuals<SharpText>(overlay).Any(t=>t.Text.Contains("已损坏")),"preview action or recovery hint");
-                press(overlay,Key.Escape);
-                await Task.Delay(350);
+                await ClosePreview(overlay,press);
             }
             await Preview(true);
             show=true;
@@ -191,6 +202,10 @@ internal sealed partial class Shell
             }
             Width=1170;Height=764;
             if(File.Exists(Local("done"))){
+                Require(InterruptedCopy.Reviewed(profile.Root,gallery,File.ReadAllText(Local("done"))),
+                    "startup retired the interrupted copy plan without discarding bytes");
+                Require(message.Visibility==Visibility.Visible&&message.Child is SharpText notice&&
+                    notice.Text==GalleryCommands.RetainedCopyNotice,"startup displayed partial copy notice");
                 Navigate(GalleryRoute);
                 await Shot("reopened");
                 Require(gallery.BySeries&&gallery.Blur&&gallery.Albums.Count==1&&gallery.All().Count==100,
@@ -249,8 +264,7 @@ internal sealed partial class Shell
                 Require(galleryFullScreen&&WindowState==WindowState.Maximized,"enter fullscreen");
                 Press(preview,Key.Escape);
                 Require(!galleryFullScreen&&galleryOverlay==preview,"leave fullscreen");
-                Press(preview,Key.Escape);Press(preview,Key.Escape);
-                await Task.Delay(420);
+                await ClosePreview(preview,Press,info:true);
                 Require(galleryOverlay==null&&foreground.IsVisible,"return to wall");
                 Click(pageHost,"收藏");await Shot(mode+"-favorites");
                 Click(pageHost,"全部");Click(pageHost,"搜索番剧");
@@ -280,8 +294,32 @@ internal sealed partial class Shell
             Require(FeatureImage(season,true)!=null,"reveal gallery background");
             gallery.SetDisplay(blur:true);
             Save();
-            File.WriteAllText(Local("done"),"ok");
+            File.WriteAllText(Local("done"),InterruptedCopy.Stage(profile.Root,gallery));
             Log("PASS GALLERY");Close();
         }catch(Exception e){Log("FAIL "+e);Application.Current.Shutdown(4);}
+    }
+}
+
+// Only compiled for the disposable GalleryOnly harness. Leave the plan at a
+// deterministic boundary for the next process to discover during real startup.
+file static class InterruptedCopy
+{
+    internal static string Stage(string root,GalleryArchive archive)
+    {
+        archive.EnsureCaptureIds();
+        var item=archive.All().First(i=>i is {Imported:true,StorageRoot:""});
+        var operation=GalleryRecovery.Begin(root,archive.DeleteReceipt,[item],default);
+        var target=operation.Targets().Single();
+        File.WriteAllBytes(target.Safety,File.ReadAllBytes(target.File)[..8]);
+        return item.Id;
+    }
+
+    internal static bool Reviewed(string root,GalleryArchive archive,string id)
+    {
+        var item=archive.All().Single(i=>i.Id==id);
+        var path=GalleryPaths.Resolve(root,item.StorageRoot,item.Path);
+        var safety=Directory.GetFiles(Path.GetDirectoryName(path)!,Path.GetFileName(path)+".*.recover").Single();
+        return !GalleryRecovery.Pending(root)&&Directory.GetFiles(root,".gallery-delete-*.review").Length==1&&
+            File.ReadAllBytes(safety).SequenceEqual(File.ReadAllBytes(path)[..8]);
     }
 }

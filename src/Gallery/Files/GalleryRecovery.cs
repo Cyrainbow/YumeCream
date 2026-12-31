@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace AnimeDesk;
 
+internal enum GalleryRecoveryResult { None, Completed, PartialCopyRetained }
+
 internal sealed class GalleryCleanupPending(Exception inner)
     :IOException("删除已保存。安全副本尚未清理，请检查磁盘后重试恢复。",inner);
 
@@ -55,11 +57,11 @@ internal sealed class GalleryRecovery
     }
 
     internal static bool Recover(string profile,GalleryArchive gallery)=>
-        Recover(profile,gallery.DeleteReceipt,gallery.All());
+        Recover(profile,gallery.DeleteReceipt,gallery.All())!=GalleryRecoveryResult.None;
 
-    internal static bool Recover(string profile,string receipt,IReadOnlyList<GalleryItem> images)
+    internal static GalleryRecoveryResult Recover(string profile,string receipt,IReadOnlyList<GalleryItem> images)
     {
-        if(!Pending(profile))return false;
+        if(!Pending(profile))return GalleryRecoveryResult.None;
         string file=Path.Combine(profile,Name);
         try{
             GalleryPaths.CheckLocal(file);
@@ -73,8 +75,7 @@ internal sealed class GalleryRecovery
                 if(committed?rows.Length!=0:rows.Length!=1||rows[0].StorageRoot!=entry.Root||rows[0].Path!=entry.Path)
                     throw new IOException("图库记录或位置已更改，请核对原图和安全副本后重试。");
             }
-            operation.Finish(committed);
-            return true;
+            return operation.Finish(committed,ownerVerified:!committed);
         }catch(Exception e)when(e is InvalidDataException or JsonException){
             // Never interpret a stale receipt from a different restored profile.
             // Keep the journal for manual inspection and leave every image alone.
@@ -108,38 +109,81 @@ internal sealed class GalleryRecovery
 
     // Missing safety files are valid both before copying and after a completed
     // cleanup. A missing directory, unlike a missing file, can mean an offline disk.
-    static FileStream? OpenVerified(string path,string digest)
+    static FileStream? OpenCopy(string path,FileShare share)
     {
         GalleryPaths.CheckLocal(path);
-        FileStream stream;
-        try{stream=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);}
+        try{return File.Open(path,FileMode.Open,FileAccess.Read,share);}
         catch(FileNotFoundException){return null;}
-        try{
-            if(stream.Length is <=0 or >256L<<20||Convert.ToHexString(SHA256.HashData(stream))!=digest)
-                throw new IOException("图片已被其他文件替换。");
-            return stream;
-        }catch{stream.Dispose();throw;}
     }
 
-    internal void Finish(bool committed)
+    static void Verify(Stream stream,string digest)
+    {
+        if(stream.Length is <=0 or >256L<<20||Convert.ToHexString(SHA256.HashData(stream))!=digest)
+            throw new IOException("图片已被其他文件替换。");
+    }
+
+    // An interrupted copy can be empty or a strict prefix. An unrelated
+    // shorter file still needs manual review. Keep the original locked while
+    // comparing it with this operation's safety file.
+    static bool IsPrefix(Stream original,Stream partial)
+    {
+        original.Position=0;
+        Span<byte> left=stackalloc byte[4096],right=stackalloc byte[4096];
+        while(partial.Position<partial.Length){
+            int count=(int)Math.Min(left.Length,partial.Length-partial.Position);
+            original.ReadExactly(left[..count]);
+            partial.ReadExactly(right[..count]);
+            if(!left[..count].SequenceEqual(right[..count]))return false;
+        }
+        return true;
+    }
+
+    bool Settle(Entry item,bool committed,bool ownerVerified)
+    {
+        var (path,safety,digest)=Target(item);
+        using var current=OpenCopy(path,FileShare.Read);
+        if(current!=null){
+            if(committed)throw new IOException("原位置已有文件。");
+            Verify(current,digest);
+        }
+        using var saved=OpenCopy(safety,FileShare.Read|FileShare.Delete);
+        if(saved==null){
+            if(!committed&&current==null)throw new IOException("未找到原图与安全副本。");
+            return false;
+        }
+        if(ownerVerified&&current!=null&&saved.Length<current.Length){
+            if(IsPrefix(current,saved))return true;
+            throw new IOException("安全副本内容已变化。");
+        }
+        Verify(saved,digest);
+        if(!committed&&current==null)File.Move(safety,path);
+        else File.Delete(safety);
+        return false;
+    }
+
+    // In-process cleanup has no fresh ownership snapshot. Only startup and
+    // explicit recovery have validated all identities against persisted data.
+    internal void Finish(bool committed)=>Finish(committed,false);
+
+    GalleryRecoveryResult Finish(bool committed,bool ownerVerified)
     {
         Exception? failure=null;
+        bool retained=false;
         foreach(var item in plan.Items){
-            try{
-                var (path,safety,digest)=Target(item);
-                using var current=OpenVerified(path,digest);
-                using var saved=OpenVerified(safety,digest);
-                if(committed&&current!=null)throw new IOException("原位置已有文件。");
-                if(!committed&&current==null){
-                    if(saved==null)throw new IOException("未找到原图与安全副本。");
-                    File.Move(safety,path);
-                }else if(saved!=null)File.Delete(safety);
-            }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException){failure??=e;}
+            try{retained|=Settle(item,committed,ownerVerified);}
+            catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException){failure??=e;}
         }
         if(failure!=null)throw new IOException("部分图片待恢复。请重新连接磁盘或核对同名文件后重试，已保留删除记录。",failure);
         // A changed journal must never be removed by the previous operation.
         GalleryPaths.CheckLocal(Filename);
         if(Read(profile,Filename).Receipt!=Receipt)throw new IOException("删除记录已变化，请重新检查。");
+        if(retained){
+            // Keep the incomplete bytes in place. A single no-overwrite rename
+            // retires the whole verified plan or leaves it pending for retry.
+            File.Move(Filename,Path.Combine(profile,$".gallery-delete-{plan.Token}.review"));
+            return GalleryRecoveryResult.PartialCopyRetained;
+        }
         File.Delete(Filename);
+        return GalleryRecoveryResult.Completed;
     }
 }
