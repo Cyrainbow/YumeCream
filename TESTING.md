@@ -141,7 +141,7 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 - [版本筛选](tests/PlaybackHostChecks/GalleryCatalogChecks.cs)覆盖字幕、日期与格式组合、同帧组预览和收藏。`-GalleryOnly` 实际导出匹配版本，检查文件数量、字节一致、同名保护、预取消和明暗主题下的导出数量。
 - [旧档图片引用](tests/LibraryChecks/GalleryArtworkChecks.cs)随 LibraryChecks 覆盖封面、背景、首页图、同帧双图、跨盘同名图、提交前新增引用、保存失败回滚、重启及备份恢复。迁移用例同时覆盖旧档相对路径的不同写法、完整快照回退和再次备份。`-GalleryOnly` 用 WPF 核对恢复后背景和截图均可解码，开启模糊时首页和详情页继续遮挡图库图片。
 - [图库备份完整性](tests/LibraryChecks/GalleryBackupChecks.cs)随 LibraryChecks 运行。覆盖默认和自定义目录、空图、PNG 截断、等长损坏、分块读取、调色板与校验值、JPEG 内嵌缩略图、精度、分量及行数、BMP 尺寸、位深、压缩及行跨度、旧包、重名保护、恢复前快照、修复前后轮换优先级、当日重试及替换前文件变化。`-GalleryOnly` 另用 [WPF 编解码样本](tests/GalleryCodecChecks.cs)验证原图受损后已有好包仍能恢复，含不能仅靠结构发现的 JPEG 量化表损坏。缩小解码不能证明每个像素都完好。
-- [修改前快照轮换](tests/LibraryChecks/GalleryRotationChecks.cs)随 LibraryChecks 验证新旧包混排、清单未标明的损坏、原图修复、自动与手动两条队列、摘要不一致、缺少 ZIP 条目、文件占用和外来文件。每日备份独立使用 BackupChecks 的轮换用例。
+- [修改前快照轮换](tests/LibraryChecks/GalleryRotationChecks.cs)随 LibraryChecks 验证新旧包混排、清单未标明的损坏、原图修复、自动与手动两条队列、摘要不一致、缺少 ZIP 条目、文件占用和外来文件。另测有正常标记的 ZIP 写后损坏、容量上限和核验时取消。`-GalleryOnly` 检查临时读取失败、备份期间出现同名目标、正常覆盖及实际轮换的解码次数。每日备份独立使用 BackupChecks 的轮换用例。
 - [档案删除](tests/LibraryChecks/GalleryArchiveDeleteChecks.cs)与[旧档丢失登记](tests/LibraryChecks/GalleryOrphanChecks.cs)使用隔离 SQLite 和模拟回收站。覆盖断盘、同名不同季、备份期间新增计划、日志被占用、事务失败后无关保存、重启、混合批次、取消、确认失效及原件和核对记录保留。`./tests/RunShellChecks.ps1 -GalleryOnly -Keep` 另验档案删除的确认与拦截、图库人工核对弹窗和实际重启。
 - `./tests/RunShellChecks.ps1 -GalleryHd` 单独运行[高清基准](tests/GalleryHdChecks.cs)。启动前需至少 3 GiB 临时空间，生成期间余量低于 1 GiB 时停止。96 张不同的 1080p、4K、竖图和超宽图覆盖冷暖缓存、完整内容校验、连续与跳跃滚动、切图、缩放和释放。另测万条资料的搜索、单张与批量收藏及 SQLite 保存。报告应用缓存和逻辑读取量，分别记录界面响应与加载完成耗时。离屏结果不作实屏帧率或 CI 耗时门槛。
 - `./tests/RunDpiChecks.ps1 -Keep` 覆盖截图库。实机另验拖入、跨应用拖出、剪贴板及外置磁盘，使用临时副本，勿清空回收站。

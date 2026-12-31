@@ -24,6 +24,7 @@ internal static class GalleryCodecChecks
         var bmp=Encode(new BmpBitmapEncoder());
         var jpeg=Encode(new JpegBitmapEncoder());
         var png=Encode(new PngBitmapEncoder());
+        await Retention(parent,png,check);
         foreach(bool custom in new[]{false,true}){
             Task Test(string name,string suffix,byte[] valid,byte[] damaged)=>
                 Exercise(Path.Combine(parent,"codec-"+name+"-"+custom),suffix,valid,damaged,custom,
@@ -36,6 +37,76 @@ internal static class GalleryCodecChecks
             await Test("quantization",".jpg",jpeg,Replace(jpeg,Marker(jpeg,0xdb)+4,0,4));
             await Test("width",".png",png,Replace(png,19,32,0));
         }
+    }
+
+    // Exercise the application's injected decoder on a real backup worker.
+    // A fresh queue gets a copy with a damaged entry and an intact manifest.
+    static async Task Retention(string parent,byte[] png,Action<bool,string> check)
+    {
+        string root=Directory.CreateDirectory(Path.Combine(parent,"retention")).FullName;
+        string source=Path.Combine(root,"source"),queue=Directory.CreateDirectory(Path.Combine(root,"queue")).FullName;
+        Directory.CreateDirectory(Path.Combine(root,"shots"));
+        CreateSample(Path.Combine(root,"shots","one.png"),png);
+        bool unreadable=false;
+        int reads=0;
+        string? late=null;
+        using var db=new Store(root,decodePicture:stream=>{
+            if(unreadable)throw new IOException("temporary read failure");
+            if(late!=null){CreateSample(late,[7]);late=null;}
+            reads++;
+            GalleryBitmap.CheckBackup(stream);
+        });
+        var data=new LibraryState{Captures=[new(){Path="shots/one.png"}],Seasons=[new(){Name="Archive"}]};
+        string manual=Path.Combine(root,"manual.zip");
+        db.Save(data);
+        db.Backup(manual);
+        var good=File.ReadAllBytes(manual);
+        unreadable=true;
+        var partial=Path.Combine(root,"unknown.zip");
+        check(Refused(()=>db.Backup(manual))&&good.SequenceEqual(File.ReadAllBytes(manual))&&
+            !db.Backup(partial,false)&&db.Preview(partial).Contains("无法核验"),"unverified decoder protects original");
+        unreadable=false;
+        var item=data.Captures.Single();
+        item.Path="../outside.png";
+        db.Save(data);
+        string invalid=Path.Combine(root,"invalid-record.zip");
+        check(Refused(()=>db.Backup(manual))&&good.SequenceEqual(File.ReadAllBytes(manual))&&
+            !db.Backup(invalid,false)&&db.Preview(invalid).Contains("无法核验"),"unresolved registration cannot evict a good ZIP");
+        item.Path="shots/one.png";
+        db.Save(data);
+        var conflict=late=Path.Combine(root,"late.zip");
+        check(Refused(()=>db.Backup(conflict))&&File.ReadAllBytes(conflict) is [7],"concurrent destination protected");
+        db.Backup(manual);
+        check(!db.Preview(manual).Contains("损坏"),"verified replacement is readable");
+        for(int i=1;i<=3;i++){
+            data.Seasons.Single().Rating=i;
+            db.Save(data);
+            await db.BackupBeforeChangeAsync(source,true);
+        }
+        var paths=Directory.GetFiles(source,"*.zip").Order(StringComparer.Ordinal).ToArray();
+        for(int i=0;i<paths.Length;i++){
+            var bytes=File.ReadAllBytes(paths[i]);
+            if(i==1){
+                int start=bytes.AsSpan().IndexOf(png);
+                if(start<0)throw new InvalidDataException("Expected an uncompressed image");
+                bytes[start+19]^=1;
+            }
+            CreateSample(Path.Combine(queue,Path.GetFileName(paths[i])),bytes);
+        }
+        var oldest=Path.Combine(queue,Path.GetFileName(paths[0]));
+        var corrupt=Path.Combine(queue,Path.GetFileName(paths[1]));
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        reads=0;
+        await db.BackupBeforeChangeAsync(Path.Combine(root,"new-queue"),true);
+        check(reads==1,$"no rotation, {reads} decode, {watch.Elapsed.TotalMilliseconds:F2} ms");
+        watch.Restart();
+        reads=0;
+        await db.BackupBeforeChangeAsync(queue,true);
+        check(File.Exists(oldest)&&File.Exists(corrupt)&&reads==2&&Directory.GetFiles(queue,"*.zip").Length==4,
+            $"rotation ignores corrupt ZIP, {reads} decodes, {watch.Elapsed.TotalMilliseconds:F2} ms");
+        await db.BackupBeforeChangeAsync(queue,true);
+        check(!File.Exists(oldest)&&File.Exists(corrupt)&&File.Exists(paths[0])&&
+            Directory.GetFiles(queue,"*.zip").Length==4,"rotation resumes when enough verified copies exist");
     }
 
     static int Marker(byte[] jpeg,byte code)

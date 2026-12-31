@@ -291,49 +291,82 @@ public sealed partial class Store
                 var dest=Path.Combine(folder,name);
                 var snapshot=BackupCore(dest,managedSnapshot:name,cancellation:cancellation);
                 // Rotation is best effort and only ever follows a successful atomic commit.
-                try{RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30,snapshot.Health!=SnapshotHealth.Complete);}
+                try{
+                    if(snapshot.Health!=SnapshotHealth.Unverified)
+                        RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30,snapshot.Health,cancellation);
+                }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
             }
         },cancellation);
 
+#if LIBRARY_CHECKS
+    internal
+#endif
     enum SnapshotHealth { Unverified, Incomplete, Complete }
 
-    void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes,bool incomplete)
+    // Keep all evidence for a rotation open without write/delete sharing
+    // until the decision is complete. File names or prior health flags alone
+    // never entitle a snapshot to consume a slot or to be removed.
+    sealed class Rotation(Store owner,CancellationToken cancellation=default) : IDisposable
     {
-        var dir=new DirectoryInfo(folder);
+        readonly Dictionary<string,FileStream> held=new(FileComparer);
+        readonly HashSet<string> decoded=new(StringComparer.Ordinal);
+
+        internal SnapshotHealth Check(string path)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try{
+                if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return SnapshotHealth.Unverified;
+                var file=File.OpenRead(path);
+                try{
+                    var health=owner.VerifyArchive(path,Path.GetFileName(path),cancellation,decoded);
+                    if(health==SnapshotHealth.Unverified)file.Dispose();
+                    else held.Add(path,file);
+                    return health;
+                }catch{file.Dispose();throw;}
+            }catch(Exception e)when(e is IOException or UnauthorizedAccessException){
+                return SnapshotHealth.Unverified;
+            }
+        }
+        internal long Size(string path)=>held[path].Length;
+
+        internal void Retire(string path)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if(!held.Remove(path,out var file))return;
+            try{
+                using(file){
+                    var candidate=new FileInfo(path);
+                    if(!candidate.Exists||candidate.Attributes.HasFlag(FileAttributes.ReparsePoint)||
+                        candidate.Length!=file.Length||candidate.LastWriteTimeUtc!=File.GetLastWriteTimeUtc(file.SafeFileHandle))return;
+                }
+                File.Delete(path);
+            }catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+        }
+        public void Dispose(){foreach(var file in held.Values)file.Dispose();}
+    }
+
+#if LIBRARY_CHECKS
+    internal
+#endif
+    void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes,SnapshotHealth written,CancellationToken cancellation)
+    {
         var current=new FileInfo(Path.Combine(folder,newest));
-        bytes-=current.Length;
-        var older=dir.EnumerateFiles(prefix+"*.zip")
+        var older=new DirectoryInfo(folder).EnumerateFiles(prefix+"*.zip")
             .Where(f=>!FileComparer.Equals(f.Name,newest)&&f.Name.StartsWith(prefix,StringComparison.Ordinal))
             .OrderByDescending(f=>f.Name,StringComparer.Ordinal).ToArray();
-        if(older.Length<limit&&older.Sum(f=>f.Length)<=bytes)return;
+        if(older.Length<limit&&older.Sum(f=>f.Length)<=bytes-current.Length)return;
+        using var rotation=new Rotation(this,cancellation);
+        if(written==SnapshotHealth.Unverified||rotation.Check(current.FullName)!=written)return;
+        bytes-=rotation.Size(current.FullName);
         int kept=1;
-        var partials=new List<FileInfo>();
-        void RetainOrRemove(FileInfo file)
-        {
-            if(kept<limit&&file.Length<=bytes){kept++;bytes-=file.Length;return;}
-            // Deferred candidates may have changed while we checked older ZIPs.
-            var candidate=new FileInfo(file.FullName);
-            if(candidate.Exists&&candidate.Length==file.Length&&candidate.LastWriteTimeUtc==file.LastWriteTimeUtc&&
-                ManagedManifest(candidate)!=null)candidate.Delete();
-        }
-        foreach(var file in older){
-            try{
-                if(ManagedManifest(file) is not {} manifest)continue;
-                // Unmarked legacy ZIPs can have valid digests for broken images.
-                // Unverifiable archives neither count as healthy nor get deleted.
-                var health=manifest.DamagedPictures switch{
-                    null=>VerifyManaged(file.FullName),
-                    [] when manifest.MissingPictures is not {Length:>0}=>SnapshotHealth.Complete,
-                    _=>SnapshotHealth.Incomplete
-                };
-                if(health==SnapshotHealth.Incomplete)partials.Add(file);
-                else if(!incomplete&&health==SnapshotHealth.Complete)RetainOrRemove(file);
-            }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
-        }
-        foreach(var file in partials){
-            try{RetainOrRemove(file);}
-            catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
+        var candidates=older.Select(f=>(Path:f.FullName,Health:rotation.Check(f.FullName)))
+            .Where(x=>x.Health==SnapshotHealth.Incomplete||written==SnapshotHealth.Complete&&x.Health==SnapshotHealth.Complete)
+            .OrderByDescending(x=>x.Health==SnapshotHealth.Complete);
+        foreach(var item in candidates){
+            long length=rotation.Size(item.Path);
+            if(kept<limit&&length<=bytes){kept++;bytes-=length;}
+            else rotation.Retire(item.Path);
         }
     }
     static Manifest? ManagedManifest(FileInfo file)
@@ -385,13 +418,11 @@ public sealed partial class Store
             var protectedDates=Retained(snapshots);
             int last=snapshots.FindLastIndex(x=>!protectedDates.Contains(x.Path));
             if(last<0)return;
-            var verified=snapshots.Take(last+1).Where(x=>x.Path==file||VerifyManaged(x.Path)==SnapshotHealth.Complete).ToList();
+            using var rotation=new Rotation(this);
+            var verified=snapshots.Take(last+1)
+                .Where(x=>FileComparer.Equals(x.Path,file)||rotation.Check(x.Path)==SnapshotHealth.Complete).ToList();
             var keep=Retained(verified);
-            foreach(var old in verified.Where(x=>!keep.Contains(x.Path))){
-                try{
-                    if(ManagedManifest(new FileInfo(old.Path))!=null)File.Delete(old.Path);
-                }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException){}
-            }
+            foreach(var old in verified.Where(x=>!keep.Contains(x.Path)))rotation.Retire(old.Path);
         }
     }
     static HashSet<string> Retained(List<(string Path,DateTime Date)> snapshots)=>
