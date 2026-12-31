@@ -123,7 +123,7 @@ public sealed partial class Store
 
     // This index can only exclude an already enumerated local file. Never
     // follow a path supplied by a migration receipt, or match on bytes alone.
-    static Dictionary<string,string> RetainedPictures(SqliteConnection snapshot)
+    Dictionary<string,string> RetainedPictures(SqliteConnection snapshot)
     {
         var receipts=new Dictionary<string,string>(FileComparer);
         if(Execute(snapshot,"SELECT payload FROM records WHERE kind='library' AND id='main'") is not string header)
@@ -134,7 +134,7 @@ public sealed partial class Store
         if(receipts.Count==0)return receipts;
         // Older releases could use a screenshot directly as artwork. These
         // references remain live even after the gallery itself moves away.
-        void Keep(string? path){if(path!=null)receipts.Remove(path.Replace('\\','/'));}
+        void Keep(string? path){if(GalleryPaths.ArtworkName(root,path) is {} name)receipts.Remove(name);}
         Keep(data.Prefs.HeroImage);
         using var cmd=snapshot.CreateCommand();
         cmd.CommandText="SELECT json_extract(payload,'$.Cover'),json_extract(payload,'$.Background') FROM records WHERE kind='season'";
@@ -425,7 +425,7 @@ public sealed partial class Store
     // A rollback materializes the old local copies too. Carry forward only
     // receipts proven by two verified entries in this snapshot, never by
     // inspecting the machine's existing files or the previous storage root.
-    static void RestoreReceipts(LibraryState state,Manifest manifest)
+    static void RestoreReceipts(LibraryState state,Manifest manifest,string folder)
     {
         var copies=state.Gallery.RetainedCopies;
         if(copies.Count==0)return;
@@ -434,8 +434,8 @@ public sealed partial class Store
         var owners=state.Captures.ToLookup(row=>row.Id);
         var paths=copies.ToLookup(MigrationPath,FileComparer);
         var live=new HashSet<string>(FileComparer);
-        void Keep(string? path){if(path!=null)live.Add(path.Replace('\\','/'));}
-        foreach(var row in state.Captures)Keep(row.Path);
+        void Keep(string? path){if(GalleryPaths.ArtworkName(folder,path) is {} name)live.Add(name);}
+        foreach(var row in state.Captures)live.Add(row.Path.Replace('\\','/'));
         Keep(state.Prefs.HeroImage);
         foreach(var season in state.Seasons){Keep(season.Cover);Keep(season.Background);}
         copies.RemoveAll(copy=>MigrationPath(copy) is not {} name||live.Contains(name)||paths[name].Count()!=1||
@@ -514,7 +514,7 @@ public sealed partial class Store
         // Recompute from bytes even for old manifests or a stale warning.
         // External paths have already been mapped to local ZIP entry names.
         if(damaged.Count!=0)damaged.IntersectWith(restored.Captures.Select(LocalPicture).OfType<string>());
-        RestoreReceipts(restored,manifest);
+        RestoreReceipts(restored,manifest,folder);
         ResetRestoredNetwork(restored.Prefs);
         // An explicit rollback must survive the next launch, even when the ZIP was renamed.
         if(manifest.BeforeExtras)restored.BonusLayoutReviewed=true;

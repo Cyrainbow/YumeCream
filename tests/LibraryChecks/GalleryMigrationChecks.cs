@@ -96,7 +96,72 @@ internal static class GalleryMigrationChecks
                 "restoring the safety snapshot returns all loose originals without reviving forgotten rows");
         await Rollback(folder,input,final,check);
         GuardedCopies(folder,png,final,check);
+        await ArtworkAliases(folder,png,final,check);
         await Pair(folder,png,check);
+    }
+
+    static async Task ArtworkAliases(string parent,byte[] png,string replacement,Action<bool,string> check)
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(parent,"artwork")).FullName;
+        string home=Path.Combine(folder,"profile"),disk=Directory.CreateDirectory(Path.Combine(folder,"disk")).FullName;
+        string[] old=["shots/gallery/cover.png","shots/gallery/back.png","shots/gallery/hero.png","shots/gallery/unused.png"];
+        string[] aliases=[@"SHOTS\.\gallery\COVER.png","./shots/gallery/back.png","shots//gallery/hero.png"];
+        Directory.CreateDirectory(Path.Combine(home,"shots","gallery"));
+        var season=new Season();
+        var data=new LibraryState{Seasons=[season]};
+        foreach(string path in old){
+            File.WriteAllBytes(Path.Combine(home,path),png);
+            data.Captures.Add(new(){Path=path,SeasonId=season.Id});
+        }
+        using(var db=new Store(home)){
+            void Save()=>db.Save(data);
+            var edits=new ArchiveEdits(data,Save);
+            edits.SetArtwork(season,aliases[0],false);
+            edits.SetArtwork(season,aliases[1],true,true);
+            new ProfilePreferences(data.Prefs,Save).HomeImage(aliases[2]);
+            var artwork=GalleryPaths.Artwork(home,data.Seasons,data.Prefs.HeroImage);
+            check(artwork.SetEquals(old.Take(3).Select(p=>Path.Combine(home,p.Replace('/','\\'))))&&
+                !artwork.Contains(GalleryPaths.Key(home,disk,old[0])),"artwork aliases compare only within this profile");
+            check(GalleryPaths.Artwork(home,[new(){Cover="../shots/gallery/unused.png",Background=Path.Combine(disk,old[3])}],
+                @"\\server\share\image.png").Count==0,"outside artwork cannot claim a profile path");
+            var archive=new GalleryArchive(data.Captures,Save,data.Gallery);
+            await new GalleryFiles(home,archive).MoveAsync(disk,true);
+        }
+
+        void Verify(string root,string stage)
+        {
+            using var db=new Store(root);
+            var restored=db.Load();
+            var owner=restored.Seasons.Single();
+            string[] refs=[owner.Cover,owner.Background,restored.Prefs.HeroImage];
+            check(owner.Id==season.Id&&restored.Prefs.HeroId==owner.Id&&refs.SequenceEqual(aliases),stage+" retains original artwork references");
+            bool Intact(string full)=>File.Exists(full)&&File.ReadAllBytes(full).SequenceEqual(png);
+            check(restored.Captures.Count==old.Length&&restored.Captures.All(row=>row.StorageRoot==""&&
+                Intact(GalleryPaths.Resolve(root,"",row.Path))),stage+" restores active images");
+            for(int i=0;i<refs.Length;i++)
+                check(Intact(Path.GetFullPath(refs[i],root)),stage+" restores artwork "+old[i]);
+        }
+        void RoundTrip(string label)
+        {
+            string zip=Path.Combine(folder,label+".zip");
+            using(var db=new Store(home))db.Backup(zip);
+            var pictures=Pictures(zip);
+            check(pictures.Length==7&&pictures.Intersect(old).ToHashSet().SetEquals(old.Take(3)),
+                label+" includes artwork but excludes the unrelated migration copy");
+            string root=Path.Combine(folder,label);
+            using(var db=new Store(root))db.Restore(zip);
+            Verify(root,label);
+        }
+        RoundTrip("ordinary");
+        using(var db=new Store(home))db.Restore(replacement);
+        string snapshot=Directory.GetFiles(Path.Combine(home,"backups"),"恢复前-*.zip").Single();
+        check(Pictures(snapshot).Length==8,"artwork rollback keeps all local copies");
+        using(var db=new Store(home))db.Restore(snapshot);
+        Verify(home,"rollback");
+        using(var db=new Store(home))
+            check(db.Load().Gallery.RetainedCopies is [var receipt]&&receipt.Path==old[3],
+                "rollback never reinstates migration exclusions for referenced artwork");
+        RoundTrip("after-rollback");
     }
 
     static async Task Rollback(string folder,string input,string replacement,Action<bool,string> check)

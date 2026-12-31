@@ -242,7 +242,47 @@ internal sealed partial class Shell
                 accept?"confirmed detached review retains the file and journal":"cancelled detached review stays pending");
         }
         Check(data.History.Count==0&&video.Position==0,"browsing never records playback");
+        await MigratedArtwork(dir,input,Check);
         if(failures.Count>0)throw new InvalidOperationException(string.Join(", ",failures));
+    }
+
+    static async Task MigratedArtwork(string folder,string input,Action<bool,string> check)
+    {
+        foreach(bool dot in new[]{true,false}){
+            string label=dot?"dot-prefix":"double-separator";
+            string root=Path.Combine(folder,label);
+            string zip=root+".zip";
+            using(var db=new Store(root)){
+                var season=new Season{Name="星海"};
+                var data=new LibraryState{Seasons=[season]};
+                var archive=new GalleryArchive(data.Captures,()=>db.Save(data),data.Gallery);
+                var files=new GalleryFiles(root,archive);
+                await files.ImportAsync([input]);
+                string path=archive.All().Single().Path.Replace('\\','/');
+                string relative=dot?"./"+path:path.Replace("shots/","shots//");
+                new ArchiveEdits(data,()=>db.Save(data)).SetArtwork(season,relative,true,true);
+                await files.MoveAsync(Directory.CreateDirectory(root+"-disk").FullName,true);
+            }
+            bool Visible(Store db,string profile){
+                var data=db.Load();
+                var season=data.Seasons.Single();
+                var images=new ProfileImages(profile);
+                return data.Prefs.HeroId==season.Id&&images.Picture(season.Background,840) is {PixelWidth:840,PixelHeight:488}
+                    &&File.ReadAllBytes(images.Local(season.Background)).SequenceEqual(File.ReadAllBytes(input));
+            }
+            using(var db=new Store(root)){
+                check(Visible(db,root),label+" WPF artwork after moving the gallery");
+                db.Backup(zip);
+            }
+            string destination=root+"-restored";
+            using(var db=new Store(destination))db.Restore(zip);
+            using(var db=new Store(destination)){
+                var shot=db.Load().Captures.Single();
+                using var stream=File.OpenRead(GalleryPaths.Resolve(destination,shot.StorageRoot,shot.Path));
+                check(GalleryBitmap.Read(stream,256) is {Width:840,Height:488}&&Visible(db,destination),
+                    label+" both WPF artwork and gallery picture survive restore and reopen");
+            }
+        }
     }
 
     static async Task FilteredExports(string root,Action<bool,string> require)
@@ -415,6 +455,10 @@ internal sealed partial class Shell
             Click(pageHost,"按番剧");await Shot("series");
             Click(pageHost,"模糊缩略图");await Shot("masked");
             Require(gallery.Blur&&gallery.BySeries&&state.History.Count==0,"masked album and preview isolation");
+            var legacy="./"+checks[0].Path.Replace('\\','/').Replace("shots/","shots//");
+            archive.SetArtwork(season,legacy,true,true);
+            Require(Picture(legacy,256)!=null&&FeatureImage(season,true)==null&&FeatureImage(season,false)==null,
+                "mask covers legacy gallery paths on home and detail");
             var background=CopyArt(inputs[0],false,fromGallery:true)??throw new Exception("gallery artwork copy");
             archive.SetArtwork(season,background,true,true);
             Require(GalleryView.ManagedArtwork(@"shots\old.png")&&FeatureImage(season,true)==null&&

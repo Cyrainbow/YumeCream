@@ -29,7 +29,7 @@ internal sealed partial class Shell
             return favorite?.Path;
         }
         foreach(var (path,width) in HomeQuery.Artwork(s,home,pref,Favorite)){
-            if(gallery.Blur&&GalleryView.ManagedArtwork(path))continue;
+            if(gallery.Blur&&GalleryView.ManagedArtwork(GalleryPaths.ArtworkName(profile.Root,path)))continue;
             if(favorite!=null&&path==favorite.Path){
                 if(GalleryView.ImageAt(GalleryPath(favorite),width) is {} shot)return shot;
             }else if(Picture(path,width) is {} image)return image;
