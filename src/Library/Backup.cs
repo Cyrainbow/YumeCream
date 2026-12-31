@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AnimeDesk;
 
@@ -20,7 +21,8 @@ public sealed partial class Store
     static readonly string[] AssetDirs=["images","shots","cache"];
     static readonly JsonSerializerOptions StrictJson=new(){AllowDuplicateProperties=false};
     sealed record Manifest(int Version,DateTime CreatedUtc,Dictionary<string,string> Files,bool BeforeExtras=false,
-        string? ManagedSnapshot=null,string? GalleryBucket=null,string[]? MissingPictures=null);
+        string? ManagedSnapshot=null,string? GalleryBucket=null,string[]? MissingPictures=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]bool BeforeRestore=false);
     sealed record RestoreJournal(string Id,string[] Previous,string[] Incoming,string[] NewDirectories);
     sealed class WorkDirectory : IDisposable
     {
@@ -103,6 +105,13 @@ public sealed partial class Store
         return name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&Asset(name)?name:null;
     }
 
+    static string? MigrationPath(GalleryMigration? copy)
+    {
+        if(copy is not {CaptureId.Length:>0,Path.Length:>0,Sha256.Length:64})return null;
+        var name=copy.Path.Replace('\\','/');
+        return name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&Asset(name)?name:null;
+    }
+
     // This index can only exclude an already enumerated local file. Never
     // follow a path supplied by a migration receipt, or match on bytes alone.
     static Dictionary<string,string> RetainedPictures(SqliteConnection snapshot)
@@ -111,11 +120,8 @@ public sealed partial class Store
         if(Execute(snapshot,"SELECT payload FROM records WHERE kind='library' AND id='main'") is not string header)
             return receipts;
         var data=ReadHeader(header);
-        foreach(var copy in data.Gallery.RetainedCopies){
-            if(copy is not {CaptureId.Length:>0,Path.Length:>0,Sha256.Length:64})continue;
-            var name=copy.Path.Replace('\\','/');
-            if(name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&Asset(name))receipts[name]=copy.Sha256;
-        }
+        foreach(var copy in data.Gallery.RetainedCopies)
+            if(MigrationPath(copy) is {} name)receipts[name]=copy.Sha256;
         if(receipts.Count==0)return receipts;
         // Older releases could use a screenshot directly as artwork. These
         // references remain live even after the gallery itself moves away.
@@ -199,7 +205,7 @@ public sealed partial class Store
                     if(missing.Count!=0&&(daily||File.Exists(dest)))
                         throw new IOException("图库有失联原图，已保留原备份。请重新定位图片，或另选新文件名保留现有资料。");
                     var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,
-                        managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray()));
+                        managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray(),beforeRestore));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
                     using var manifest=zip.CreateEntry(ManifestName).Open();
                     manifest.Write(bytes);
@@ -336,6 +342,28 @@ public sealed partial class Store
             throw new InvalidDataException("无法读取备份清单。",e);
         }
     }
+    // A rollback materializes the old local copies too. Carry forward only
+    // receipts proven by two verified entries in this snapshot, never by
+    // inspecting the machine's existing files or the previous storage root.
+    static void RestoreReceipts(LibraryState state,Manifest manifest)
+    {
+        var copies=state.Gallery.RetainedCopies;
+        if(copies.Count==0)return;
+        if(!manifest.BeforeRestore){copies.Clear();return;}
+        var files=new Dictionary<string,string>(manifest.Files,FileComparer);
+        var owners=state.Captures.ToLookup(row=>row.Id);
+        var paths=copies.ToLookup(MigrationPath,FileComparer);
+        var live=new HashSet<string>(FileComparer);
+        void Keep(string? path){if(path!=null)live.Add(path.Replace('\\','/'));}
+        foreach(var row in state.Captures)Keep(row.Path);
+        Keep(state.Prefs.HeroImage);
+        foreach(var season in state.Seasons){Keep(season.Cover);Keep(season.Background);}
+        copies.RemoveAll(copy=>MigrationPath(copy) is not {} name||live.Contains(name)||paths[name].Count()!=1||
+            !files.TryGetValue(name,out var hash)||hash!=copy.Sha256||
+            owners[copy.CaptureId].Take(2).ToArray() is not [var owner]||
+            LocalPicture(owner) is not {} current||!files.TryGetValue(current,out var activeHash)||activeHash!=hash);
+    }
+
     static (LibraryState State,int Missing) Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
     {
         using var zip=ZipFile.OpenRead(path);
@@ -384,7 +412,6 @@ public sealed partial class Store
         // The original setting is a hint, never a grant to write there.
         if(restored.Gallery.StorageRoot!="")restored.Gallery.RestoredRoot=restored.Gallery.StorageRoot;
         restored.Gallery.StorageRoot="";
-        restored.Gallery.RetainedCopies.Clear();
         // A restored profile is a new boundary for any local deletion journal.
         restored.Gallery.DeleteReceipt=Guid.NewGuid().ToString("N");
         var missing=new HashSet<string>(manifest.MissingPictures??[],FileComparer);
@@ -401,6 +428,7 @@ public sealed partial class Store
                 throw new InvalidDataException("备份缺少自定义位置的图库原图。");
             picture.StorageRoot="";
         }
+        RestoreReceipts(restored,manifest);
         ResetRestoredNetwork(restored.Prefs);
         // An explicit rollback must survive the next launch, even when the ZIP was renamed.
         if(manifest.BeforeExtras)restored.BonusLayoutReviewed=true;
