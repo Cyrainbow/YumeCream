@@ -12,6 +12,7 @@
     <Compile Include="../../src/Coordination/*.cs" LinkBase="Coordination"/>
     <Compile Include="../../src/Presentation/*.cs" LinkBase="Presentation"/>
     <Compile Include="../../src/Library/*.cs" LinkBase="Library"/>
+    <Compile Include="../../src/Gallery/GalleryArchive.cs;../../src/Gallery/Core/*.cs;../../src/Gallery/Files/*.cs" LinkBase="Gallery"/>
     <Compile Include="../../src/Playback/PlaybackContracts.cs;../../src/PlaybackHost/PlaybackQueue.cs;../../src/PlaybackHost/WatchRecorder.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
   </ItemGroup>

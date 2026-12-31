@@ -20,7 +20,7 @@ public sealed partial class Store
     static readonly string[] AssetDirs=["images","shots","cache"];
     static readonly JsonSerializerOptions StrictJson=new(){AllowDuplicateProperties=false};
     sealed record Manifest(int Version,DateTime CreatedUtc,Dictionary<string,string> Files,bool BeforeExtras=false,
-        string? ManagedSnapshot=null);
+        string? ManagedSnapshot=null,string? GalleryBucket=null,string[]? MissingPictures=null);
     sealed record RestoreJournal(string Id,string[] Previous,string[] Incoming,string[] NewDirectories);
     sealed class WorkDirectory : IDisposable
     {
@@ -40,20 +40,12 @@ public sealed partial class Store
                 Directory.Delete(folder,true);
         }catch(IOException){}catch(UnauthorizedAccessException){}
     }
-    static bool AssetPart(string part)
-    {
-        if(part.Length==0||part.EndsWith('.')||part.EndsWith(' ')||part.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return false;
-        var dot=part.IndexOf('.');
-        var first=(dot<0?part:part[..dot]).TrimEnd(' ').ToUpperInvariant();
-        if(first is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")return false;
-        return first.Length!=4||first[..3] is not ("COM" or "LPT")||!"0123456789¹²³".Contains(first[3]);
-    }
     static bool Asset(string name)
     {
         if(name=="player.json")return true;
         var parts=name.Split('/');
         if(parts.Length<2||!AssetDirs.Contains(parts[0],FileComparer))return false;
-        if(!parts.All(AssetPart))return false;
+        if(!parts.All(GalleryPaths.ValidPart))return false;
         return Path.GetExtension(name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" or ".avif" or ".img";
     }
     static IEnumerable<(string name,string full)> Assets(string root)
@@ -88,15 +80,55 @@ public sealed partial class Store
 
     public void Backup(string path)=>Backup(path,false);
 
-    void Backup(string path,bool beforeExtras)
+    internal bool Backup(string path,bool beforeExtras)
     {
         lock(archiveSync){
             lock(sync)RecoverRestore();
-            BackupCore(path,beforeExtras);
+            return !BackupCore(path,beforeExtras).Incomplete;
         }
     }
 
-    void BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,CancellationToken cancellation=default)
+    // A custom folder is never enumerated. Read only the paths recorded by this
+    // exact database snapshot, not mutable UI rows or a newer live transaction.
+    static string PackedPicture(string bucket,Capture row)
+    {
+        string key=(row.StorageRoot+"|"+row.Path).Replace('/','\\').ToUpperInvariant();
+        string name=Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
+        return bucket+name+Path.GetExtension(row.Path).ToLowerInvariant();
+    }
+
+    static string? LocalPicture(Capture row)
+    {
+        var name=row.Path.Replace('\\','/');
+        return name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&Asset(name)?name:null;
+    }
+
+    List<(string name,string full)> GalleryPictures(SqliteConnection snapshot,string bucket,
+        HashSet<string> expected,CancellationToken cancellation)
+    {
+        var files=new List<(string,string)>();
+        using var cmd=snapshot.CreateCommand();
+        cmd.CommandText="SELECT payload FROM records WHERE kind='capture'";
+        using var reader=cmd.ExecuteReader();
+        while(reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
+            var row=Parse<Capture>(reader.GetString(0));
+            if(row.StorageRoot==""){
+                // Local assets are already enumerated by Assets. Check them
+                // against the actual ZIP entries, without a second disk walk.
+                if(LocalPicture(row) is {} local)expected.Add(local);
+                continue;
+            }
+            var name=PackedPicture(bucket,row);
+            if(!expected.Add(name))continue;
+            string? full=GalleryPaths.Disconnected(row.StorageRoot)?null:GalleryPaths.Resolve(root,row.StorageRoot,row.Path);
+            if(File.Exists(full))files.Add((name,full));
+        }
+        return files;
+    }
+
+    (string Bucket,bool Incomplete) BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,
+        CancellationToken cancellation=default,bool daily=false)
     {
         string dest=Path.GetFullPath(path);
         if(!Path.GetExtension(dest).Equals(".zip",StringComparison.OrdinalIgnoreCase))
@@ -105,10 +137,14 @@ public sealed partial class Store
         string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
         using var stage=new WorkDirectory(root);
         string snapshot=Path.Combine(stage.Name,DbName);
+        string bucket="shots/"+Guid.NewGuid().ToString("N")+"/";
+        var missing=new HashSet<string>(FileComparer);
+        List<(string name,string full)> pictures;
         using(var target=Open(snapshot,SqliteOpenMode.ReadWriteCreate)){
             lock(sync)db.BackupDatabase(target);
             Execute(target,"PRAGMA journal_mode=DELETE;");
             CheckIntegrity(target);
+            pictures=GalleryPictures(target,bucket,missing,cancellation);
         }
         try{
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
@@ -116,7 +152,7 @@ public sealed partial class Store
                     var files=new Dictionary<string,string>(FileComparer);
                     var buffer=new byte[65536];
                     long remaining=ArchiveByteLimit;
-                    foreach(var item in Assets(root).Prepend((name:DbName,full:snapshot))){
+                    foreach(var item in Assets(root).Prepend((name:DbName,full:snapshot)).Concat(pictures)){
                         cancellation.ThrowIfCancellationRequested();
                         using var source=File.OpenRead(item.full);
                         if(files.Count>=ArchiveEntryLimit-1||source.Length>EntryByteLimit(item.name)||(remaining-=source.Length)<0)
@@ -124,7 +160,11 @@ public sealed partial class Store
                         using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
                         files.Add(item.name,Copy(source,copy,source.Length,buffer,cancellation));
                     }
-                    var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,managedSnapshot));
+                    missing.ExceptWith(files.Keys);
+                    if(missing.Count!=0&&(daily||File.Exists(dest)))
+                        throw new IOException("图库有失联原图，已保留原备份。请重新定位图片，或另选新文件名保留现有资料。");
+                    var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,
+                        managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray()));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
                     using var manifest=zip.CreateEntry(ManifestName).Open();
                     manifest.Write(bytes);
@@ -132,7 +172,8 @@ public sealed partial class Store
                 output.Flush(flushToDisk:true);
             }
             cancellation.ThrowIfCancellationRequested();
-            File.Move(tmp,dest,managedSnapshot==null);
+            File.Move(tmp,dest,managedSnapshot==null&&missing.Count==0);
+            return (bucket,missing.Count!=0);
         }finally{
             try{if(File.Exists(tmp))File.Delete(tmp);}
             catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
@@ -152,14 +193,14 @@ public sealed partial class Store
                 var name=prefix+DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",System.Globalization.CultureInfo.InvariantCulture)
                     +"-"+Guid.NewGuid().ToString("N")+".zip";
                 var dest=Path.Combine(folder,name);
-                BackupCore(dest,managedSnapshot:name,cancellation:cancellation);
+                var snapshot=BackupCore(dest,managedSnapshot:name,cancellation:cancellation);
                 // Rotation is best effort and only ever follows a successful atomic commit.
-                try{RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30);}
+                try{RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30,snapshot.Incomplete);}
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
             }
         },cancellation);
 
-    static void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes)
+    static void RotateSnapshots(string folder,string prefix,string newest,int limit,long bytes,bool incomplete)
     {
         var dir=new DirectoryInfo(folder);
         var current=new FileInfo(Path.Combine(folder,newest));
@@ -168,19 +209,21 @@ public sealed partial class Store
         foreach(var file in dir.EnumerateFiles(prefix+"*.zip").OrderByDescending(f=>f.Name,StringComparer.Ordinal)){
             if(FileComparer.Equals(file.Name,newest)||!file.Name.StartsWith(prefix,StringComparison.Ordinal))continue;
             try{
-                if(!ManagedByApp(file))continue;
+                // An incomplete recovery point can only displace other incomplete points.
+                if(!ManagedByApp(file,incomplete))continue;
                 if(kept<limit && file.Length<=bytes){kept++;bytes-=file.Length;}
                 else file.Delete();
             }catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException){}
         }
     }
-    static bool ManagedByApp(FileInfo file)
+    static bool ManagedByApp(FileInfo file,bool incompleteOnly=false)
     {
         if((file.Attributes&FileAttributes.ReparsePoint)!=0)return false;
         using var zip=ZipFile.OpenRead(file.FullName);
         if(zip.GetEntry(DbName)==null||zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} entry)return false;
         var m=ReadManifest(entry);
-        return m?.Version==Version && m.ManagedSnapshot==file.Name && m.Files?.ContainsKey(DbName)==true;
+        return m?.Version==Version && m.ManagedSnapshot==file.Name && m.Files?.ContainsKey(DbName)==true&&
+            (!incompleteOnly||m.MissingPictures is {Length:>0});
     }
     static void CheckIntegrity(SqliteConnection source)
     {
@@ -199,7 +242,7 @@ public sealed partial class Store
         lock(archiveSync){
             if(!File.Exists(file)){
                 lock(sync)RecoverRestore();
-                BackupCore(file,managedSnapshot:name);
+                BackupCore(file,managedSnapshot:name,daily:true);
             }else{
                 bool managed;
                 try{managed=ManagedByApp(new FileInfo(file));}
@@ -258,7 +301,7 @@ public sealed partial class Store
             throw new InvalidDataException("无法读取备份清单。",e);
         }
     }
-    static LibraryState Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
+    static (LibraryState State,int Missing) Stage(string path,string folder,bool durable=false,bool verifyDaily=false)
     {
         using var zip=ZipFile.OpenRead(path);
         if(zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
@@ -302,17 +345,37 @@ public sealed partial class Store
         restored.Prefs.Resume=false;
         restored.Prefs.BackupFolder="";
         restored.Prefs.WatchFolders=false;
+        // Never consult the old drive at restore time, even during preview.
+        // The original setting is a hint, never a grant to write there.
+        if(restored.Gallery.StorageRoot!="")restored.Gallery.RestoredRoot=restored.Gallery.StorageRoot;
+        restored.Gallery.StorageRoot="";
+        var missing=new HashSet<string>(manifest.MissingPictures??[],FileComparer);
+        // Old archives did not enumerate missing local files. Preserve those
+        // rows and surface any gap at preview time without reading a live path.
+        foreach(var row in restored.Captures)
+            if(row.StorageRoot==""&&LocalPicture(row) is {} name&&!known.Contains(name))missing.Add(name);
+        if(missing.Overlaps(known)||verifyDaily&&missing.Count>0)throw new InvalidDataException("失联图片清单异常。");
+        foreach(var picture in restored.Captures.Where(row=>row.StorageRoot!="")){
+            if(manifest.GalleryBucket is not {} bucket||bucket.Split('/') is not ["shots",var id,""]||
+                !Guid.TryParseExact(id,"N",out _))throw new InvalidDataException("备份图库位置无效。");
+            picture.Path=PackedPicture(bucket,picture);
+            if(!known.Contains(picture.Path)&&!missing.Contains(picture.Path))
+                throw new InvalidDataException("备份缺少自定义位置的图库原图。");
+            picture.StorageRoot="";
+        }
         ResetRestoredNetwork(restored.Prefs);
         // An explicit rollback must survive the next launch, even when the ZIP was renamed.
         if(manifest.BeforeExtras)restored.BonusLayoutReviewed=true;
-        return restored;
+        return (restored,missing.Count);
     }
 
     public string Preview(string path)
     {
         using var stage=new WorkDirectory(root);
-        var s=Stage(path,stage.Name);
-        return $"含 {s.Seasons.Count} 季、{s.History.Count} 条历史、{s.Captures.Count} 张截图。恢复将替换当前档案和设置，并保留恢复前快照。自动联网、文件夹监控、代理、外部播放器和备份路径等需要重新设置。请仅选择可信备份。";
+        var (s,missing)=Stage(path,stage.Name);
+        string gallery=s.Gallery.RestoredRoot!=""?"图库将恢复到本机资料目录，自定义位置需重新选择。":"";
+        if(missing>0)gallery+=$"有 {missing} 张失联图片仅保留记录，请重新定位。";
+        return $"含 {s.Seasons.Count} 季、{s.History.Count} 条历史、{s.Captures.Count} 张截图。恢复将替换当前档案和设置，并保留恢复前快照。{gallery}自动联网、文件夹监控、代理、外部播放器和备份路径等需要重新设置。请仅选择可信备份。";
     }
 
     public LibraryState Restore(string path)
@@ -323,7 +386,7 @@ public sealed partial class Store
             using var work=new WorkDirectory(root,".restore-"+id);
             var incoming=Directory.CreateDirectory(Path.Combine(work.Name,"incoming")).FullName;
             var previous=Directory.CreateDirectory(Path.Combine(work.Name,"previous")).FullName;
-            var restored=Stage(path,incoming,durable:true);
+            var restored=Stage(path,incoming,durable:true).State;
             var oldFiles=Assets(root).Select(x=>x.name).ToHashSet(FileComparer);
             var newFiles=Assets(incoming).Select(x=>x.name).ToArray();
             var newDirectories=new HashSet<string>(FileComparer);
@@ -338,9 +401,10 @@ public sealed partial class Store
                 }
             }
             var pre=Path.Combine(root,"backups",$"恢复前-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{id}.zip");
-            BackupCore(pre);
+            string externalBucket=BackupCore(pre).Bucket;
             using(var snapshot=ZipFile.OpenRead(pre))
-                if(!oldFiles.SetEquals(snapshot.Entries.Select(e=>e.FullName).Where(Asset)))
+                if(!oldFiles.SetEquals(snapshot.Entries.Select(e=>e.FullName).Where(name=>Asset(name)&&
+                    !name.StartsWith(externalBucket,StringComparison.Ordinal))))
                     throw new IOException("备份过程中本地资料发生了变化，请重试。");
 
             // Publish the complete plan before the first live file is moved.
