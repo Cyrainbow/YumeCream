@@ -239,9 +239,9 @@ internal sealed class GalleryPage : Grid, IDisposable
         bar.Children.Add(Btn(favorite?"收藏":"取消收藏",()=>actions.Star(selection,favorite),"\uEB51","plain"));
         bar.Children.Add(Btn("加入相册",()=>actions.AddToAlbum(selection),"\uE710","plain"));
         if(filter.AlbumId!="")bar.Children.Add(Btn("从相册移除",()=>actions.RemoveFromAlbum(selection,filter.AlbumId),"","plain"));
-        var all=chosen.SelectMany(g=>g.Items).ToArray();
-        bar.Children.Add(Btn("导出",()=>actions.Export(all,lifetime.Token),"\uE896","plain"));
-        bar.Children.Add(Btn("删除",()=>actions.Delete(all,lifetime.Token),"\uE74D","plain"));
+        var matching=chosen.SelectMany(g=>g.MatchingItems).ToArray();
+        bar.Children.Add(Btn($"导出 {matching.Length} 张",()=>actions.Export(matching,lifetime.Token),"\uE896","plain"));
+        bar.Children.Add(Btn("删除",()=>actions.Delete(chosen.SelectMany(g=>g.Items).ToArray(),lifetime.Token),"\uE74D","plain"));
         batch.Content=Pair(bar,Btn($"取消选择  {selection.Length}",wall.ClearSelection,"","plain")).Pad(0,9,0,0);
     }
     void Menu(string id)

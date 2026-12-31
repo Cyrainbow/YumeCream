@@ -204,6 +204,44 @@ internal sealed partial class Shell
         if(failures.Count>0)throw new InvalidOperationException(string.Join(", ",failures));
     }
 
+    static async Task FilteredExports(string root,Action<bool,string> require)
+    {
+        string group=Guid.NewGuid().ToString("N");
+        var day=new DateTime(2025,5,5,12,0,0,DateTimeKind.Local);
+        Capture Version(string name,bool sub)=>new(){Path="shots/"+name,GroupId=group,Subtitles=sub,
+            SeasonId="s",EpisodeId="e",FileId="f",CreatedUtc=day.AddDays(sub?1:0).ToUniversalTime()};
+        var clean=Version("clean.png",false);
+        var sub=Version("sub.png",true);
+        Directory.CreateDirectory(Path.Combine(root,"shots"));
+        Fixture(Path.Combine(root,clean.Path),0);
+        Fixture(Path.Combine(root,sub.Path),1);
+        var source=new GalleryArchive([sub,clean],()=>throw new InvalidOperationException("Export changed records"));
+        var sharing=new GallerySharing(source,i=>GalleryPaths.Resolve(root,i.StorageRoot,i.Path),()=>true,_=>{});
+        async Task Export(string name,GalleryFilter filter,params Capture[] expected)
+        {
+            string folder=Directory.CreateDirectory(Path.Combine(root,name)).FullName;
+            var items=source.Groups([],filter).SelectMany(g=>g.MatchingItems).ToArray();
+            string occupied=Path.Combine(folder,Path.GetFileName(expected[0].Path));
+            File.WriteAllBytes(occupied,[99]);
+            try{
+                await sharing.Export(items,folder,new CancellationToken(true));
+                throw new InvalidOperationException("Expected cancelled export");
+            }catch(OperationCanceledException){}
+            require(Directory.GetFiles(folder).Length==1,name+" cancellation writes nothing");
+            await sharing.Export(items,folder,CancellationToken.None);
+            require(Directory.GetFiles(folder).Length==expected.Length+1&&File.ReadAllBytes(occupied).Single()==99&&
+                expected.All(row=>{
+                    var path=Path.Combine(folder,Path.GetFileName(row.Path));
+                    if(path==occupied)path=Path.Combine(folder,Path.GetFileNameWithoutExtension(row.Path)+" (2).png");
+                    return File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(Path.Combine(root,row.Path)));
+                }),name+" exports only matching original bytes without overwriting");
+        }
+        await Export("clean",new(Subtitles:false),clean);
+        await Export("captioned",new(Subtitles:true),sub);
+        await Export("date-format",new(Date:day.AddDays(1),Format:"PNG"),sub);
+        await Export("both",new(),clean,sub);
+    }
+
     async Task<bool> DeleteWithPlan(Season target,bool allow)
     {
         // Observe only the new, in-process confirmation during ShowDialog's
@@ -264,6 +302,7 @@ internal sealed partial class Shell
                 Log(await GalleryVisualChecks.RunAsync(Local("gallery-stress"),true));
             await GallerySafety(Log,Shot,Press);
             await CheckGalleryEntry(Log);
+            await FilteredExports(Local("filtered-exports"),Require);
             Click(railLayer,"首页");Click(railLayer,GalleryRoute);
             await Shot("empty");
             var folder=Directory.CreateDirectory(Local("fixture")).FullName;
@@ -300,7 +339,10 @@ internal sealed partial class Shell
                 var wall=Visuals<GalleryWall>(pageHost).Single();
                 Press(wall,Key.Home);Press(wall,Key.Space);
                 Require(wall.Selected.Count==1,"keyboard selection");
-                await Shot(mode+"-selected");Press(wall,Key.Escape);
+                await Shot(mode+"-selected");
+                Require(Visuals<Button>(pageHost).Any(b=>AutomationProperties.GetName(b)=="导出 1 张"),
+                    "batch export button displays file count");
+                Press(wall,Key.Escape);
                 Press(wall,Key.Enter);
                 await Shot(mode+"-preview");
                 var preview=galleryOverlay??throw new Exception("missing preview");

@@ -128,6 +128,41 @@ internal static class GalleryCatalogChecks
         check(episode.Watched&&file.Position==84&&data.History.Count==0,"catalog never edits playback");
         Replay(check);
         Proof(check);
+        FilteredVersions(check);
+    }
+
+    static void FilteredVersions(Action<bool,string> check)
+    {
+        var token=Guid.NewGuid().ToString("N");
+        var day=new DateTime(2025,5,5,12,0,0,DateTimeKind.Local);
+        Capture Shot(string path,bool sub)=>new(){Path=path,GroupId=token,SeasonId="s",EpisodeId="e",FileId="f",
+            CreatedUtc=day.AddDays(sub?1:0).ToUniversalTime(),Subtitles=sub};
+        var clean=Shot("shots/clean.png",false);
+        var sub=Shot("shots/sub.jpg",true);
+        var gallery=new GalleryArchive([sub,clean],()=>{});
+        void Expect(GalleryFilter filter,params Capture[] expected)
+        {
+            var groups=gallery.Groups([],filter);
+            check(groups.SelectMany(g=>g.MatchingItems).Select(i=>i.Id).SequenceEqual(expected.Select(c=>c.Id)),
+                $"filtered export {filter} expected {expected.Length}, received {groups.Sum(g=>g.MatchingItems.Count)}");
+            if(expected.Length!=0)
+                check(groups.Single() is {Items.Count:2} pair&&pair.Primary.Id==expected[0].Id,
+                    "matching version first, both versions remain available in preview");
+        }
+        Expect(new(Subtitles:false),clean);
+        Expect(new(Subtitles:true),sub);
+        Expect(new(),clean,sub);
+        Expect(new(Date:day,Format:".PNG"),clean);
+        Expect(new(Date:day.AddDays(1),Format:"JPG"),sub);
+        Expect(new(Date:day,Format:"jpg"));
+        Expect(new(Format:"png",Subtitles:true));
+        sub.Path="shots/sub.png";sub.CreatedUtc=clean.CreatedUtc;
+        Expect(new(Date:day,Format:"png"),clean,sub);
+        var selection=gallery.Groups([],new(Subtitles:true)).Single().Primary;
+        gallery.SetFavorite([selection],true);
+        string album=gallery.CreateAlbum("Pair",[selection]);
+        Expect(new(AlbumId:album,Favorite:true),clean,sub);
+        check(gallery.All().All(i=>i.Favorite&&i.AlbumIds.Contains(album)),"filtered selection still edits the whole group");
     }
 
     static void Replay(Action<bool,string> check)
