@@ -15,6 +15,17 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     const string Types="图片|*.png;*.jpg;*.jpeg;*.bmp";
     readonly GallerySharing share=new(archive,resolve,privacy,dialogs.Notify);
     CancellationTokenSource? operation;
+    int menuIntent;
+    internal GalleryPicture Inspect(GalleryItem item)=>files.Inspect(item);
+
+    internal static string Explain(GalleryPicture state)=>state switch{
+        GalleryPicture.Damaged=>"图片已损坏，可以从更多操作中重新定位原图。",
+        GalleryPicture.Missing=>"图片已失联，可以从更多操作中重新定位原图。",
+        GalleryPicture.Offline=>"图片磁盘未连接，请连接后重试。",
+        GalleryPicture.Locked=>"图片正被占用，请稍后重试。",
+        GalleryPicture.Denied=>"没有读取图片的权限，请检查访问权限。",
+        _=>"图片暂时无法读取，请检查磁盘后重试。"
+    };
     internal event Action? Changed,Imported;
     internal event Action<bool>? Activity;
     internal bool Busy=>operation!=null;
@@ -70,20 +81,23 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
         }));
         dialogs.Menu("加入相册",options);
     }
-    internal void More(GalleryGroup group,GalleryItem item,string album,CancellationToken token)
+    internal async void More(GalleryGroup group,GalleryItem item,string album,CancellationToken token,Func<bool>? current=null)
     {
         if(Busy||token.IsCancellationRequested)return;
+        int intent=++menuIntent;
+        var (status,playable)=await Task.Run(()=>(files.Inspect(item),group.CanReplay&&File.Exists(group.VideoPath)));
+        if(token.IsCancellationRequested||Busy||intent!=menuIntent||current?.Invoke()==false)return;
         if(!archive.IsCurrent(item)){dialogs.Notify("图片已变化，请重新打开。");return;}
         var list=new List<(string,Action)>{
             (group.Favorite?"取消收藏":"收藏画面",()=>Star([item],!group.Favorite)),
             ("加入相册",()=>AddToAlbum([item]))
         };
         if(album!="")list.Add(("从相册移除",()=>RemoveFromAlbum([item],album)));
-        if(File.Exists(resolve(item))){
+        if(status==GalleryPicture.Available){
             list.Add(("复制图片",()=>_ = share.Copy(item,token)));
             list.Add(("另存原图",()=>share.SaveAs(item)));
             list.Add(("在文件夹中显示",()=>Save(()=>share.Locate(item))));
-            if(group.CanReplay)list.Add(("回到这一刻",()=>Replay(item)));
+            if(playable)list.Add((item.ReplayLabel,()=>Replay(item)));
             if(item.SeasonId!=""){
                 list.Add(("设为本季背景",()=>artwork(item,false)));
                 list.Add(("设为首页大图",()=>artwork(item,true)));
@@ -91,14 +105,19 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
             if(item.Imported)list.Add(("关联到番剧",()=>Link(item)));
             list.Add((group.Items.Count==1?"删除图片":"删除当前版本",()=>Delete([item],token)));
             if(group.Items.Count>1)list.Add(("删除整组",()=>Delete(group.Items,token)));
-        }else{
+        }else if(status is GalleryPicture.Missing or GalleryPicture.Damaged){
             list.Add(("重新定位原图",()=>Relink(item,token)));
             list.Add(("仅移除记录",()=>{
                 if(DialogFrame.Confirm(null,"只移除当前版本的图库记录，保留磁盘文件。若只是磁盘未连接，建议先取消。"))
                     _=Run(t=>files.ForgetMissingAsync(item,t),"已移除记录",token);
             }));
-        }
-        dialogs.Menu(group.Items.Count>1?item.Subtitles?"带字幕版本":"无字幕版本":"图片选项",list);
+        }else list.Add(("检查图片状态",()=>dialogs.Notify(Explain(status))));
+        string title=status switch{
+            GalleryPicture.Missing=>"图片失联",GalleryPicture.Damaged=>"图片损坏",
+            GalleryPicture.Available=>group.Items.Count>1?item.Subtitles?"带字幕版本":"无字幕版本":"图片选项",
+            _=>"图片暂时不可用"
+        };
+        dialogs.Menu(title,list);
     }
     void Link(GalleryItem item)
     {

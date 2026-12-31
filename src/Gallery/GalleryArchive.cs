@@ -5,6 +5,8 @@ namespace AnimeDesk;
 internal sealed record GalleryItem(string SeasonId,string EpisodeId,string FileId,string Path,
     double Position,bool Subtitles,bool Favorite,DateTime CreatedUtc)
 {
+    internal string ReplayLabel=>Imported?"从头播放":"回到这一刻";
+    internal double StartPosition=>Imported?0:Position;
     internal string Id {get;init;}="";
     internal string GroupId {get;init;}="";
     internal string StorageRoot {get;init;}="";

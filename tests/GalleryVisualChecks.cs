@@ -41,6 +41,7 @@ internal static class GalleryVisualChecks
             Check(wall.Thumbnail("0")!=null&&wall.Thumbnail((count-1).ToString())==null,"Virtualization");
             if(count==100){
                 Select(tiles);
+                Sections(tiles);
                 var clear=wall.Thumbnail("0") as Image;
                 wall.Show(tiles,true);
                 Check(clear?.Source==null,"Previous pixels still attached after activating privacy");
@@ -141,6 +142,37 @@ internal static class GalleryVisualChecks
         Check(selection.Ids.SetEquals(["0","1","8"]),"Box");
         selection.Reset(tiles[..6],false);
         Check(selection.Ids.SetEquals(["0","1"]),"Selection after filtering");
+    }
+
+    static void Sections(GalleryTile[] tiles)
+    {
+        var rows=new GalleryRows();
+        GalleryTile[] series=[
+            tiles[0] with{Section="同名",SectionKey="season/a"},
+            tiles[1] with{Section="同名",SectionKey="season/a"},
+            tiles[2] with{Section="同名",SectionKey="season/b"},
+            tiles[3] with{Section="同名",SectionKey="season/b"},
+            tiles[4] with{Section="导入图片",SectionKey="season/"},
+            tiles[5] with{Section="未关联番剧",SectionKey="season/"}];
+        void Arrange(GalleryTile[] input,double width,int[] starts,string label){
+            rows.Arrange(input,[],width,150);
+            Check(rows.Headers.Keys.Order().SequenceEqual(starts)&&starts.All(i=>
+                rows.Headers[i]<rows.Bounds[i].Top&&(i==0||rows.Bounds[i-1].Bottom<rows.Headers[i])),label);
+        }
+        Arrange(series,1600,[0,2,4],"Same title with different season IDs, unlinked photos share a section");
+        Check(rows.Bounds[0].Top==rows.Bounds[1].Top,"Wide section shares one row");
+        series[1]=series[1] with{Section="改名"};
+        Arrange(series,180,[0,2,4],"Narrow reflow preserves season IDs across title changes");
+        Check(rows.Bounds[0].Bottom<rows.Bounds[1].Top,"Narrow section wraps without extra header");
+        Arrange([series[1],series[3],series[5]],980,[0,1,2],"Filtering reindexes section headers");
+        Arrange(series,1600,[0,2,4],"Widening after filter restores original breaks");
+        GalleryTile[] dates=series.Select((tile,i)=>{
+            string day=i<3?"2026 年 6 月 2 日":"2026 年 6 月 1 日";
+            return tile with{Section=day,SectionKey="date/"+day};
+        }).ToArray();
+        Arrange(dates,1600,[0,3],"Date boundaries ignore season names and links");
+        Arrange(dates[3..],360,[0],"Single date filter discards stale sections");
+        Arrange([],360,[],"Empty filter leaves no headers");
     }
 
     static async Task Preview(GalleryTile[] tiles,GalleryWall wall)

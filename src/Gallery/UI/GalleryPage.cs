@@ -186,10 +186,13 @@ internal sealed class GalleryPage : Grid, IDisposable
             var details=caption+"\n"+local.ToString("yyyy-MM-dd  HH:mm:ss")+"\n"+
                 (item.Imported?"导入图片":item.Subtitles?"带字幕":"无字幕")+
                 (group.SourceFile!=""?"\n"+group.SourceFile:"")+"\n"+Path.GetFileName(item.Path);
-            return new(item.Id,()=>lookup(item),caption,details,item.Subtitles,group.CanReplay);
+            return new(item.Id,()=>lookup(item),caption,details,item.Subtitles,group.CanReplay){
+                ReplayLabel=item.ReplayLabel,VideoPath=group.VideoPath,Inspect=()=>actions.Inspect(item)};
         }
-        return new(group.Id,archive.BySeries?title:group.CreatedUtc.ToLocalTime().ToString("yyyy 年 M 月 d 日"),
-            group.Items.Select(Photo).ToArray(),group.Favorite);
+        string day=group.CreatedUtc.ToLocalTime().ToString("yyyy 年 M 月 d 日");
+        return new(group.Id,archive.BySeries?title:day,group.Items.Select(Photo).ToArray(),group.Favorite){
+            SectionKey=archive.BySeries?"season/"+group.SeasonId:"date/"+day
+        };
     }
 
     internal void Refresh()=>Refresh(false);
@@ -243,8 +246,10 @@ internal sealed class GalleryPage : Grid, IDisposable
     }
     void Menu(string id)
     {
+        var prior=preview;
         if(owners.TryGetValue(id,out var group))
-            actions.More(group,group.Items.First(i=>i.Id==id),filter.AlbumId,lifetime.Token);
+            actions.More(group,group.Items.First(i=>i.Id==id),filter.AlbumId,lifetime.Token,
+                ()=>preview==prior&&(prior==null||prior.IsShowing(id))&&owners.GetValueOrDefault(id)==group);
     }
     void Open(GalleryTile tile)
     {

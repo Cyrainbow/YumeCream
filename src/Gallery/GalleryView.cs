@@ -28,7 +28,7 @@ internal sealed class GalleryView(GalleryArchive gallery,Func<GalleryItem,string
     }
 
     internal FrameworkElement Build(string seasonId,Func<string,string?> episodeLabel,
-        Action<GalleryItem> replay,Action<GalleryItem,bool> artwork,Action refresh)
+        Func<GalleryItem,string?> videoPath,Action<GalleryItem> replay,Action<GalleryItem,bool> artwork,Action refresh)
     {
         const int pageSize=24;
         var shots=gallery.ForSeason(seasonId).ToArray();
@@ -50,14 +50,26 @@ internal sealed class GalleryView(GalleryArchive gallery,Func<GalleryItem,string
                     if(!gallery.IsCurrent(item)){toast("截图已变化，请重新打开。");return;}
                     artwork(item,home);
                 }
-                tile.MouseLeftButtonUp+=(_,_)=>Jump();
-                var menu=Btn("",()=>choose("截图",[
-                    ("跳到此处",Jump),(item.Favorite?"取消收藏":"收藏画面",Star),
-                    ("设为本季背景",()=>Background(false)),("设为首页大图",()=>Background(true)),
-                    ("另存原图",()=>Export(Window.GetWindow(tile),item))
-                ]),"\uE712","plain","截图选项");
-                var caption=(item.Favorite?"★  ":"")+(episodeLabel(item.EpisodeId)??"截图")+
-                    "    "+Time(item.Position)+(item.Subtitles?"  ·  带字幕":"");
+                async void Open(bool menuOnly)
+                {
+                    var path=videoPath(item);
+                    bool available=path!=null&&await Task.Run(()=>File.Exists(path));
+                    if(!tile.IsLoaded||!tile.IsVisible||!gallery.IsCurrent(item))return;
+                    List<(string,Action)> options=[
+                        (item.Favorite?"取消收藏":"收藏画面",Star),
+                        ("设为本季背景",()=>Background(false)),("设为首页大图",()=>Background(true)),
+                        ("另存原图",()=>Export(Window.GetWindow(tile),item))
+                    ];
+                    if(available&&videoPath(item)==path){
+                        if(!menuOnly){Jump();return;}
+                        options.Insert(0,(item.ReplayLabel,Jump));
+                    }
+                    choose("截图",options);
+                }
+                tile.MouseLeftButtonUp+=(_,_)=>Open(false);
+                var menu=Btn("",()=>Open(true),"\uE712","plain","截图选项");
+                var caption=(item.Favorite?"★  ":"")+(episodeLabel(item.EpisodeId)??(item.Imported?"导入图片":"截图"))+
+                    (item.Imported?"":"    "+Time(item.Position)+(item.Subtitles?"  ·  带字幕":""));
                 panel.Children.Add(Stack(tile,Pair(Txt(caption),menu)).Pad(0,0,14,14));
             }
             // Keep the detail tab lightweight even when one season owns thousands of pictures.

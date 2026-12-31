@@ -38,6 +38,8 @@ internal sealed class GalleryPreview : Grid,IDisposable
     GalleryPhoto Photo=>Tile.Versions[version];
 
     internal bool IsFullScreen {get;private set;}
+    bool playable;
+    internal bool IsShowing(string id)=>!disposed&&!closing&&!hidden&&Photo.Id==id;
     internal ImageSource? CurrentImage=>image.Source;
     internal event Action? Closed;
     internal event Action<bool>? FullScreen;
@@ -110,7 +112,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
         index=at<0?Math.Min(index,tiles.Count-1):at;
         version=0;
         for(int j=0;j<Tile.Versions.Count;j++)if(Tile.Versions[j].Id==prior.Id)version=j;
-        if(at<0||Photo.Id!=prior.Id||Photo.Details!=prior.Details||image.Source==null)Display(1);
+        if(at<0||Photo.Id!=prior.Id||Photo.Details!=prior.Details||Photo.VideoPath!=prior.VideoPath||image.Source==null)Display(1);
         else UpdateControls();
     }
 
@@ -135,7 +137,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
             if(Tile.Versions.Count>1)Add(Btn(Photo.Subtitles?"带字幕":"无字幕",()=>{version=(version+1)%Tile.Versions.Count;Display(1);},
                 "","ghost","切换同帧版本"));
             Add(Btn("",()=>Favorite?.Invoke(Photo),Tile.Favorite?"\uEB52":"\uEB51","ghost",Tile.Favorite?"取消收藏":"收藏"));
-            if(Photo.CanReplay)Add(Btn("",()=>Replay?.Invoke(Photo),"\uE768","ghost","回到这一刻"));
+            if(playable)Add(Btn("",()=>Replay?.Invoke(Photo),"\uE768","ghost",Photo.ReplayLabel));
             Add(Btn("100%",Actual,"","ghost","原始像素"));
             Add(Btn("",Fit,"\uE9A6","ghost","适应窗口"));
             Add(Btn("",()=>More?.Invoke(Photo),"\uE712","ghost","更多操作"));
@@ -179,6 +181,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
         dimensions="";
         status.Text="";
         hidden=blurred&&!consent;
+        playable=false;
         reveal.Visibility=hidden?Visibility.Visible:Visibility.Collapsed;
         if(hidden)ToggleInfo(false);
         UpdateControls();
@@ -196,7 +199,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
     {
         try{
             await decoder.WaitAsync(token);
-            (BitmapSource bitmap,string metadata) result;
+            (BitmapSource bitmap,string metadata,bool playable) result;
             try{
                 result=await Task.Run(()=>{
                     string path=photo.Resolve();
@@ -204,12 +207,14 @@ internal sealed class GalleryPreview : Grid,IDisposable
                     var bitmap=GalleryBitmap.Read(file).Pixels;
                     var metadata=$"{bitmap.PixelWidth} × {bitmap.PixelHeight}\n"+
                         $"{file.Length/1024d:N0} KB · {Path.GetExtension(path).TrimStart('.').ToUpperInvariant()}";
-                    return (bitmap,metadata);
+                    return (bitmap,metadata,photo.CanReplay&&(photo.VideoPath==null||File.Exists(photo.VideoPath)));
                 },token);
             }finally{decoder.Release();}
             if(token.IsCancellationRequested)return;
             bool first=image.Source==null;
+            playable=result.playable;
             dimensions=result.metadata;
+            UpdateControls();
             details.Text=photo.Details+"\n\n"+dimensions;
             if(first){
                 ShowImage(result.bitmap);
@@ -223,7 +228,8 @@ internal sealed class GalleryPreview : Grid,IDisposable
         }catch(Exception){
             if(token.IsCancellationRequested)return;
             image.Source=null;
-            status.Text="图片无法读取，可从更多操作中重新定位";
+            var reason=photo.Inspect==null?GalleryPicture.Unreadable:await Task.Run(photo.Inspect);
+            if(!token.IsCancellationRequested)status.Text=GalleryCommands.Explain(reason);
         }
     }
 

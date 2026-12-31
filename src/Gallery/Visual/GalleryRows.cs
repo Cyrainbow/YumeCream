@@ -24,8 +24,8 @@ internal sealed class GalleryRows
         }
         double y=0;
         for(int i=0;i<tiles.Count;){
-            var section=tiles[i].Section;
-            if((i==0||tiles[i-1].Section!=section)&&section.Length!=0){
+            var section=tiles[i].SectionKey;
+            if((i==0||tiles[i-1].SectionKey!=section)&&tiles[i].Section.Length!=0){
                 if(i>0)y+=14;
                 Headers[i]=y;
                 y+=40;
@@ -35,7 +35,7 @@ internal sealed class GalleryRows
             do{
                 sum+=Ratio(i);
                 i++;
-            }while(i<tiles.Count&&tiles[i].Section==section&&sum*target+(i-start-1)*Gap<width);
+            }while(i<tiles.Count&&tiles[i].SectionKey==section&&sum*target+(i-start-1)*Gap<width);
             double h=Math.Min(target,Math.Max(1,width-(i-start-1)*Gap)/sum),x=0;
             for(int j=start;j<i;j++){
                 double w=Ratio(j)*h;

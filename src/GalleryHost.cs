@@ -12,6 +12,7 @@ internal sealed partial class Shell
     GalleryPreview? galleryOverlay;
     bool galleryFullScreen;
     WindowState previousState;
+    bool recoveringGallery;
     bool GalleryBusy=>recoveringGallery||galleryPage?.Busy==true;
 
     async Task RecoverGallery()
@@ -67,12 +68,14 @@ internal sealed partial class Shell
         return sources;
     }
 
+    string? GalleryVideo(GalleryItem item)=>CaptureRegistry.ResolveReplay(state.Seasons,gallery,item)?.File.Path;
+
     void ReplayGallery(GalleryItem item)
     {
         if(CaptureRegistry.ResolveReplay(state.Seasons,gallery,item) is not {} source){
             Toast("原视频已失联或归属有变化，请先在番剧库确认。");return;
         }
-        Play(source.Season,source.Episode,source.File,item.Position,sourceCurrent:()=>
+        Play(source.Season,source.Episode,source.File,item.StartPosition,sourceCurrent:()=>
             CaptureRegistry.ResolveReplay(state.Seasons,gallery,item)==source);
     }
 

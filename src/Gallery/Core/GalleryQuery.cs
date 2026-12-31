@@ -6,8 +6,9 @@ internal sealed record GalleryFilter(string Text="",int? Season=null,double? Epi
     bool? Subtitles=null,bool? Favorite=null,string Format="",string AlbumId="",string SeasonId="");
 
 internal sealed record GalleryGroup(string Id,IReadOnlyList<GalleryItem> Items,string Title,string Series,
-    int? SeasonNumber,double? EpisodeNumber,string EpisodeKind,string SourceFile,bool CanReplay)
+    int? SeasonNumber,double? EpisodeNumber,string EpisodeKind,string SourceFile,string VideoPath)
 {
+    internal bool CanReplay=>VideoPath!="";
     internal GalleryItem Primary=>Items[0];
     internal string SeasonId=>Primary.SeasonId;
     internal bool Favorite=>Primary.Favorite||Items.Count==2&&Items[1].Favorite;
@@ -89,7 +90,7 @@ internal static class GalleryQuery
             groups.Add(new(other==null?row.Id:row.GroupId,items,
                 owner==null?row.Imported?"导入图片":"未关联番剧":owner.Name==""?owner.Series:owner.Name,
                 owner?.Series??"",owner?.Number,ep?.Number,ep?.Kind??"",Path.GetFileName(file?.Path)??"",
-                file is {Pending:false,Problem:""}&&!string.IsNullOrWhiteSpace(file.Path)));
+                file is {Pending:false,Problem:""}&&!string.IsNullOrWhiteSpace(file.Path)?file.Path:""));
         }
         return groups.OrderByDescending(g=>g.CreatedUtc).ToArray();
     }

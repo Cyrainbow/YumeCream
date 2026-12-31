@@ -7,9 +7,17 @@ namespace AnimeDesk;
 // Resolve is a profile-scoped, read-only resolver for this snapshot. Never resolve
 // every path while projecting a library. Only visible cells and the preview use it.
 internal sealed record GalleryPhoto(string Id,Func<string> Resolve,string Caption,string Details,
-    bool Subtitles,bool CanReplay);
+    bool Subtitles,bool CanReplay)
+{
+    internal string ReplayLabel {get;init;}="回到这一刻";
+    internal string? VideoPath {get;init;}
+    internal Func<GalleryPicture>? Inspect {get;init;}
+}
 internal sealed record GalleryTile(string Id,string Section,IReadOnlyList<GalleryPhoto> Versions,
-    bool Favorite,double Aspect=0);
+    bool Favorite,double Aspect=0)
+{
+    internal string SectionKey {get;init;}=Section;
+}
 
 internal sealed record GalleryBitmap(BitmapSource Pixels,int Width,int Height)
 {

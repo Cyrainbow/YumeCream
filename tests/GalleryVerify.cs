@@ -58,6 +58,112 @@ internal sealed partial class Shell
         Snapshot(drawing,path,w,h);
     }
 
+    async Task GallerySafety(Action<string> log,Func<string,Task> snapshot,Action<UIElement,Key> press)
+    {
+        var failures=new List<string>();
+        void Check(bool ok,string message){
+            log((ok?"OK ":"FAIL ")+message);
+            if(!ok)failures.Add(message);
+        }
+        var dir=Directory.CreateDirectory(Local("safety")).FullName;
+        var input=Path.Combine(dir,"fresh.png");Fixture(input,3);
+        var data=new LibraryState();
+        var fixture=new GalleryArchive(data.Captures,()=>{},data.Gallery);
+        var adapter=new GalleryFiles(dir,fixture,path=>{
+            using var stream=File.OpenRead(path);
+            GalleryBitmap.Read(stream,256);
+        });
+        string Resolve(GalleryItem item)=>GalleryPaths.Resolve(dir,item.StorageRoot,item.Path);
+        var path=Path.Combine(dir,"source.mkv");
+        File.WriteAllBytes(path,[1,2,3]); // Presence stub, never opened by the decoder.
+        var video=new MediaFile{Path=path};
+        var ep=new Episode{Number=1,Files=[video]};
+        var one=new Season{Name="同名",Number=1,Episodes=[ep]};
+        var two=new Season{Name=one.Name,Number=1};
+        data.Seasons.AddRange([one,two]);
+        await adapter.ImportAsync([input]);
+        GalleryItem Shot()=>fixture.All()[0];
+        fixture.Link(Shot(),one.Id,ep.Id,video.Id);
+        string[]? menu=null;
+        bool show=false;
+        var dialogs=new GalleryDialogs(Dialog,(title,items)=>{
+            menu=items.Select(i=>i.Item1).ToArray();
+            if(show)Choose(title,items);
+        },_=>{});
+        async Task MenuImage(string name){
+            await Task.Delay(300);
+            var popup=DialogFrame.GetFlyout(this)??throw new InvalidOperationException("Expected image menu");
+            var content=(FrameworkElement)popup.Content;
+            Snapshot(content,Local(name+".png"),(int)content.ActualWidth,(int)content.ActualHeight,
+                VisualTreeHelper.GetDpi(content).PixelsPerInchX);
+            popup.Close();await Task.Delay(250);
+        }
+        var actions=new GalleryCommands(fixture,adapter,dialogs,Resolve,()=>true,()=>true,()=>[],_=>{},(_,_)=>{});
+        async Task<string[]> Options(){
+            menu=null;
+            actions.More(fixture.Groups(data.Seasons).First(g=>g.Primary.Id==Shot().Id),Shot(),"",CancellationToken.None);
+            for(int i=0;i<100&&menu==null;i++)await Task.Delay(15);
+            return menu??[];
+        }
+        var names=await Options();
+        Check(names.Contains("从头播放")&&!names.Contains("回到这一刻"),"imported image starts at beginning");
+        File.Move(path,path+".missing");
+        names=await Options();
+        Check(!names.Contains("从头播放")&&!names.Contains("回到这一刻"),"missing video blocked before rescan");
+        File.Move(path+".missing",path);
+        Check((await Options()).Contains("从头播放"),"original available again");
+        await adapter.ImportAsync([input]);
+        fixture.Link(fixture.All()[1],two.Id,"","");
+        fixture.SetDisplay(bySeries:true);
+        using var view=new GalleryPage(fixture,f=>fixture.Groups(data.Seasons,f),dialogs,actions,Resolve,Path.Combine(dir,"thumb"));
+        var prior=pageHost.Content;
+        pageHost.Content=view;
+        view.Present+=PresentGallery;
+        var original=Shot();
+        var damaged=Resolve(original);
+        try{
+            await Task.Delay(250);
+            int Headers(){
+                UpdateLayout();
+                return Visuals<SharpText>(view).Count(t=>t.Text.StartsWith("同名")&&t.Text.Contains("第 1 季"));
+            }
+            Check(Headers()==2,"same title different season identities have distinct headers");
+            await snapshot("same-seasons");
+            var wall=Visuals<GalleryWall>(view).Single();
+            async Task Preview(bool valid){
+                UpdateLayout();
+                press(wall,fixture.Groups(data.Seasons)[0].Primary.Id==original.Id?Key.Home:Key.End);
+                press(wall,Key.Enter);
+                await snapshot(valid?"linked-start":"damage-preview");
+                var overlay=galleryOverlay??throw new InvalidOperationException("Expected image preview");
+                Check(valid?Visuals<Button>(overlay).Any(b=>AutomationProperties.GetName(b)=="从头播放"):
+                    Visuals<SharpText>(overlay).Any(t=>t.Text.Contains("已损坏")),"preview action or recovery hint");
+                press(overlay,Key.Escape);
+                await Task.Delay(350);
+            }
+            await Preview(true);
+            show=true;
+            await Options();await MenuImage("linked-actions");
+            two.Name="同名续集";view.Refresh();
+            Check(Headers()==2,"renaming preserves two sections");
+            fixture.Link(fixture.All()[1],one.Id,"","");view.Refresh();
+            Check(Headers()==1,"same season stays together");
+            File.WriteAllBytes(damaged,File.ReadAllBytes(input)[..64]);
+            Check(await Task.Run(()=>adapter.Inspect(original))==GalleryPicture.Damaged,"truncated PNG via WPF decoder");
+            File.WriteAllBytes(damaged,[]);
+            view.Refresh();
+            await Preview(false);
+            names=await Options();
+            Check(names.Contains("重新定位原图")&&names.Contains("仅移除记录")&&!names.Contains("删除图片"),"broken image menu offers recovery");
+            await MenuImage("damage-menu");
+        }finally{pageHost.Content=prior;}
+        try{await adapter.RelinkAsync(original,input);}catch(IOException){}
+        Check(Shot().Id==original.Id&&Shot().Path!=original.Path&&File.Exists(damaged)&&
+            File.ReadAllBytes(Resolve(Shot())).SequenceEqual(File.ReadAllBytes(input)),"broken copy replaced without touching original");
+        Check(data.History.Count==0&&video.Position==0,"browsing never records playback");
+        if(failures.Count>0)throw new InvalidOperationException(string.Join(", ",failures));
+    }
+
     async Task Verify()
     {
         void Log(string line)=>File.AppendAllText(Local("verify.log"),line+"\n");
@@ -90,6 +196,7 @@ internal sealed partial class Shell
             }
             if(Environment.GetCommandLineArgs().Contains("--gallery-stress"))
                 Log(await GalleryVisualChecks.RunAsync(Local("gallery-stress"),true));
+            await GallerySafety(Log,Shot,Press);
             await CheckGalleryEntry(Log);
             Click(railLayer,"首页");Click(railLayer,GalleryRoute);
             await Shot("empty");
@@ -97,7 +204,7 @@ internal sealed partial class Shell
             var inputs=Enumerable.Range(0,100).Select(i=>Path.Combine(folder,$"{i:D3}.png")).ToArray();
             for(int i=0;i<100;i++)Fixture(inputs[i],i);
             var data=new DataObject();data.SetData(DataFormats.FileDrop,inputs);
-            galleryPage!.Import((string[])data.GetData(DataFormats.FileDrop));
+            galleryPage!.Import((string[])data.GetData(DataFormats.FileDrop)!);
             for(int i=0;i<800&&GalleryBusy;i++)await Task.Delay(40);
             Require(!GalleryBusy&&gallery.All().Count==100&&inputs.All(File.Exists),"imported 100 managed copies");
             var season=new Season{Name="海湾来信",Series="海湾来信",Number=1};

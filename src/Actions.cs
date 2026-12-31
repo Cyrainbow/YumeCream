@@ -178,6 +178,6 @@ internal sealed partial class Shell
     {
         string? Caption(string id)=>s.Episodes.Find(e=>e.Id==id) is {} ep?Label(ep):null;
         return new GalleryView(gallery,GalleryPath,pref.Private,Choose,Toast,Local("gallery-thumbnails"))
-            .Build(s.Id,Caption,ReplayGallery,GalleryArtwork,()=>Render(true));
+            .Build(s.Id,Caption,GalleryVideo,ReplayGallery,GalleryArtwork,()=>Render(true));
     }
 }
