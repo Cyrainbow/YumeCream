@@ -53,6 +53,8 @@ Directory.CreateDirectory(tmp);
 try{
     await SeasonScanChecks.Run(tmp,Assert);
     await GalleryFileChecks.Run(tmp,Assert);
+    await GalleryRecoveryChecks.Run(tmp,Assert);
+    await GalleryPictureChecks.Run(tmp,Assert);
     WatchChecks.Run(tmp,Assert);
     await RelinkChecks.Run(tmp,Assert);
     await SeasonSourceChecks.Run(tmp,Assert);

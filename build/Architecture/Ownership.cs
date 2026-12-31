@@ -13,7 +13,7 @@ internal static class Ownership
         // The host can construct GalleryFiles and the page can request a file
         // transaction. Neither may bypass it to copy or recycle individual paths.
         var receiver=member as INamedTypeSymbol??member.ContainingType;
-        if(role!="gallery-files"&&receiver?.Name is "GalleryCopies" or "GalleryRecycle"
+        if(role!="gallery-files"&&receiver?.Name is "GalleryCopies" or "GalleryRecycle" or "GalleryRecovery"
             &&receiver.ContainingNamespace.ToDisplayString()=="AnimeDesk")
             return "gallery file implementation "+receiver.Name;
         // Match the actual write site even when the owner property was read
@@ -47,7 +47,7 @@ internal static class Ownership
                 "Watch.MarkUnwatched" or "Watch.Rewatch"=>owner=="AnimeDesk.SeasonEdits",
                 "CaptureIdentity.FoldDuplicates"=>role=="storage",
                 "GalleryArchive.Register"=>owner=="AnimeDesk.CaptureRegistry",
-                "GalleryArchive.AddImports" or "GalleryArchive.Relocate" or "GalleryArchive.Remove"
+                "GalleryArchive.AddImports" or "GalleryArchive.Relocate" or "GalleryArchive.Remove" or "GalleryArchive.EnsureCaptureIds"
                     =>role=="gallery-files"&&owner=="AnimeDesk.GalleryFiles",
                 "GalleryArchive.SetDisplay" or "GalleryArchive.CreateAlbum" or "GalleryArchive.RenameAlbum"
                     or "GalleryArchive.DeleteAlbum" or "GalleryArchive.SetFavorite" or "GalleryArchive.SetAlbum"
@@ -99,7 +99,8 @@ internal static class Ownership
             "LibraryState.History"=>owner is "AnimeDesk.Watch" or "AnimeDesk.Store" or "AnimeDesk.ArchiveEdits",
             "LibraryState.Captures"=>owner is "AnimeDesk.GalleryArchive" or "AnimeDesk.Store" or "AnimeDesk.ArchiveEdits",
             "LibraryState.Gallery"=>false,
-            "GallerySettings.StorageRoot" or "GallerySettings.RestoredRoot"=>owner is "AnimeDesk.GalleryArchive" or "AnimeDesk.Store",
+            "GallerySettings.StorageRoot" or "GallerySettings.RestoredRoot"
+                or "GallerySettings.RetainedCopies" or "GallerySettings.DeleteReceipt"=>owner is "AnimeDesk.GalleryArchive" or "AnimeDesk.Store",
             _ when type.Name=="GallerySettings"=>owner=="AnimeDesk.GalleryArchive",
             "LibraryState.Seasons"=>owner is "AnimeDesk.ArchiveEdits" or "AnimeDesk.LibraryScanner" or "AnimeDesk.Store"
                 or "AnimeDesk.SeasonRetention" or "AnimeDesk.MetadataWriter",

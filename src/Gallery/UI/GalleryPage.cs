@@ -140,11 +140,16 @@ internal sealed class GalleryPage : Grid, IDisposable
         var formats=archive.All().Select(i=>Path.GetExtension(i.Path).TrimStart('.').ToUpperInvariant());
         if(dialogs.Filters(filter,formats) is {} next)Apply(next);
     }
-    void Options()=>dialogs.Menu("截图库",[
-        ("导入图片",PickImages),("新建相册",CreateAlbum),
-        ("截图存储位置",()=>actions.Storage(lifetime.Token)),
-        ("清理缩略图缓存",()=>actions.ClearCache(wall.ClearCacheAsync,lifetime.Token))
-    ]);
+    void Options()
+    {
+        List<(string,Action)> list=[
+            ("导入图片",PickImages),("新建相册",CreateAlbum),
+            ("截图存储位置",()=>actions.Storage(lifetime.Token)),
+            ("清理缩略图缓存",()=>actions.ClearCache(wall.ClearCacheAsync,lifetime.Token))
+        ];
+        if(actions.RecoveryPending)list.Add(("重试恢复上次删除",()=>actions.Recover(lifetime.Token)));
+        dialogs.Menu("截图库",list);
+    }
 
     void Albums()
     {

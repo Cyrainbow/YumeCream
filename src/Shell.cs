@@ -242,6 +242,7 @@ internal sealed partial class Shell : Window
             stage.Opacity=.01;
             ContentRendered+=Reveal;
         }else stage.Opacity=1;
+        await RecoverGallery();
 #if VERIFY
         if(profile.Test){await Verify();return;}
 #endif

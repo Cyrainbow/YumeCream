@@ -15,6 +15,21 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         :this(profile,archive,validate)=>this.recycle=recycle;
 #endif
 
+    internal static Task<bool> RecoverAsync(string root,GalleryArchive gallery)
+    {
+        if(!GalleryRecovery.Pending(root))return Task.FromResult(false);
+        var receipt=gallery.DeleteReceipt;
+        var items=gallery.All();
+        return Task.Run(()=>GalleryRecovery.Recover(root,receipt,items));
+    }
+    internal bool RecoveryPending=>GalleryRecovery.Pending(profile);
+    internal Task RecoverAsync()=>RecoverAsync(profile,archive);
+
+    void RequireSettled()
+    {
+        if(RecoveryPending)throw new IOException("上次删除尚未完成，请从图库选项中重试恢复。");
+    }
+
     string Location(GalleryItem item)=>GalleryPaths.Resolve(profile,item.StorageRoot,item.Path);
 
     internal Task ImportAsync(IEnumerable<string> paths,CancellationToken token=default)
@@ -34,6 +49,7 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
     {
         string root=archive.StorageRoot;
         return Change(root,copies=>{
+            RequireSettled();
             RequireMissing(item);
             copies.EnsureDestination();
             string relative=copies.Publish(path,validateImage);
@@ -48,12 +64,16 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         var items=copyExisting?archive.All():[];
         return Change(target,copies=>{
             copies.EnsureDestination();
+            if(copyExisting)RequireSettled();
             var moves=new List<(GalleryItem,string,string)>();
+            var hashes=new Dictionary<string,string>();
             foreach(var item in items){
                 if(item.StorageRoot.Equals(target,StringComparison.OrdinalIgnoreCase))continue;
-                moves.Add((item,target,copies.Publish(Location(item))));
+                moves.Add((item,target,copies.Publish(Location(item),verified:hash=>{
+                    if(item.StorageRoot=="")hashes[item.Id]=hash;
+                })));
             }
-            return ()=>archive.Relocate(moves,target);
+            return ()=>archive.Relocate(moves,target,hashes);
         },token);
     }
 
@@ -64,34 +84,37 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         // Legacy rows may reference the same managed file. Removing one row
         // cannot make an unselected picture disappear.
         static string Key(GalleryItem item)=>(Path.TrimEndingDirectorySeparator(item.StorageRoot)+"|"+item.Path).Replace('/','\\');
+        if(Busy)throw new InvalidOperationException("正在处理图片，请稍后再试。");
+        token.ThrowIfCancellationRequested();
+        RequireSettled();
         archive.RequireCurrent(selected);
-        var shared=archive.All().Where(i=>!ids.Contains(i.Id)).Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all=archive.All();
+        var shared=all.Where(i=>!ids.Contains(i.Id)).Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var targets=selected.Where(i=>!shared.Contains(Key(i))).DistinctBy(Key,StringComparer.OrdinalIgnoreCase).ToArray();
+        if(targets.Length==0){archive.Remove(selected);return Task.CompletedTask;}
+        archive.EnsureCaptureIds();
+        string previous=archive.DeleteReceipt;
         return Change("",copies=>{
-            var targets=selected.Where(i=>!shared.Contains(Key(i))).Select(Location)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            foreach(var path in targets)copies.Preserve(path);
+            var receipt=copies.Preserve(targets,previous);
             copies.Recycle(recycle);
-            return ()=>archive.Remove(selected);
+            return ()=>archive.Remove(selected,receipt);
         },token,shell:true);
     }
 
-    internal void ForgetMissing(GalleryItem item)
-    {
-        if(Busy)throw new InvalidOperationException("正在处理图片，请稍后再试。");
-        RequireMissing(item);
-        archive.Remove([item]);
-    }
+    internal GalleryPicture Inspect(GalleryItem item)=>GalleryPictureCheck.Inspect(profile,item,validateImage);
+
+    internal Task ForgetMissingAsync(GalleryItem item,CancellationToken token=default)=>
+        Change("",_=>{
+            RequireSettled();
+            RequireMissing(item);
+            return ()=>archive.Remove([item]);
+        },token);
 
     void RequireMissing(GalleryItem item)
     {
-        // Called only after explicit relocation or removal of a missing row.
-        // No disconnected volume is ever scanned, modified or auto-pruned.
-        if(GalleryPaths.Disconnected(item.StorageRoot))return;
-        var path=Location(item);
-        try{_ = File.GetAttributes(path);}
-        catch(FileNotFoundException){return;}
-        catch(DirectoryNotFoundException){return;}
-        throw new IOException("原图已恢复，请刷新图库。");
+        var state=Inspect(item);
+        if(state is GalleryPicture.Missing or GalleryPicture.Damaged)return;
+        throw new IOException(state==GalleryPicture.Available?"原图已恢复，请刷新图库。":"无法核实原图，请检查磁盘、权限或占用情况。");
     }
 
     // Shell file operations require an STA. Use one per deletion batch, never
@@ -113,15 +136,17 @@ internal sealed class GalleryFiles(string profile,GalleryArchive archive,Action<
         if(Busy)throw new InvalidOperationException("正在处理图片，请稍后再试。");
         Busy=true;
         var copies=new GalleryCopies(profile,location,token);
+        bool committed=false;
         try{
             token.ThrowIfCancellationRequested();
             var commit=await (shell?OnShellThread(()=>prepare(copies)):Task.Run(()=>prepare(copies),token));
             token.ThrowIfCancellationRequested();
             commit();
-        }catch{
+            committed=true;
+            await Task.Run(copies.Complete);
+        }catch when(!committed){
             await Task.Run(copies.Rollback);
             throw;
         }finally{Busy=false;}
-        await Task.Run(copies.Complete);
     }
 }

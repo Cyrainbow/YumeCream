@@ -103,6 +103,34 @@ public sealed partial class Store
         return name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&Asset(name)?name:null;
     }
 
+    // This index can only exclude an already enumerated local file. Never
+    // follow a path supplied by a migration receipt, or match on bytes alone.
+    static Dictionary<string,string> RetainedPictures(SqliteConnection snapshot)
+    {
+        var receipts=new Dictionary<string,string>(FileComparer);
+        if(Execute(snapshot,"SELECT payload FROM records WHERE kind='library' AND id='main'") is not string header)
+            return receipts;
+        var data=ReadHeader(header);
+        foreach(var copy in data.Gallery.RetainedCopies){
+            if(copy is not {CaptureId.Length:>0,Path.Length:>0,Sha256.Length:64})continue;
+            var name=copy.Path.Replace('\\','/');
+            if(name.StartsWith("shots/",StringComparison.OrdinalIgnoreCase)&&Asset(name))receipts[name]=copy.Sha256;
+        }
+        if(receipts.Count==0)return receipts;
+        // Older releases could use a screenshot directly as artwork. These
+        // references remain live even after the gallery itself moves away.
+        void Keep(string? path){if(path!=null)receipts.Remove(path.Replace('\\','/'));}
+        Keep(data.Prefs.HeroImage);
+        using var cmd=snapshot.CreateCommand();
+        cmd.CommandText="SELECT json_extract(payload,'$.Cover'),json_extract(payload,'$.Background') FROM records WHERE kind='season'";
+        using var reader=cmd.ExecuteReader();
+        while(reader.Read()){
+            Keep(reader[0] as string);
+            Keep(reader[1] as string);
+        }
+        return receipts;
+    }
+
     List<(string name,string full)> GalleryPictures(SqliteConnection snapshot,string bucket,
         HashSet<string> expected,CancellationToken cancellation)
     {
@@ -128,7 +156,7 @@ public sealed partial class Store
     }
 
     (string Bucket,bool Incomplete) BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,
-        CancellationToken cancellation=default,bool daily=false)
+        CancellationToken cancellation=default,bool daily=false,bool beforeRestore=false)
     {
         string dest=Path.GetFullPath(path);
         if(!Path.GetExtension(dest).Equals(".zip",StringComparison.OrdinalIgnoreCase))
@@ -140,11 +168,13 @@ public sealed partial class Store
         string bucket="shots/"+Guid.NewGuid().ToString("N")+"/";
         var missing=new HashSet<string>(FileComparer);
         List<(string name,string full)> pictures;
+        Dictionary<string,string>? retained;
         using(var target=Open(snapshot,SqliteOpenMode.ReadWriteCreate)){
             lock(sync)db.BackupDatabase(target);
             Execute(target,"PRAGMA journal_mode=DELETE;");
             CheckIntegrity(target);
             pictures=GalleryPictures(target,bucket,missing,cancellation);
+            retained=beforeRestore?null:RetainedPictures(target);
         }
         try{
             using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
@@ -155,7 +185,12 @@ public sealed partial class Store
                     foreach(var item in Assets(root).Prepend((name:DbName,full:snapshot)).Concat(pictures)){
                         cancellation.ThrowIfCancellationRequested();
                         using var source=File.OpenRead(item.full);
-                        if(files.Count>=ArchiveEntryLimit-1||source.Length>EntryByteLimit(item.name)||(remaining-=source.Length)<0)
+                        if(source.Length>EntryByteLimit(item.name))throw new InvalidDataException("备份项目过大。");
+                        if(retained!=null&&!missing.Contains(item.name)&&retained.TryGetValue(item.name,out var digest)){
+                            if(Copy(source,Stream.Null,source.Length,buffer,cancellation)==digest)continue;
+                            source.Position=0;
+                        }
+                        if(files.Count>=ArchiveEntryLimit-1||(remaining-=source.Length)<0)
                             throw new InvalidDataException("资料超过当前备份格式的大小或数量限制。");
                         using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
                         files.Add(item.name,Copy(source,copy,source.Length,buffer,cancellation));
@@ -349,6 +384,9 @@ public sealed partial class Store
         // The original setting is a hint, never a grant to write there.
         if(restored.Gallery.StorageRoot!="")restored.Gallery.RestoredRoot=restored.Gallery.StorageRoot;
         restored.Gallery.StorageRoot="";
+        restored.Gallery.RetainedCopies.Clear();
+        // A restored profile is a new boundary for any local deletion journal.
+        restored.Gallery.DeleteReceipt=Guid.NewGuid().ToString("N");
         var missing=new HashSet<string>(manifest.MissingPictures??[],FileComparer);
         // Old archives did not enumerate missing local files. Preserve those
         // rows and surface any gap at preview time without reading a live path.
@@ -401,7 +439,7 @@ public sealed partial class Store
                 }
             }
             var pre=Path.Combine(root,"backups",$"恢复前-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{id}.zip");
-            string externalBucket=BackupCore(pre).Bucket;
+            string externalBucket=BackupCore(pre,beforeRestore:true).Bucket;
             using(var snapshot=ZipFile.OpenRead(pre))
                 if(!oldFiles.SetEquals(snapshot.Entries.Select(e=>e.FullName).Where(name=>Asset(name)&&
                     !name.StartsWith(externalBucket,StringComparison.Ordinal))))

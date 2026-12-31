@@ -13,11 +13,15 @@ public partial class LibraryState
 }
 
 public sealed record GalleryAlbum(string Id="",string Name="");
+public sealed record GalleryMigration(string CaptureId,string Path,string Sha256);
 
 public sealed class GallerySettings
 {
     public string StorageRoot {get;set=>field=value??"";} = "";
     public string RestoredRoot {get;set=>field=value??"";} = "";
+    public string DeleteReceipt {get;set=>field=value??"";} = "";
+    // Only a verified move out of the local shots directory creates a receipt.
+    public List<GalleryMigration> RetainedCopies {get;set=>field=value??[];} = [];
     public bool Blur {get;set;}
     public bool BySeries {get;set;}
     public double TileHeight {get;set;} = 164;

@@ -19,6 +19,8 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     internal event Action<bool>? Activity;
     internal bool Busy=>operation!=null;
     internal void Cancel()=>operation?.Cancel();
+    internal bool RecoveryPending=>files.RecoveryPending;
+    internal void Recover(CancellationToken token)=>_=Run(_=>files.RecoverAsync(),"已核对上次删除的图片",token);
 
     void Error(Exception ex)
     {
@@ -44,6 +46,9 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
         Activity?.Invoke(true);
         bool done=false;
         try{await action(stop.Token);done=true;}
+        catch(GalleryCleanupPending ex){
+            if(!lifetime.IsCancellationRequested){Changed?.Invoke();dialogs.Notify(ex.Message);}
+        }
         catch(OperationCanceledException){if(!lifetime.IsCancellationRequested)dialogs.Notify("操作已取消");}
         catch(Exception ex){if(!lifetime.IsCancellationRequested)Error(ex);}
         finally{operation=null;Activity?.Invoke(false);}
@@ -88,9 +93,9 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
             if(group.Items.Count>1)list.Add(("删除整组",()=>Delete(group.Items,token)));
         }else{
             list.Add(("重新定位原图",()=>Relink(item,token)));
-            list.Add(("移除失联记录",()=>{
-                if(DialogFrame.Confirm(null,"只移除当前图片的失联记录，不删除磁盘文件。若只是磁盘未连接，建议先取消。"))
-                    Change(()=>files.ForgetMissing(item));
+            list.Add(("仅移除记录",()=>{
+                if(DialogFrame.Confirm(null,"只移除当前版本的图库记录，保留磁盘文件。若只是磁盘未连接，建议先取消。"))
+                    _=Run(t=>files.ForgetMissingAsync(item,t),"已移除记录",token);
             }));
         }
         dialogs.Menu(group.Items.Count>1?item.Subtitles?"带字幕版本":"无字幕版本":"图片选项",list);

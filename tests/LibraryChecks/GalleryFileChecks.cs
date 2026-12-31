@@ -76,7 +76,8 @@ internal static class GalleryFileChecks
         db.Save(state);
         using(var other=new Store(profile)){
             var read=other.Load();
-            Verify(read.Gallery.StorageRoot==""&&read.Captures.Single().StorageRoot==""&&File.Exists(old),
+            Verify(read.Gallery.StorageRoot==""&&read.Gallery.RetainedCopies.Count==0&&
+                read.Captures.Single().StorageRoot==""&&File.Exists(old),
                 "migration rollback survives unrelated save and restart");
         }
         await files.MoveAsync(external,true);
@@ -135,11 +136,12 @@ internal static class GalleryFileChecks
         Verify(!File.Exists(Location(both[0]))&&archive.All().Count==1&&File.Exists(unmanaged),
             "recycle removes selected record only");
         File.Move(Location(both[1]),Location(both[1])+".missing");
-        files.ForgetMissing(both[1]);
+        await files.ForgetMissingAsync(both[1]);
         Verify(archive.All().Count==0&&File.Exists(unmanaged)&&File.ReadAllBytes(input).SequenceEqual(Png),
             "forget missing never deletes the source");
         await MultipleRoots(folder,Verify);
         await MissingOriginals(folder,Verify);
+        await GalleryMigrationChecks.Run(folder,Png,Verify);
         Console.WriteLine("PASS gallery paths, import, relocation, simulated recycling, SQLite rollback and backup");
     }
 

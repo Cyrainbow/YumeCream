@@ -8,7 +8,7 @@ namespace AnimeDesk;
 internal sealed class GalleryCopies(string profile,string storageRoot,CancellationToken token)
 {
     readonly List<(string File,byte[] Digest)> created=[];
-    readonly List<(string File,string Safety,byte[] Digest)> retained=[];
+    GalleryRecovery? deletion;
 
     internal void EnsureDestination()
     {
@@ -23,7 +23,7 @@ internal sealed class GalleryCopies(string profile,string storageRoot,Cancellati
         GalleryPaths.CheckLocal(shots);
     }
 
-    internal string Publish(string source,Action<string>? validate=null)
+    internal string Publish(string source,Action<string>? validate=null,Action<string>? verified=null)
     {
         string extension=Path.GetExtension(source).ToLowerInvariant();
         string relative="shots/gallery/"+Guid.NewGuid().ToString("N")+extension;
@@ -38,25 +38,32 @@ internal sealed class GalleryCopies(string profile,string storageRoot,Cancellati
             token.ThrowIfCancellationRequested();
             File.Move(draft,destination);
             created.Add((destination,digest));
+            verified?.Invoke(Convert.ToHexString(digest));
         }finally{CleanDraft(draft);}
         return relative;
     }
 
-    internal void Preserve(string source)
+    internal string Preserve(IEnumerable<GalleryItem> targets,string previous)
     {
-        var safety=source+"."+Guid.NewGuid().ToString("N")+".recover";
-        retained.Add((source,safety,Copy(source,safety)));
+        deletion=GalleryRecovery.Begin(profile,previous,targets,token);
+        foreach(var (path,safety,digest) in deletion.Targets())
+            if(Convert.ToHexString(Copy(path,safety))!=digest)throw new IOException("备份期间图片已变化。");
+        return deletion.Receipt;
     }
 
     internal void Recycle(Action<string> recycle)
     {
-        foreach(var (path,_,digest) in retained){
+        if(deletion==null)throw new InvalidOperationException("尚未保护原图。");
+        foreach(var (path,safety,digest) in deletion.Targets()){
             token.ThrowIfCancellationRequested();
             GalleryPaths.CheckLocal(path);
             // A later file in a batch may have changed while making the other
             // safety copies. Do not send a replacement or a directory to Shell.
+            GalleryPaths.CheckLocal(safety);
+            using var backup=File.OpenRead(safety);
             using(var current=File.OpenRead(path)){
-                if(!SHA256.HashData(current).SequenceEqual(digest))throw new IOException("图片内容已变化，已停止删除。");
+                if(Convert.ToHexString(SHA256.HashData(current))!=digest||Convert.ToHexString(SHA256.HashData(backup))!=digest)
+                    throw new IOException("图片或安全副本已变化，已停止删除。");
             }
             recycle(path);
             if(File.Exists(path))throw new IOException("无法移入回收站，已停止删除。");
@@ -69,16 +76,7 @@ internal sealed class GalleryCopies(string profile,string storageRoot,Cancellati
         GalleryPaths.CheckLocal(source);
         using var input=File.OpenRead(source);
         if(input.Length is <=0 or >256L<<20)throw new InvalidDataException("图片为空或超过 256 MiB。");
-        Span<byte> header=stackalloc byte[8];
-        int count=input.Read(header);
-        bool recognized=Path.GetExtension(source).ToLowerInvariant() switch{
-            ".png"=>count==8&&header[0]==0x89&&header[1..].SequenceEqual("PNG\r\n\u001a\n"u8),
-            ".jpg" or ".jpeg"=>count>=3&&header[0]==0xff&&header[1]==0xd8&&header[2]==0xff,
-            ".bmp"=>count>=2&&header[..2].SequenceEqual("BM"u8),
-            _=>false
-        };
-        if(!recognized)throw new InvalidDataException("请选择有效的 PNG、JPEG 或 BMP 图片。");
-        input.Position=0;
+        GalleryPictureCheck.CheckHeader(input,source);
         bool owns=false;
         try{
             using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -117,24 +115,16 @@ internal sealed class GalleryCopies(string profile,string storageRoot,Cancellati
                 File.Delete(file);
             }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException){failure??=e;}
         }
-        foreach(var (file,safety,digest) in retained){
-            try{
-                GalleryPaths.CheckLocal(safety);
-                if(!File.Exists(file))File.Move(safety,file);
-                else{
-                    // A concurrently created file is never overwritten.
-                    using var current=File.OpenRead(file);
-                    if(!SHA256.HashData(current).SequenceEqual(digest))throw new IOException("同名文件已变化。");
-                    CleanDraft(safety);
-                }
-            }catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException){failure??=e;}
-        }
+        deletion?.Finish(false);
         if(failure!=null)throw new IOException("回滚未全部完成，请检查目标目录的副本及原目录中的 .recover 文件。",failure);
     }
 
     internal void Complete()
     {
-        foreach(var (_,safety,_) in retained)CleanDraft(safety);
+        try{deletion?.Finish(true);}
+        catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException){
+            throw new GalleryCleanupPending(e);
+        }
     }
 
     static void CleanDraft(string file)

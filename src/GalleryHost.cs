@@ -12,7 +12,22 @@ internal sealed partial class Shell
     GalleryPreview? galleryOverlay;
     bool galleryFullScreen;
     WindowState previousState;
-    bool GalleryBusy=>galleryPage?.Busy==true;
+    bool GalleryBusy=>recoveringGallery||galleryPage?.Busy==true;
+
+    async Task RecoverGallery()
+    {
+        recoveringGallery=true;
+        try{
+            var recovery=GalleryFiles.RecoverAsync(profile.Root,gallery);
+            if(!recovery.IsCompleted)pageHost.IsEnabled=false;
+            if(await recovery)galleryPage?.Refresh();
+        }catch(Exception e){
+            Toast(e is IOException?e.Message:"上次删除尚未核实，请检查磁盘后从图库选项中重试。",6000);
+        }finally{
+            recoveringGallery=false;
+            pageHost.IsEnabled=!preparingChange&&galleryOverlay==null;
+        }
+    }
 
     string GalleryPath(GalleryItem item)=>GalleryPaths.TryResolve(profile.Root,item.StorageRoot,item.Path)??"";
 
