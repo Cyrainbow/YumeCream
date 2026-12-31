@@ -60,8 +60,10 @@ public sealed partial class Store : IDisposable
         return command.ExecuteScalar();
     }
     public Store(string root):this(root,false){}
-    internal Store(string root,bool interactive)
+    readonly Action<Stream>? decodePicture;
+    internal Store(string root,bool interactive=false,Action<Stream>? decodePicture=null)
     {
+        this.decodePicture=decodePicture;
         this.interactive=interactive;
         this.root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         Directory.CreateDirectory(this.root);

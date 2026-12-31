@@ -77,7 +77,7 @@ internal sealed partial class Shell : Window
             ()=>{if(!pref.ToTray&&IsVisible)RemoveTray();},()=>mini!=null,()=>bossHidden,cmd=>mini?.Send(new(cmd)));
         edits=new(FlushEdits);
         images=new(profile.Root);
-        db=new Store(profile.Root,interactive:true);state=db.LoadForStartup(out bool deferred);
+        db=new Store(profile.Root,interactive:true,decodePicture:GalleryBitmap.CheckBackup);state=db.LoadForStartup(out bool deferred);
         writes=new(db,state);
         backups=new(db,BackupDirectory,Save,()=>FlushEdits());
         gallery=new(state.Captures,Save,state.Gallery);

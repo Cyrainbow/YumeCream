@@ -27,6 +27,10 @@ internal sealed record GalleryTile(string Id,string Section,IReadOnlyList<Galler
 
 internal sealed record GalleryBitmap(BitmapSource Pixels,int Width,int Height)
 {
+    // The gallery inspector and the backup writer must agree on whether
+    // these bytes can actually be displayed. Do not retain the decoded image.
+    internal static void CheckBackup(Stream stream)=>Read(stream,256);
+
     internal static GalleryBitmap Read(Stream stream,int limit=0)
     {
         var info=BitmapFrame.Create(stream,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);

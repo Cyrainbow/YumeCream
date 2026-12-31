@@ -9,7 +9,7 @@ namespace AnimeDesk;
 internal sealed class GalleryImageProbe(string name,long length)
 {
     readonly string extension=Path.GetExtension(name).ToLowerInvariant();
-    readonly byte[] field=new byte[26];
+    byte[] field=new byte[34];
     int filled;
     bool header,ended,invalid,ff;
     internal bool Complete=>ended&&!invalid;
@@ -47,24 +47,97 @@ internal sealed class GalleryImageProbe(string name,long length)
         else Jpeg(bytes);
     }
 
+    // Read only the DIB fields needed to relate the pixel offset, plane
+    // count, row layout and compression to the declared size.
     void Bitmap(ReadOnlySpan<byte> bytes)
     {
-        if(!Fill(ref bytes,26))return;
+        if(filled<18){
+            if(!Fill(ref bytes,18))return;
+            filled=18;
+        }
+        uint dib=BinaryPrimitives.ReadUInt32LittleEndian(field.AsSpan(14));
+        bool core=dib==12;
+        if(!core&&dib<16){invalid=true;return;}
+        if(!Fill(ref bytes,core?26:dib<20?30:34))return;
         uint size=BinaryPrimitives.ReadUInt32LittleEndian(field.AsSpan(2));
         uint start=BinaryPrimitives.ReadUInt32LittleEndian(field.AsSpan(10));
-        uint dib=BinaryPrimitives.ReadUInt32LittleEndian(field.AsSpan(14));
-        // OS/2 core uses 16-bit dimensions. Windows permits top-down bitmaps.
-        bool dimensions=dib==12
-            ? BinaryPrimitives.ReadUInt16LittleEndian(field.AsSpan(18))!=0&&BinaryPrimitives.ReadUInt16LittleEndian(field.AsSpan(20))!=0
-            : dib>=16&&BinaryPrimitives.ReadInt32LittleEndian(field.AsSpan(18))>0&&
-                BinaryPrimitives.ReadInt32LittleEndian(field.AsSpan(22)) is not (0 or int.MinValue);
-        ended=dimensions&&start>=14L+dib&&start<size&&size<=length;
+        int width=core?BinaryPrimitives.ReadUInt16LittleEndian(field.AsSpan(18)):BinaryPrimitives.ReadInt32LittleEndian(field.AsSpan(18));
+        int height=core?BinaryPrimitives.ReadUInt16LittleEndian(field.AsSpan(20)):BinaryPrimitives.ReadInt32LittleEndian(field.AsSpan(22));
+        ushort planes=BinaryPrimitives.ReadUInt16LittleEndian(field.AsSpan(core?22:26));
+        ushort bits=BinaryPrimitives.ReadUInt16LittleEndian(field.AsSpan(core?24:28));
+        uint compression=dib<20?0:BinaryPrimitives.ReadUInt32LittleEndian(field.AsSpan(30));
+        ended=start>=14L+dib&&start<size&&size<=length&&planes==1&&width>0&&height is not (0 or int.MinValue)&&
+            FitsBitmap(dib,compression,width,height,bits,start,size-start);
         invalid=!ended;
     }
 
-    // Skip length-delimited segments, including EXIF thumbnails. After SOS,
-    // escaped bytes and restart markers belong to the compressed scan.
-    bool segment,scan,frameHeader,frame,needsLines,lineCount;
+    static bool FitsBitmap(uint dib,uint compression,int width,int height,int bits,uint start,uint available)
+    {
+        // OS/2 2.x uses different codes for Huffman 1D and 24-bit RLE.
+        if(dib==64&&compression is 3 or 4)return height>0&&bits==(compression==3?1:24);
+        if(compression is 1 or 2)return height>0&&bits==(compression==1?8:4);
+        if(compression is 4 or 5)return height>0&&bits==0; // embedded JPEG or PNG
+        if(compression is 3 or 6){
+            if(bits is not (16 or 32)||start<14+(compression==3?52:56))return false;
+        }else if(compression!=0||bits is not (1 or 2 or 4 or 8 or 16 or 24 or 32))return false;
+        // Rows are DWORD-aligned. Divide before comparing so even extreme
+        // dimensions cannot overflow and turn an invalid image into a match.
+        long stride=((long)width*bits+31)/32*4;
+        return Math.Abs(height)<=available/stride;
+    }
+
+    // Only SOF, SOS and DNL payloads need a bounded buffer. Skip other
+    // length-delimited segments, including embedded EXIF thumbnails.
+    bool segment,scan,needsLines;
+    byte marker,frame;
+    byte[] components=[];
+    int componentCount;
+
+    bool JpegFrame(ReadOnlySpan<byte> data)
+    {
+        if(data.Length<9||data.Length!=6+3*data[5]||BinaryPrimitives.ReadUInt16BigEndian(data[3..])==0)return false;
+        bool precision=marker switch{
+            0xc0=>data[0]==8,
+            0xc3 or 0xc7 or 0xcb or 0xcf=>data[0] is >=2 and <=16,
+            _=>data[0] is 8 or 12
+        };
+        if(!precision)return false;
+        componentCount=data[5];
+        if(components.Length<componentCount)components=new byte[componentCount];
+        for(int i=0;i<componentCount;i++){
+            var c=data[(6+3*i)..];
+            if(components.AsSpan(0,i).Contains(c[0])||(c[1]>>4) is 0 or >4||(c[1]&15) is 0 or >4||c[2]>3)
+                return false;
+            components[i]=c[0];
+        }
+        needsLines=BinaryPrimitives.ReadUInt16BigEndian(data[1..])==0;
+        frame=marker;
+        scan=false;
+        return true;
+    }
+
+    bool JpegScan(ReadOnlySpan<byte> data)
+    {
+        if(data.Length<6||data[0] is 0 or >4||data.Length!=4+2*data[0]||data[0]>componentCount)return false;
+        int maxTable=frame==0xc0?1:3;
+        for(int i=1;i<1+2*data[0];i+=2){
+            if(!components.AsSpan(0,componentCount).Contains(data[i])||(data[i+1]>>4)>maxTable||(data[i+1]&15)>maxTable)return false;
+            for(int j=1;j<i;j+=2)if(data[j]==data[i])return false;
+        }
+        scan=true;
+        return true;
+    }
+
+    bool JpegHeader(ReadOnlySpan<byte> data)
+    {
+        if(marker==0xda)return JpegScan(data);
+        if(marker!=0xdc)return JpegFrame(data);
+        // A zero SOF height is valid if DNL supplies the number of lines.
+        if(!scan||data.Length!=2||BinaryPrimitives.ReadUInt16BigEndian(data)==0)return false;
+        needsLines=false;
+        return true;
+    }
+
     void Jpeg(ReadOnlySpan<byte> bytes)
     {
         while(!bytes.IsEmpty&&!invalid&&!ended){
@@ -74,24 +147,16 @@ internal sealed class GalleryImageProbe(string name,long length)
                 if(remaining<0){invalid=true;return;}
                 segment=false;
             }
-            if(frameHeader){
-                if(remaining<9){invalid=true;return;}
-                if(!Fill(ref bytes,6))return;
-                // Width is required in SOF. Height may be supplied later by DNL.
-                if(BinaryPrimitives.ReadUInt16BigEndian(field.AsSpan(3))==0||remaining!=6+3*field[5]){
-                    invalid=true;return;
-                }
-                needsLines=BinaryPrimitives.ReadUInt16BigEndian(field.AsSpan(1))==0;
-                remaining-=6;
-                frameHeader=false;
-                frame=true;
-            }
-            if(lineCount){
-                if(!scan||remaining!=2){invalid=true;return;}
-                if(!Fill(ref bytes,2))return;
-                if(BinaryPrimitives.ReadUInt16BigEndian(field)==0){invalid=true;return;}
+            if(marker!=0){
+                // The largest frame header has 255 three-byte components.
+                const int maxFrame=6+3*255;
+                if(remaining>maxFrame){invalid=true;return;}
+                if(remaining>field.Length)field=new byte[maxFrame];
+                if(!Fill(ref bytes,(int)remaining))return;
+                if(!JpegHeader(field.AsSpan(0,(int)remaining))){invalid=true;return;}
                 remaining=0;
-                needsLines=lineCount=false;
+                marker=0;
+                continue;
             }
             if(remaining>0){
                 int take=(int)Math.Min(remaining,bytes.Length);
@@ -107,18 +172,13 @@ internal sealed class GalleryImageProbe(string name,long length)
                 ff=true;
                 continue;
             }
-            byte marker=bytes[0];
+            byte code=bytes[0];
             bytes=bytes[1..];
-            if(marker==0xff)continue;
+            if(code==0xff)continue;
             ff=false;
-            if(marker is 0 or 1 or >=0xd0 and <=0xd7)continue;
-            if(marker==0xd9){ended=scan&&!needsLines;invalid=!ended;return;}
-            lineCount=marker==0xdc;
-            frameHeader=marker is >=0xc0 and <=0xcf and not (0xc4 or 0xc8 or 0xcc);
-            if(marker==0xda){
-                if(!frame){invalid=true;return;}
-                scan=true;
-            }
+            if(code is 0 or 1 or >=0xd0 and <=0xd7)continue;
+            if(code==0xd9){ended=scan&&!needsLines;invalid=!ended;return;}
+            if(code is 0xda or 0xdc or (>=0xc0 and <=0xcf and not (0xc4 or 0xc8 or 0xcc)))marker=code;
             segment=true;
         }
     }

@@ -95,7 +95,7 @@ public sealed partial class Store
     {
         lock(archiveSync){
             lock(sync)RecoverRestore();
-            return !BackupCore(path,beforeExtras).Incomplete;
+            return BackupCore(path,beforeExtras).Health==SnapshotHealth.Complete;
         }
     }
 
@@ -147,8 +147,9 @@ public sealed partial class Store
     }
 
     List<(string name,string full)> GalleryPictures(SqliteConnection snapshot,string bucket,
-        HashSet<string> expected,CancellationToken cancellation)
+        HashSet<string> expected,CancellationToken cancellation,out int unknown)
     {
+        unknown=0;
         var files=new List<(string,string)>();
         using var cmd=snapshot.CreateCommand();
         cmd.CommandText="SELECT payload FROM records WHERE kind='capture'";
@@ -160,6 +161,7 @@ public sealed partial class Store
                 // Local assets are already enumerated by Assets. Check them
                 // against the actual ZIP entries, without a second disk walk.
                 if(LocalPicture(row) is {} local)expected.Add(local);
+                else unknown++;
                 continue;
             }
             var name=PackedPicture(bucket,row);
@@ -170,13 +172,38 @@ public sealed partial class Store
         return files;
     }
 
-    (string Bucket,bool Incomplete) BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,
+    static SnapshotHealth Health(int missing,int damaged,int unknown)=>
+        unknown!=0?SnapshotHealth.Unverified:missing+damaged!=0?SnapshotHealth.Incomplete:SnapshotHealth.Complete;
+
+    // Only the Windows host supplies the gallery decoder. A codec rejection
+    // means damaged bytes. A read failure does not prove permanent damage.
+    SnapshotHealth CheckPicture(Stream source)
+    {
+        if(decodePicture==null)return SnapshotHealth.Complete;
+        try{
+            source.Position=0;
+            decodePicture(source);
+            return SnapshotHealth.Complete;
+        }catch(Exception e)when(e is InvalidDataException or FormatException or NotSupportedException){
+            return SnapshotHealth.Incomplete;
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException
+            or ArgumentException or InvalidOperationException){
+            return SnapshotHealth.Unverified;
+        }
+    }
+
+    (string Bucket,SnapshotHealth Health) BackupCore(string path,bool beforeExtras=false,string? managedSnapshot=null,
         CancellationToken cancellation=default,bool daily=false,bool beforeRestore=false,byte[]? repairDaily=null)
     {
         string dest=Path.GetFullPath(path);
         if(!Path.GetExtension(dest).Equals(".zip",StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("请选择 .zip 备份文件。");
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        bool replace=managedSnapshot==null&&File.Exists(dest);
+        if(replace&&File.GetAttributes(dest).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException("备份位置包含链接，请另选文件名。");
+        using var original=replace?File.OpenRead(dest):null;
+        int unknown;
         string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
         using var stage=new WorkDirectory(root);
         string snapshot=Path.Combine(stage.Name,DbName);
@@ -189,7 +216,7 @@ public sealed partial class Store
             lock(sync)db.BackupDatabase(target);
             Execute(target,"PRAGMA journal_mode=DELETE;");
             CheckIntegrity(target);
-            pictures=GalleryPictures(target,bucket,missing,cancellation);
+            pictures=GalleryPictures(target,bucket,missing,cancellation,out unknown);
             retained=beforeRestore?null:RetainedPictures(target);
         }
         try{
@@ -209,18 +236,22 @@ public sealed partial class Store
                         if(files.Count>=ArchiveEntryLimit-1||(remaining-=source.Length)<0)
                             throw new InvalidDataException("资料超过当前备份格式的大小或数量限制。");
                         using var copy=zip.CreateEntry(item.name,item.name==DbName?CompressionLevel.Fastest:CompressionLevel.NoCompression).Open();
-                        var probe=missing.Contains(item.name)?Probe(item.name,source.Length):null;
+                        bool registered=missing.Contains(item.name);
+                        var probe=registered?Probe(item.name,source.Length):null;
                         files.Add(item.name,Copy(source,copy,source.Length,buffer,cancellation,probe));
-                        if(probe is {Complete:false})damaged.Add(item.name);
+                        if(!registered)continue;
+                        var result=probe is {Complete:false}?SnapshotHealth.Incomplete:CheckPicture(source);
+                        if(result==SnapshotHealth.Incomplete)damaged.Add(item.name);
+                        if(result==SnapshotHealth.Unverified)unknown++;
                     }
                     missing.ExceptWith(files.Keys);
-                    if((missing.Count!=0||damaged.Count!=0)&&(daily||File.Exists(dest)))
-                        throw new IOException("图库有失联或损坏的图片，未替换已有备份。请重新定位原图，或另选新文件名保留现有资料。");
+                    if((daily||replace)&&Health(missing.Count,damaged.Count,unknown)!=SnapshotHealth.Complete)
+                        throw new IOException("图库有失联、损坏或无法核验的图片，未替换已有备份。请检查原图，或另选新文件名保留现有资料。");
                     var bytes=JsonSerializer.SerializeToUtf8Bytes(new Manifest(Version,DateTime.UtcNow,files,beforeExtras,
                         managedSnapshot,pictures.Count==0&&missing.Count==0?null:bucket,missing.Count==0?null:missing.ToArray(),beforeRestore,
                         // An explicit empty list distinguishes a checked rollback
                         // snapshot from an older writer that never examined images.
-                        damaged.Count==0&&(managedSnapshot==null||daily)?null:damaged.ToArray()));
+                        unknown>0||damaged.Count==0&&(managedSnapshot==null||daily)?null:damaged.ToArray()));
                     if(bytes.LongLength>ManifestByteLimit)throw new InvalidDataException("备份清单超过大小限制。");
                     using var manifest=zip.CreateEntry(ManifestName).Open();
                     manifest.Write(bytes);
@@ -228,10 +259,17 @@ public sealed partial class Store
                 output.Flush(flushToDisk:true);
             }
             cancellation.ThrowIfCancellationRequested();
-            bool incomplete=missing.Count!=0||damaged.Count!=0;
+            var health=Health(missing.Count,damaged.Count,unknown);
+            // A replacement must be recoverable from its published bytes,
+            // not just from the files we intended to include.
+            if((replace||repairDaily!=null)&&VerifyArchive(tmp,managedSnapshot,cancellation)!=SnapshotHealth.Complete)
+                throw new IOException("新备份未通过恢复检查，已保留原有备份。");
             if(repairDaily!=null)PublishDailyRepair(tmp,dest,repairDaily);
-            else File.Move(tmp,dest,managedSnapshot==null&&!incomplete);
-            return (bucket,incomplete);
+            else if(original!=null){
+                original.Dispose();
+                File.Replace(tmp,dest,null);
+            }else File.Move(tmp,dest);
+            return (bucket,health);
         }finally{
             try{if(File.Exists(tmp))File.Delete(tmp);}
             catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
@@ -253,7 +291,7 @@ public sealed partial class Store
                 var dest=Path.Combine(folder,name);
                 var snapshot=BackupCore(dest,managedSnapshot:name,cancellation:cancellation);
                 // Rotation is best effort and only ever follows a successful atomic commit.
-                try{RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30,snapshot.Incomplete);}
+                try{RotateSnapshots(folder,prefix,name,automatic?3:5,automatic?2L<<30:4L<<30,snapshot.Health!=SnapshotHealth.Complete);}
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
             }
         },cancellation);
@@ -397,13 +435,15 @@ public sealed partial class Store
         }catch{current.Dispose();throw;}
     }
 
-    SnapshotHealth VerifyManaged(string path)
+    SnapshotHealth VerifyManaged(string path)=>VerifyArchive(path,Path.GetFileName(path));
+
+    SnapshotHealth VerifyArchive(string path,string? expectedName,CancellationToken cancellation=default,HashSet<string>? decoded=null)
     {
         try{
             if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))return SnapshotHealth.Unverified;
             using var stage=new WorkDirectory(root);
-            var stored=Stage(path,stage.Name,verifyManaged:true);
-            return stored.Damaged!=0||stored.Missing!=0?SnapshotHealth.Incomplete:SnapshotHealth.Complete;
+            var stored=Stage(path,stage.Name,verifyOnly:true,expectedName:expectedName,cancellation:cancellation,decoded:decoded);
+            return Health(stored.Missing,stored.Damaged,stored.Unknown);
         }catch(Exception e)when(e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or SqliteException){
             return SnapshotHealth.Unverified;
         }
@@ -444,14 +484,15 @@ public sealed partial class Store
             LocalPicture(owner) is not {} current||!files.TryGetValue(current,out var activeHash)||activeHash!=hash);
     }
 
-    static (LibraryState State,int Missing,int Damaged) Stage(string path,string folder,bool durable=false,bool verifyManaged=false)
+    (LibraryState State,int Missing,int Damaged,int Unknown) Stage(string path,string folder,bool durable=false,
+        bool verifyOnly=false,string? expectedName=null,CancellationToken cancellation=default,HashSet<string>? decoded=null)
     {
         using var zip=ZipFile.OpenRead(path);
         if(zip.GetEntry(ManifestName) is not {Length: >= 0 and <= ManifestByteLimit} manifestEntry || zip.Entries.Count>ArchiveEntryLimit)
             throw new InvalidDataException("备份缺少有效清单。");
         var manifest=ReadManifest(manifestEntry);
         if(manifest is null||manifest.Version!=Version||manifest.Files?.ContainsKey(DbName)!=true||
-            verifyManaged&&manifest.ManagedSnapshot!=Path.GetFileName(path))
+            verifyOnly&&manifest.ManagedSnapshot!=expectedName)
             throw new InvalidDataException("无法识别备份格式。");
         var known=new HashSet<string>(FileComparer);
         var damaged=new HashSet<string>(FileComparer);
@@ -465,7 +506,7 @@ public sealed partial class Store
             if(!known.Add(name)||!manifest.Files.TryGetValue(name,out string? expected)||(name!=DbName&&!Asset(name)))
                 throw new InvalidDataException("备份清单包含重复或无效路径。");
             // Rotation verifies every byte but only needs a physical database for SQLite.
-            bool materialize=!verifyManaged||name==DbName;
+            bool materialize=!verifyOnly||name==DbName;
             if(entry.Length<0||entry.Length>EntryByteLimit(name)||(remaining-=entry.Length)<0||materialize&&(free-=entry.Length)<0)
                 throw new InvalidDataException("备份项目过大或剩余空间不足。");
             var target=Path.GetFullPath(Path.Combine(folder,name));
@@ -475,12 +516,12 @@ public sealed partial class Store
             using var input=entry.Open();
             using var output=materialize?new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None):null;
             var probe=Probe(name,entry.Length);
-            if(Copy(input,output??Stream.Null,entry.Length,buffer,probe:probe)!=expected||output!=null&&output.Length!=entry.Length)
+            if(Copy(input,output??Stream.Null,entry.Length,buffer,cancellation,probe)!=expected||output!=null&&output.Length!=entry.Length)
                 throw new InvalidDataException("文件校验不一致，已取消本次恢复。");
             if(probe is {Complete:false})damaged.Add(name);
             if(durable)output?.Flush(flushToDisk:true);
         }
-        if(known.Count!=manifest.Files.Count||verifyManaged&&known.SelectMany(AssetParents).Any(known.Contains))
+        if(known.Count!=manifest.Files.Count||verifyOnly&&known.SelectMany(AssetParents).Any(known.Contains))
             throw new InvalidDataException("备份文件不完整或路径冲突。");
         using var source=Open(Path.Combine(folder,DbName),SqliteOpenMode.ReadOnly);
         CheckIntegrity(source);
@@ -513,21 +554,58 @@ public sealed partial class Store
         }
         // Recompute from bytes even for old manifests or a stale warning.
         // External paths have already been mapped to local ZIP entry names.
-        if(damaged.Count!=0)damaged.IntersectWith(restored.Captures.Select(LocalPicture).OfType<string>());
+        int unknown=0;
+        var registered=new HashSet<string>(FileComparer);
+        foreach(var row in restored.Captures){
+            if(LocalPicture(row) is {} local)registered.Add(local);
+            else unknown++;
+        }
+        damaged.IntersectWith(registered);
+        if(decodePicture!=null){
+            foreach(var name in registered){
+                cancellation.ThrowIfCancellationRequested();
+                if(damaged.Contains(name)||!known.TryGetValue(name,out var actual))continue;
+                string hash=manifest.Files[actual];
+                if(decoded?.Contains(hash)==true)continue;
+                using var image=verifyOnly?PictureStream(zip.GetEntry(actual)!,folder,buffer,hash,cancellation)
+                    :File.OpenRead(Path.Combine(folder,actual));
+                switch(CheckPicture(image)){
+                    case SnapshotHealth.Incomplete:damaged.Add(name);break;
+                    case SnapshotHealth.Unverified:unknown++;break;
+                    case SnapshotHealth.Complete:decoded?.Add(hash);break;
+                }
+            }
+        }
         RestoreReceipts(restored,manifest,folder);
         ResetRestoredNetwork(restored.Prefs);
         // An explicit rollback must survive the next launch, even when the ZIP was renamed.
         if(manifest.BeforeExtras)restored.BonusLayoutReviewed=true;
-        return (restored,missing.Count,damaged.Count);
+        return (restored,missing.Count,damaged.Count,unknown);
+    }
+
+    // WIC requires a seekable stream. Buffer one small image, or spool
+    // a larger one to a private, automatically removed staging file.
+    static Stream PictureStream(ZipArchiveEntry entry,string folder,byte[] buffer,string digest,CancellationToken cancellation)
+    {
+        using var input=entry.Open();
+        Stream result=entry.Length<=1<<20?new MemoryStream((int)entry.Length):
+            new FileStream(Path.Combine(folder,"picture.tmp"),FileMode.CreateNew,FileAccess.ReadWrite,
+                FileShare.None,65536,FileOptions.DeleteOnClose);
+        try{
+            if(Copy(input,result,entry.Length,buffer,cancellation)!=digest)
+                throw new InvalidDataException("解码时图片内容发生变化。");
+            return result;
+        }catch{result.Dispose();throw;}
     }
 
     public string Preview(string path)
     {
         using var stage=new WorkDirectory(root);
-        var (s,missing,damaged)=Stage(path,stage.Name);
+        var (s,missing,damaged,unknown)=Stage(path,stage.Name);
         string gallery=s.Gallery.RestoredRoot!=""?"图库将恢复到本机资料目录，自定义位置需重新选择。":"";
         if(missing>0)gallery+=$"有 {missing} 张失联图片仅保留记录，请重新定位。";
         if(damaged>0)gallery+=$"有 {damaged} 张损坏图片。将保留现有文件和登记，恢复后请重新定位原图。";
+        if(unknown>0)gallery+=$"有 {unknown} 张图片暂时无法核验，请检查原图。";
         return $"含 {s.Seasons.Count} 季、{s.History.Count} 条历史、{s.Captures.Count} 张截图。恢复将替换当前档案和设置，并保留恢复前快照。{gallery}自动联网、文件夹监控、代理、外部播放器和备份路径等需要重新设置。请仅选择可信备份。";
     }
 

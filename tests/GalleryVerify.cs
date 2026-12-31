@@ -121,6 +121,7 @@ internal sealed partial class Shell
         }
         var dir=Directory.CreateDirectory(Local("safety")).FullName;
         await EqualLengthDamage(dir,Check);
+        await GalleryCodecChecks.RunAsync(dir,Check);
         var input=Path.Combine(dir,"fresh.png");Fixture(input,3);
         var data=new LibraryState();
         var fixture=new GalleryArchive(data.Captures,()=>{},data.Gallery);

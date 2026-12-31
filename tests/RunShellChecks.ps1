@@ -104,7 +104,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     $entry=if($GalleryOnly){'GalleryVerify.cs'}elseif($DialogsOnly){'DialogVerify.cs'}elseif($PerformanceOnly){'PerfVerify.cs'}else{'ShellVerify.cs'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination (Join-Path $run 'tests/ShellVerify.cs')
-    if ($GalleryOnly) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GalleryHdChecks.cs') -Destination (Join-Path $run 'tests') }
+    if ($GalleryOnly) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GalleryHdChecks.cs') -Destination (Join-Path $run 'tests')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GalleryCodecChecks.cs') -Destination (Join-Path $run 'src')
+    }
     if (!$DialogsOnly -and !$PerformanceOnly) {
         foreach ($extra in 'GalleryIntegration.cs','GalleryVisualChecks.cs') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $extra) -Destination (Join-Path $run 'src')
