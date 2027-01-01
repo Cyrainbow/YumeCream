@@ -6,6 +6,8 @@
     pwsh -File tests/RunShellChecks.ps1 -Keep
 .EXAMPLE
     pwsh -File tests/RunShellChecks.ps1 -DialogsOnly -Keep
+.EXAMPLE
+    pwsh -File tests/RunShellChecks.ps1 -GalleryHd
 .NOTES
     Requires Windows x64, an interactive desktop, local FFmpeg with libx264, .NET 10 SDK
     (.tools/dotnet or PATH), artifacts/local-core and the restored .work/packages cache.
@@ -21,6 +23,7 @@ param(
     [switch]$PerformanceOnly,
     [switch]$GalleryOnly,
     [switch]$GalleryStress,
+    [switch]$GalleryHd,
     [string]$FFmpeg,
     [string]$Dotnet,
     [string]$CoreDir=(Join-Path $PSScriptRoot '../artifacts/local-core'),
@@ -34,7 +37,9 @@ if (!$Dotnet) {
     $Dotnet=Join-Path $root '.tools/dotnet/dotnet.exe'
     if (!(Test-Path -LiteralPath $Dotnet)) { $Dotnet=(Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source }
 }
-if ($GalleryStress) { $GalleryOnly=$true }
+if ($GalleryHd -and $GalleryStress) { throw 'Run the HD and small-image suites separately.' }
+if ($GalleryStress -or $GalleryHd) { $GalleryOnly=$true }
+if ($GalleryHd -and !$PSBoundParameters.ContainsKey('TimeoutSeconds')) { $TimeoutSeconds=360 }
 if (($DialogsOnly -and $PerformanceOnly) -or ($GalleryOnly -and ($DialogsOnly -or $PerformanceOnly))) { throw 'Choose one test suite.' }
 if (!$GalleryOnly -and !$DialogsOnly -and !$PerformanceOnly -and !$FFmpeg) { $FFmpeg=(Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source }
 $Dotnet=(Resolve-Path -LiteralPath $Dotnet).Path
@@ -65,6 +70,7 @@ function Invoke-ShellTestProcess([string]$File, [string[]]$Arguments, [int]$Time
     $info.Environment['DOTNET_ROOT']=Split-Path -Parent $Dotnet
     $info.Environment['DOTNET_CLI_HOME']=Join-Path $run 'home'
     $info.Environment['DOTNET_CLI_TELEMETRY_OPTOUT']='1'
+    $info.Environment['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH']='0'
     $info.Environment['DOTNET_GENERATE_ASPNET_CERTIFICATE']='false'
     $info.Environment['DOTNET_NOLOGO']='1'
     $info.Environment['NUGET_PACKAGES']=$packages
@@ -98,6 +104,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GlyphAudit.cs') -Destination (Join-Path $run 'src/GlyphAudit.cs')
     $entry=if($GalleryOnly){'GalleryVerify.cs'}elseif($DialogsOnly){'DialogVerify.cs'}elseif($PerformanceOnly){'PerfVerify.cs'}else{'ShellVerify.cs'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination (Join-Path $run 'tests/ShellVerify.cs')
+    if ($GalleryOnly) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GalleryHdChecks.cs') -Destination (Join-Path $run 'tests')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GalleryCodecChecks.cs') -Destination (Join-Path $run 'src')
+    }
     if (!$DialogsOnly -and !$PerformanceOnly) {
         foreach ($extra in 'GalleryIntegration.cs','GalleryVisualChecks.cs') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $extra) -Destination (Join-Path $run 'src')
@@ -113,6 +123,13 @@ try {
     New-Item -ItemType File -Path (Join-Path $out 'portable.flag') -Force | Out-Null
     if ($GalleryOnly) {
         $galleryArgs=@('--verify','--quiet-left')
+        if($GalleryHd){
+            Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') ($galleryArgs+'--gallery-hd') $TimeoutSeconds
+            $lines=[IO.File]::ReadAllLines($log)
+            if($lines[-1] -ne 'PASS GALLERY HD'){throw 'Incomplete gallery HD test.'}
+            Write-Host ($lines -join [Environment]::NewLine)
+            return
+        }
         if($GalleryStress){$galleryArgs+='--gallery-stress'}
         foreach ($phase in 'PASS GALLERY','PASS GALLERY RESTART') {
             Invoke-ShellTestProcess (Join-Path $out 'YumeCream.exe') $galleryArgs $TimeoutSeconds

@@ -6,9 +6,13 @@ internal sealed record GalleryFilter(string Text="",int? Season=null,double? Epi
     bool? Subtitles=null,bool? Favorite=null,string Format="",string AlbumId="",string SeasonId="");
 
 internal sealed record GalleryGroup(string Id,IReadOnlyList<GalleryItem> Items,string Title,string Series,
-    int? SeasonNumber,double? EpisodeNumber,string EpisodeKind,string SourceFile,bool CanReplay)
+    int? SeasonNumber,double? EpisodeNumber,string EpisodeKind,string SourceFile,string VideoPath)
 {
+    internal bool CanReplay=>VideoPath!="";
     internal GalleryItem Primary=>Items[0];
+    // Keep the whole pair for preview and group operations. Export only the
+    // versions that passed every version-specific filter in this projection.
+    internal IReadOnlyList<GalleryItem> MatchingItems {get;init;}=Items;
     internal string SeasonId=>Primary.SeasonId;
     internal bool Favorite=>Primary.Favorite||Items.Count==2&&Items[1].Favorite;
     internal DateTime CreatedUtc=>Items.Count==2&&Items[1].CreatedUtc>Primary.CreatedUtc?Items[1].CreatedUtc:Primary.CreatedUtc;
@@ -65,8 +69,8 @@ internal static class GalleryQuery
             if(filter.SeasonId!=""&&filter.SeasonId!=row.SeasonId||
                filter.Favorite!=null&&filter.Favorite!=(row.Favorite||other?.Favorite==true)||
                filter.AlbumId!=""&&!row.AlbumIds.Contains(filter.AlbumId)&&other?.AlbumIds.Contains(filter.AlbumId)!=true)continue;
-            bool first=Fits(row);
-            if(!first&&(other==null||!Fits(other)))continue;
+            bool first=Fits(row),second=other!=null&&Fits(other);
+            if(!first&&!second)continue;
             var owner=owners.GetValueOrDefault(row.SeasonId);
             if(filter.Season!=null&&owner?.Number!=filter.Season||
                 text!=""&&(owner==null||!Contains(owner.Name)&&!Contains(owner.Series)&&!owner.Aliases.Any(Contains)))continue;
@@ -89,7 +93,9 @@ internal static class GalleryQuery
             groups.Add(new(other==null?row.Id:row.GroupId,items,
                 owner==null?row.Imported?"导入图片":"未关联番剧":owner.Name==""?owner.Series:owner.Name,
                 owner?.Series??"",owner?.Number,ep?.Number,ep?.Kind??"",Path.GetFileName(file?.Path)??"",
-                file is {Pending:false,Problem:""}&&!string.IsNullOrWhiteSpace(file.Path)));
+                file is {Pending:false,Problem:""}&&!string.IsNullOrWhiteSpace(file.Path)?file.Path:""){
+                MatchingItems=other==null||first&&second?items:[items[0]]
+            });
         }
         return groups.OrderByDescending(g=>g.CreatedUtc).ToArray();
     }

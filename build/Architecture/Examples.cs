@@ -161,13 +161,14 @@ internal static class Examples
             scan.Add("src/Models.cs","""
                 using System.Collections.Generic;
                 namespace AnimeDesk;
-                class GallerySettings { public bool Blur {get;set;} public List<string> Albums {get;}=[]; public string StorageRoot {get;set;}=""; }
+                class GallerySettings { public bool Blur {get;set;} public List<string> Albums {get;}=[]; public string StorageRoot {get;set;}=""; public string DeleteReceipt {get;set;}=""; public List<string> RetainedCopies {get;}=[]; }
                 class Capture { public string Id {get;set;}=""; public List<string> AlbumIds {get;}=[]; }
                 class LibraryState { public GallerySettings Gallery {get;set;}=new(); public List<Capture> Captures {get;}=[]; }
                 """);
             scan.Add("src/Gallery/Core/Albums.cs","""
                 namespace AnimeDesk;
                 class GalleryArchive(System.Collections.Generic.List<Capture> records,GallerySettings settings) {
+                    public void EnsureCaptureIds()=>settings.DeleteReceipt="generated";
                     public void AddImports(Capture row)=>records.Add(row);
                     public void Relocate(string path)=>settings.StorageRoot=path;
                     public void Remove(Capture row)=>records.Remove(row);
@@ -176,6 +177,7 @@ internal static class Examples
                 }
                 """);
             scan.Add("src/Gallery/Files/GalleryCopies.cs","namespace AnimeDesk; class GalleryCopies { public void Publish(string a,string b)=>System.IO.File.Copy(a,b); }");
+            scan.Add("src/Gallery/Files/GalleryRecovery.cs","namespace AnimeDesk; class GalleryRecovery { public static void Recover(){} }");
             scan.Add("src/Gallery/Files/GalleryRecycle.cs","""
                 using System.Runtime.InteropServices;
                 namespace AnimeDesk;
@@ -195,13 +197,13 @@ internal static class Examples
                         void Manage(GalleryArchive a,Capture row){
                             new GalleryCopies().Publish("source","copy");
                             a.AddImports(row); a.Relocate("copy");
-                            GalleryRecycle.Send(); a.Remove(row);
+                            GalleryRecovery.Recover(); a.EnsureCaptureIds(); GalleryRecycle.Send(); a.Remove(row);
                         }
                     }
                     """);
                 scan.Add("src/Gallery/UI/Page.cs","namespace AnimeDesk; class Page { void Edit(GalleryArchive a){ a.SetDisplay(true);a.CreateAlbum(\"album\"); } }");
                 scan.Add("src/Gallery/Visual/GalleryThumbnails.cs","namespace AnimeDesk; class GalleryThumbnails { void Purge(System.IO.FileInfo cache)=>cache.Delete(); }");
-                scan.Add("src/Library/Backup.cs","namespace AnimeDesk; class Store { void Restore(LibraryState s)=>s.Gallery.StorageRoot=string.Empty; }");
+                scan.Add("src/Library/Backup.cs","namespace AnimeDesk; class Store { void Restore(LibraryState s){ s.Gallery.StorageRoot=string.Empty; s.Gallery.RetainedCopies.Clear(); s.Gallery.DeleteReceipt=string.Empty; } }");
                 break;
             case "gallery-direction":
                 scan.Add("src/Playback/PlayerWindow.cs","namespace AnimeDesk; class PlayerWindow {}");
@@ -217,6 +219,10 @@ internal static class Examples
                             a.Remove(row);
                             GalleryRecycle.Send();
                             System.IO.File.Delete("original");
+                            a.EnsureCaptureIds();
+                            options.DeleteReceipt="";
+                            options.RetainedCopies.Clear();
+                            GalleryRecovery.Recover();
                         }
                     }
                     """);
@@ -242,7 +248,8 @@ internal static class Examples
                     """);
                 break;
             case "gallery-native":
-                scan.Add("src/Gallery/Files/GalleryRecycle.cs","""
+                scan.Add("src/Gallery/Files/GalleryRecovery.cs","namespace AnimeDesk; class GalleryRecovery { public static void Recover(){} }");
+            scan.Add("src/Gallery/Files/GalleryRecycle.cs","""
                     using System.Runtime.InteropServices;
                     namespace AnimeDesk;
                     class GalleryRecycle {

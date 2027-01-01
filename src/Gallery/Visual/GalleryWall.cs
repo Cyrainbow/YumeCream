@@ -175,7 +175,7 @@ internal sealed class GalleryWall : Grid,IDisposable
             var source=await images.LoadAsync(cell.Tile.Versions[0],blurred,token);
             if(disposed||token.IsCancellationRequested)return;
             if(source==null){
-                cell.Body.Children.Insert(1,Txt("图片失联",13,"Muted").Center());
+                cell.Body.Children.Insert(1,Txt("图片不可用",13,"Muted").Center());
                 return;
             }
             cell.Photo.Source=source.Pixels;

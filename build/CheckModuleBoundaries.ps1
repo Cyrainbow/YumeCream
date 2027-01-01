@@ -5,7 +5,7 @@ param([string]$Dotnet='dotnet.exe')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 function Get-ModuleInputs([string]$Name) {
-    $json=& $Dotnet msbuild (Join-Path $root $Name) -nologo -p:Configuration=Release -getItem:Compile,ProjectReference,Page,UiFace
+    $json=& $Dotnet msbuild (Join-Path $root $Name) -nologo -p:Configuration=Release -getItem:Compile,ProjectReference,Page,UiFace,Content,Resource,EmbeddedResource
     if ($LASTEXITCODE) {throw "Cannot evaluate $Name"}
     ($json | ConvertFrom-Json).Items
 }
@@ -17,6 +17,16 @@ function Get-ModulePaths($Items) {
 
 $app=Get-ModuleInputs 'src/AnimeDesk.csproj'
 $mini=Get-ModuleInputs 'mini/YumeCream.Mini.csproj'
+# Packaging also has a strict file list. Check earlier, before test code
+# can be compiled or embedded into a legitimate application binary.
+foreach ($product in @($app,$mini)) {
+    foreach ($group in 'Compile','Page','Content','Resource','EmbeddedResource','ProjectReference') {
+        foreach ($path in Get-ModulePaths $product.$group) {
+            if ($path -like 'tests/*') {throw "Test input in shipping application ($group): $path"}
+        }
+    }
+}
+Write-Host 'PASS release applications exclude test sources, assets and projects.'
 $hostTests=Get-ModuleInputs 'tests/PlaybackHostChecks/PlaybackHostChecks.csproj'
 $playerTests=Get-ModuleInputs 'tests/Playback/PlaybackChecks.csproj'
 $metadataTests=Get-ModuleInputs 'tests/MetadataChecks/MetadataChecks.csproj'

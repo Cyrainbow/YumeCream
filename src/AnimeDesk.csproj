@@ -33,6 +33,7 @@
   <ItemGroup>
     <Compile Condition="'$(Verification)' == 'true'" Include="../tests/ShellVerify.cs" />
     <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GalleryIntegration.cs')" Include="../tests/GalleryIntegration.cs;../tests/GalleryVisualChecks.cs" />
+    <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GalleryHdChecks.cs')" Include="../tests/GalleryHdChecks.cs" />
     <Compile Condition="'$(Verification)' == 'true' and Exists('../tests/GlyphAudit.cs')" Include="../tests/GlyphAudit.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
@@ -41,6 +42,10 @@
     <EmbeddedResource Include="$(NativeCoreDir)/manifest.json" LogicalName="YumeCream.PlaybackManifest"
                       Condition="Exists('$(NativeCoreDir)/manifest.json')" />
   </ItemGroup>
+  <Target Name="RejectVerificationPublish" BeforeTargets="PrepareForPublish">
+    <Error Condition="'$(Verification)' == 'true' or $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;, ])VERIFY([;, ]|$)'))"
+           Text="Verification builds cannot be published." />
+  </Target>
   <Target Name="CheckPlaybackCore" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(Verification)' != 'true'">
     <Error Condition="'$(SelfContained)' != 'false'" Text="YumeCream requires the .NET Desktop runtime." />
     <Error Condition="!Exists('$(NativeCoreDir)/manifest.json') or !Exists('$(NativeCoreDir)/bin/libmpv-2.dll')"

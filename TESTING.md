@@ -2,6 +2,10 @@
 
 先读[开发环境与完整命令](DEVELOPMENT.md)，在 Windows x64 的 PowerShell 7 中从项目根目录执行。按影响范围选取下表中的检查，涉及多个范围时取并集。始终用隔离的片库、合成媒体和临时输出。不要把实际用户资料、截图、路径、令牌或原始日志附到 PR。
 
+开发测试程序只在隔离资料中运行。模拟损坏或失联时，优先新建独立样本并切换临时登记，避免反复改写原件。安全软件报警时停止相关测试，保留现场，核对程序来源和操作范围。不得关闭防护、信任或改名重试。报告尚未执行的项目，另在隔离验证环境复测。
+
+`CheckModuleBoundaries.ps1` 检查正常 Release 的主程序与小窗，禁止引入 tests 下的源文件、资源和工程。负例可在独立进程中设置 MSBuild 属性 `Verification=true` 验证拒绝测试输入。执行 `dotnet msbuild src/AnimeDesk.csproj -t:RejectVerificationPublish -p:Verification=true` 必须拒绝发布，改为 false 则通过。打包仍按逐文件许可清单审核。
+
 ## 分层验证
 
 1. **日常开发**按下表选择受影响的模块和调用方。修复缺陷先补能复现问题的用例。相同代码、依赖和测试环境已有有效结果时，可复用并注明对应提交和验证范围。代码变化、环境变化或结果不完整时重测受影响部分。
@@ -31,7 +35,7 @@
 | --- | --- | --- |
 | 模块、编译项、进程契约 | `./build/Architecture.ps1`、`./build/CheckModuleBoundaries.ps1` 和 `dotnet run --project tests/PlaybackHostChecks -c Release` | 依赖方向、独立编译、交接和过期事件。验证范围见下文。 |
 | 片库、匹配、备份、共用模型 | `./build/CheckWindows.ps1` | 构建主程序与小窗、检查字体和许可、编译播放测试、运行片库、交接、离线资料和备份检查。 |
-| 截图库 | `./tests/RunShellChecks.ps1 -GalleryOnly -Keep` | 实际启动两次，生成百张合成图，检查主题、空库、键盘选图、全屏、搜索、相册、关联、隐私和重启。 |
+| 截图库 | `./tests/RunShellChecks.ps1 -GalleryOnly -Keep` | 实际启动两次，生成百张合成图，检查主题、空库、键盘选图、全屏、搜索、相册、关联与隐私。退出前保留 8 字节的未完成副本，再次启动核验原图、残片、核对记录和提示。 |
 | 播放、字幕、截图、交接 | `./tests/NativeCore/BundledPlayback.ps1` | 用自编内核和合成视频验证实际播放、字幕、两类原帧截图、续播、小窗及重启。 |
 | 静音、隐藏、切集、播放设备 | `./tests/Mini/VerifySilence.ps1 -Cycles 60` | 有音轨的合成视频、有效的 Windows 播放端点和可检测的对照会话。手工补测拔出耳机、切换默认设备与恢复。 |
 | 页面和弹窗 | `./tests/RunShellChecks.ps1 -Keep`，弹窗加 `-DialogsOnly` | 在交互桌面走完受影响操作，检查两种主题和焦点行为。 |
@@ -131,7 +135,15 @@ dotnet run --project tests/LibraryChecks -c Release -- --seed 1227 --rounds 1
 - [列表与统计](tests/LibraryChecks/QueryChecks.cs)和[首页与剧集](tests/LibraryChecks/PageQueryChecks.cs)不创建窗口。核对多条件筛选、系列分组、缺集、收藏夹、重看、年份及默认版本与续播版本不同的情形。
 - [档案协调](tests/LibraryChecks/CoordinationChecks.cs)使用临时目录和 SQLite。检查修改失败后重试、排队取消、恢复意图失效、重复关闭和目录监听替换后的旧事件。失败的备份应保留原成品，失败的保存仍允许显式重试。
 - [图库目录和分组](tests/PlaybackHostChecks/GalleryCatalogChecks.cs)及[文件操作与恢复](tests/LibraryChecks/GalleryFileChecks.cs)进入常规 Windows 检查。核对截图令牌冲突、版本顺序、跨相册、SQLite 中断、换盘、并发改写、缺图备份、删除中断及失联恢复。
+- [原始像素预览](tests/GalleryVisualChecks.cs)在 100 图阶段控制 4K 原图的解码顺序，检查缩略图存在或缺失、适应窗口、滚轮、切图、同帧换版、关闭及迟到回调。离屏 WPF 组合不同 DPI 和应用缩放，不能代替实机多屏验证。
 - `./tests/RunShellChecks.ps1 -GalleryStress -Keep -TimeoutSeconds 300` 在独立测试资料中额外执行 [WPF 控件压力测试](tests/GalleryVisualChecks.cs)。记录 100、1000、5000、10000 张小图的首屏、30 次跳滚、缓存和重开四次后私有内存。首组包含预热。读数来自离屏控件，不等于实屏帧率。另以 512 像素合成图验证缓存淘汰。
+- [迁移与备份](tests/LibraryChecks/GalleryMigrationChecks.cs)、[图片状态](tests/LibraryChecks/GalleryPictureChecks.cs) 和 [删除事务](tests/LibraryChecks/GalleryRecoveryChecks.cs) 随 LibraryChecks 运行。覆盖完整安全快照回退、再次备份和移除失联登记，核验旧包、相册、同帧双图、原图与摘要。模拟空副本、仅写文件头、混合批次和计划改名受阻，重启两次再验证独立删除、迁移和重定位。保留原图或凭据冲突、解码失败、占用、取消、SQLite 中断、回收前后与提交前后重启反例。默认模拟回收站，真实回收测试只在隔离 Windows 环境显式设置进程变量 `YC_GALLERY_RECYCLE_TEST=1`，仅回收本次生成的测试图。
+- [版本筛选](tests/PlaybackHostChecks/GalleryCatalogChecks.cs)覆盖字幕、日期与格式组合、同帧组预览和收藏。`-GalleryOnly` 实际导出匹配版本，检查文件数量、字节一致、同名保护、预取消和明暗主题下的导出数量。
+- [旧档图片引用](tests/LibraryChecks/GalleryArtworkChecks.cs)随 LibraryChecks 覆盖封面、背景、首页图、同帧双图、跨盘同名图、提交前新增引用、保存失败回滚、重启及备份恢复。迁移用例同时覆盖旧档相对路径的不同写法、完整快照回退和再次备份。`-GalleryOnly` 用 WPF 核对恢复后背景和截图均可解码，用合成色块逐像素检查首页横卡、片库、收藏与详情的遮挡。覆盖缓存预热、关闭遮挡、重启、普通封面回退和预览主动显示单图。
+- [图库备份完整性](tests/LibraryChecks/GalleryBackupChecks.cs)随 LibraryChecks 运行。覆盖默认和自定义目录、空图、PNG 截断、等长损坏、分块读取、调色板与校验值、JPEG 内嵌缩略图、精度、分量及行数、BMP 尺寸、位深、压缩及行跨度、旧包、重名保护、恢复前快照、修复前后轮换优先级、当日重试及替换前文件变化。`-GalleryOnly` 另用 [WPF 编解码样本](tests/GalleryCodecChecks.cs)验证原图受损后已有好包仍能恢复，含不能仅靠结构发现的 JPEG 量化表损坏。缩小解码不能证明每个像素都完好。
+- [修改前快照轮换](tests/LibraryChecks/GalleryRotationChecks.cs)随 LibraryChecks 验证新旧包混排、清单未标明的损坏、原图修复、自动与手动两条队列、摘要不一致、缺少 ZIP 条目、文件占用和外来文件。另测有正常标记的 ZIP 写后损坏、容量上限和核验时取消。`-GalleryOnly` 检查临时读取失败、备份期间出现同名目标、正常覆盖及实际轮换的解码次数。每日备份独立使用 BackupChecks 的轮换用例。
+- [档案删除](tests/LibraryChecks/GalleryArchiveDeleteChecks.cs)与[旧档丢失登记](tests/LibraryChecks/GalleryOrphanChecks.cs)使用隔离 SQLite 和模拟回收站。覆盖断盘、同名不同季、备份期间新增计划、日志被占用、事务失败后无关保存、重启、混合批次、取消、确认失效及原件和核对记录保留。`./tests/RunShellChecks.ps1 -GalleryOnly -Keep` 另验档案删除的确认与拦截、图库人工核对弹窗和实际重启。
+- `./tests/RunShellChecks.ps1 -GalleryHd` 单独运行[高清基准](tests/GalleryHdChecks.cs)。启动前需至少 3 GiB 临时空间，生成期间余量低于 1 GiB 时停止。96 张不同的 1080p、4K、竖图和超宽图覆盖冷暖缓存、完整内容校验、连续与跳跃滚动、切图、缩放和释放。另测万条资料的搜索、单张与批量收藏及 SQLite 保存。报告应用缓存和逻辑读取量，分别记录界面响应与加载完成耗时。离屏结果不作实屏帧率或 CI 耗时门槛。
 - `./tests/RunDpiChecks.ps1 -Keep` 覆盖截图库。实机另验拖入、跨应用拖出、剪贴板及外置磁盘，使用临时副本，勿清空回收站。
 - [图库与导出](tests/PlaybackHostChecks/GalleryChecks.cs)覆盖保存失败、旧资料缺 ID、收藏去重、过期来源、锁定目标、复制失败和临时文件清理。图像预览及收藏不应更改进度。
 - 以上随 CheckWindows 执行。另在隔离桌面运行 `./tests/RunShellChecks.ps1 -Keep` 和 `-DialogsOnly`，检查详情页收藏及回看、真实重启、备份等待时连续关闭、设置分区与弹窗。再用 `./tests/RunDpiChecks.ps1 -Keep` 核对两种窗口尺寸与明暗主题。离屏结果与桌面缩放分别记录，比较历史页时注意生成样本的时间。

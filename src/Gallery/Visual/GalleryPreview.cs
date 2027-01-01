@@ -29,6 +29,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
     readonly SemaphoreSlim decoder=new(1);
     IReadOnlyList<GalleryTile> tiles;
     CancellationTokenSource? loading;
+    bool actualPending;
     int index,version;
     bool disposed,closing,hidden,ready;
     Point? drag;
@@ -38,7 +39,10 @@ internal sealed class GalleryPreview : Grid,IDisposable
     GalleryPhoto Photo=>Tile.Versions[version];
 
     internal bool IsFullScreen {get;private set;}
+    bool playable;
+    internal bool IsShowing(string id)=>!disposed&&!closing&&!hidden&&Photo.Id==id;
     internal ImageSource? CurrentImage=>image.Source;
+    internal Task CurrentLoad {get;private set;}=Task.CompletedTask;
     internal event Action? Closed;
     internal event Action<bool>? FullScreen;
     internal event Action<GalleryPhoto>? More,Replay,Favorite;
@@ -110,7 +114,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
         index=at<0?Math.Min(index,tiles.Count-1):at;
         version=0;
         for(int j=0;j<Tile.Versions.Count;j++)if(Tile.Versions[j].Id==prior.Id)version=j;
-        if(at<0||Photo.Id!=prior.Id||Photo.Details!=prior.Details||image.Source==null)Display(1);
+        if(at<0||Photo.Id!=prior.Id||Photo.Details!=prior.Details||Photo.VideoPath!=prior.VideoPath||image.Source==null)Display(1);
         else UpdateControls();
     }
 
@@ -135,9 +139,9 @@ internal sealed class GalleryPreview : Grid,IDisposable
             if(Tile.Versions.Count>1)Add(Btn(Photo.Subtitles?"带字幕":"无字幕",()=>{version=(version+1)%Tile.Versions.Count;Display(1);},
                 "","ghost","切换同帧版本"));
             Add(Btn("",()=>Favorite?.Invoke(Photo),Tile.Favorite?"\uEB52":"\uEB51","ghost",Tile.Favorite?"取消收藏":"收藏"));
-            if(Photo.CanReplay)Add(Btn("",()=>Replay?.Invoke(Photo),"\uE768","ghost","回到这一刻"));
+            if(playable)Add(Btn("",()=>Replay?.Invoke(Photo),"\uE768","ghost",Photo.ReplayLabel));
             Add(Btn("100%",Actual,"","ghost","原始像素"));
-            Add(Btn("",Fit,"\uE9A6","ghost","适应窗口"));
+            Add(Btn("",()=>{actualPending=false;Fit();},"\uE9A6","ghost","适应窗口"));
             Add(Btn("",()=>More?.Invoke(Photo),"\uE712","ghost","更多操作"));
             controls.Children.Add(Ui.Panel(bar,Design.Sheet,5,"#D1333337").Center().AtBottom().Pad(8,0,8,16));
         }
@@ -179,6 +183,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
         dimensions="";
         status.Text="";
         hidden=blurred&&!consent;
+        playable=false;
         reveal.Visibility=hidden?Visibility.Visible:Visibility.Collapsed;
         if(hidden)ToggleInfo(false);
         UpdateControls();
@@ -189,14 +194,14 @@ internal sealed class GalleryPreview : Grid,IDisposable
             Animate(direction);
         }
         loading=new();
-        _=ReadAsync(Photo,direction,loading.Token);
+        CurrentLoad=ReadAsync(Photo,direction,loading.Token);
     }
 
     async Task ReadAsync(GalleryPhoto photo,int direction,CancellationToken token)
     {
         try{
             await decoder.WaitAsync(token);
-            (BitmapSource bitmap,string metadata) result;
+            (BitmapSource bitmap,string metadata,bool playable) result;
             try{
                 result=await Task.Run(()=>{
                     string path=photo.Resolve();
@@ -204,26 +209,33 @@ internal sealed class GalleryPreview : Grid,IDisposable
                     var bitmap=GalleryBitmap.Read(file).Pixels;
                     var metadata=$"{bitmap.PixelWidth} × {bitmap.PixelHeight}\n"+
                         $"{file.Length/1024d:N0} KB · {Path.GetExtension(path).TrimStart('.').ToUpperInvariant()}";
-                    return (bitmap,metadata);
+                    return (bitmap,metadata,photo.CanReplay&&(photo.VideoPath==null||File.Exists(photo.VideoPath)));
                 },token);
             }finally{decoder.Release();}
             if(token.IsCancellationRequested)return;
             bool first=image.Source==null;
+            playable=result.playable;
             dimensions=result.metadata;
+            UpdateControls();
             details.Text=photo.Details+"\n\n"+dimensions;
             if(first){
                 ShowImage(result.bitmap);
-                Animate(direction);
+                if(!actualPending)Animate(direction);
             }else{
                 // Keep a running thumbnail transition and any user zoom. Only
                 // replace the pixels when the original arrives.
                 image.Source=result.bitmap;
                 image.Height=image.Width*result.bitmap.PixelHeight/result.bitmap.PixelWidth;
             }
+            if(actualPending){
+                actualPending=false;
+                CenterOriginal(result.bitmap);
+            }
         }catch(Exception){
             if(token.IsCancellationRequested)return;
             image.Source=null;
-            status.Text="图片无法读取，可从更多操作中重新定位";
+            var reason=photo.Inspect==null?GalleryPicture.Unreadable:await Task.Run(photo.Inspect);
+            if(!token.IsCancellationRequested)status.Text=GalleryCommands.Explain(reason);
         }
     }
 
@@ -285,9 +297,14 @@ internal sealed class GalleryPreview : Grid,IDisposable
 
     void Actual()
     {
-        if(image.Source is not BitmapSource bitmap)return;
-        CenterImage(bitmap.PixelWidth/image.Width/(VisualTreeHelper.GetDpi(stage).DpiScaleX*Design.GetZoom(stage)));
+        // A thumbnail has no reliable original dimensions. Keep the current
+        // view until this particular load can honor one pixel per device pixel.
+        if(!CurrentLoad.IsCompleted){actualPending=true;return;}
+        if(image.Source is BitmapSource bitmap)CenterOriginal(bitmap);
     }
+
+    void CenterOriginal(BitmapSource bitmap)=>
+        CenterImage(bitmap.PixelWidth/image.Width/(VisualTreeHelper.GetDpi(stage).DpiScaleX*Design.GetZoom(stage)));
 
     void CenterImage(double z)=>Place((stage.ActualWidth-image.Width*z)/2,(stage.ActualHeight-image.Height*z)/2,z);
 
@@ -299,6 +316,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
 
     void Wheel(object sender,MouseWheelEventArgs e)
     {
+        actualPending=false;
         if(image.Source==null||zoom<=0)return;
         var p=e.GetPosition(stage);
         double fit=Math.Min(stage.ActualWidth/image.Width,stage.ActualHeight/image.Height);
@@ -321,6 +339,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
     void Pan(object sender,MouseEventArgs e)
     {
         if(drag is not Point last)return;
+        actualPending=false;
         var current=e.GetPosition(stage);
         MoveTo(offset.X+current.X-last.X,offset.Y+current.Y-last.Y,zoom);
         drag=current;
@@ -407,6 +426,7 @@ internal sealed class GalleryPreview : Grid,IDisposable
 
     void CancelLoad()
     {
+        actualPending=false;
         loading?.Cancel();
         loading?.Dispose();
         loading=null;

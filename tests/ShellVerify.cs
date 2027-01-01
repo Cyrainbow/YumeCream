@@ -145,11 +145,16 @@ internal sealed partial class Shell
 
     async Task CheckGallery(Season season,Action<bool,string> require)
     {
-        void ChooseShot(string option)
+        async Task ChooseShot(string option)
         {
+            // Starring rebuilds the page. Dispatch input only after WPF has
+            // attached the replacement tile and delivered its Loaded event.
+            await Dispatcher.Yield(DispatcherPriority.Background);
             UpdateLayout();
             var menu=Descendants(pageHost).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="截图选项");
+            require(menu.IsLoaded&&menu.IsVisible&&menu.IsEnabled,"live screenshot command "+option);
             menu.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100&&DialogFrame.GetFlyout(this)==null;i++)await Task.Delay(15);
             var flyout=DialogFrame.GetFlyout(this)??throw new Exception("missing screenshot flyout");
             flyout.UpdateLayout();
             var button=Descendants(flyout).OfType<Button>().Single(b=>AutomationProperties.GetName(b)==option);
@@ -161,9 +166,9 @@ internal sealed partial class Shell
         var file=season.Episodes.Single(e=>e.Id==shot.EpisodeId).Files.Single(f=>f.Id==shot.FileId);
         var history=state.History.Count;
         var position=file.Position;
-        ChooseShot("取消收藏");
+        await ChooseShot("取消收藏");
         require(!shot.Favorite,"gallery unstars player capture");
-        ChooseShot("收藏画面");
+        await ChooseShot("收藏画面");
         using(var reader=new Store(profile.Root))
             require(shot.Favorite&&reader.Load().Captures.Single().Favorite,"gallery star survives independent SQLite read");
 
@@ -172,7 +177,7 @@ internal sealed partial class Shell
         var prior=pref.Private;
         try{
             pref.Private=true;
-            ChooseShot("跳到此处");
+            await ChooseShot("回到这一刻");
             TimeSpan shown=default;
             for(int i=0;i<150;i++){
                 await Task.Delay(40);

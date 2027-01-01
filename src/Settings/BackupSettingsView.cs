@@ -69,7 +69,7 @@ internal sealed class BackupSettingsView(Window owner,BackupCoordinator backups,
             notify("正在备份…");
             if(await backups.Manual(d.FileName))notify("备份已保存");
             else if(owner.IsVisible&&owner.IsEnabled)
-                DialogFrame.Alert(owner,"备份已另存。有些图片暂时找不到，只保存了对应记录。请重新连接磁盘或定位原图后再备份。");
+                DialogFrame.Alert(owner,"备份已另存，但有图片失联、损坏或无法核验。已保留登记和能读取的文件，请重新连接磁盘或定位原图后再备份。");
         }
         catch(Exception ex){if(owner.IsVisible&&owner.IsEnabled)DialogFrame.Alert(owner,"备份未完成。"+ex.Message);}
     }

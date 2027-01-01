@@ -12,7 +12,25 @@ internal sealed partial class Shell
     GalleryPreview? galleryOverlay;
     bool galleryFullScreen;
     WindowState previousState;
-    bool GalleryBusy=>galleryPage?.Busy==true;
+    bool recoveringGallery;
+    bool GalleryBusy=>recoveringGallery||galleryPage?.Busy==true;
+
+    async Task RecoverGallery()
+    {
+        recoveringGallery=true;
+        try{
+            var recovery=GalleryFiles.RecoverAsync(profile.Root,gallery);
+            if(!recovery.IsCompleted)pageHost.IsEnabled=false;
+            var result=await recovery;
+            if(result!=GalleryRecoveryResult.None)galleryPage?.Refresh();
+            if(result==GalleryRecoveryResult.PartialCopyRetained)Toast(GalleryCommands.RetainedCopyNotice,6000);
+        }catch(Exception e){
+            Toast(e is IOException?e.Message:"上次删除尚未核实，请检查磁盘后从图库选项中重试。",6000);
+        }finally{
+            recoveringGallery=false;
+            pageHost.IsEnabled=!preparingChange&&galleryOverlay==null;
+        }
+    }
 
     string GalleryPath(GalleryItem item)=>GalleryPaths.TryResolve(profile.Root,item.StorageRoot,item.Path)??"";
 
@@ -24,8 +42,8 @@ internal sealed partial class Shell
         string Resolve(GalleryItem item)=>GalleryPaths.TryResolve(root,item.StorageRoot,item.Path)??"";
         var files=new GalleryFiles(root,gallery,path=>{
             using var stream=File.OpenRead(path);
-            GalleryBitmap.Read(stream,256);
-        });
+            GalleryBitmap.CheckBackup(stream);
+        },()=>GalleryPaths.Artwork(root,state.Seasons,pref.HeroImage));
         var actions=new GalleryCommands(gallery,files,dialogs,Resolve,
             ()=>!ending&&!restore&&!backups.Busy&&!preparingChange&&!scanning&&player==null&&mini==null&&!switchingPlayer,
             ()=>pref.Private,GallerySources,ReplayGallery,GalleryArtwork);
@@ -52,12 +70,14 @@ internal sealed partial class Shell
         return sources;
     }
 
+    string? GalleryVideo(GalleryItem item)=>CaptureRegistry.ResolveReplay(state.Seasons,gallery,item)?.File.Path;
+
     void ReplayGallery(GalleryItem item)
     {
         if(CaptureRegistry.ResolveReplay(state.Seasons,gallery,item) is not {} source){
             Toast("原视频已失联或归属有变化，请先在番剧库确认。");return;
         }
-        Play(source.Season,source.Episode,source.File,item.Position,sourceCurrent:()=>
+        Play(source.Season,source.Episode,source.File,item.StartPosition,sourceCurrent:()=>
             CaptureRegistry.ResolveReplay(state.Seasons,gallery,item)==source);
     }
 

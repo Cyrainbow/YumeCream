@@ -48,6 +48,34 @@ internal static class GalleryPaths
         return target;
     }
 
+    // Compare managed locations without probing a possibly disconnected volume.
+    internal static string Key(string profile,string storageRoot,string path)=>
+        Path.GetFullPath(Path.Combine(string.IsNullOrEmpty(storageRoot)?profile:Path.Combine(storageRoot,"YumeCream"),path));
+
+    // Comparison only. Match old artwork references as displayed by the
+    // profile, never use these names to admit a managed file or ZIP entry.
+    internal static string? ArtworkName(string directory,string? path)
+    {
+        if(string.IsNullOrWhiteSpace(path)||Path.IsPathRooted(path)||path.Contains('\0'))return null;
+        var name=Path.GetRelativePath(directory,Path.GetFullPath(path,directory)).Replace('\\','/');
+        return Path.IsPathRooted(name)||name is "." or ".."||name.StartsWith("../",StringComparison.Ordinal)?null:name;
+    }
+
+    // Artwork is always relative to the profile, even when new captures go
+    // to a different disk. No file probes or mutable rows cross this boundary.
+    internal static IReadOnlySet<string> Artwork(string profile,IEnumerable<Season> seasons,string? heroImage)
+    {
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string directory=Path.GetFullPath(profile);
+        void Keep(string? relative)
+        {
+            if(ArtworkName(directory,relative) is {} name)paths.Add(Key(directory,"",name));
+        }
+        Keep(heroImage);
+        foreach(var season in seasons){Keep(season.Cover);Keep(season.Background);}
+        return paths;
+    }
+
     internal static string Resolve(string profile,string storageRoot,string path)
     {
         var parts=path.Split(['\\','/']);

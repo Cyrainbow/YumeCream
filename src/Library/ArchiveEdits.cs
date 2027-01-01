@@ -43,7 +43,7 @@ internal sealed record SeasonDetails(string Name,string Series,int Number,int To
 // The dispatcher owns all writes. Each command is synchronous from validation
 // through persistence. Re-read the affected values when committing, not when a
 // dialog opens or before an asynchronous backup.
-internal sealed class ArchiveEdits(LibraryState state,Action save)
+internal sealed class ArchiveEdits(LibraryState state,Action save,Action<string>? requireRelease=null)
 {
     void RequireCurrent(Season season)
     {
@@ -121,7 +121,7 @@ internal sealed class ArchiveEdits(LibraryState state,Action save)
     // of a season that is going away. Playback pointers stay valid on failure.
     internal void Delete(Season season)
     {
-        RequireCurrent(season);
+        RequireDelete(season);
         MediaChanges.Run(changes=>{
             var surviving=state.Seasons.Where(other=>other!=season).SelectMany(s=>s.Episodes)
                 .SelectMany(e=>e.Files).Select(f=>f.Path).ToHashSet(FolderBindings.Comparer);
@@ -133,6 +133,17 @@ internal sealed class ArchiveEdits(LibraryState state,Action save)
             if(state.Prefs.HeroId==season.Id)changes.Set(season.Id,"",id=>state.Prefs.HeroId=id);
             changes.Remove(state.Seasons,season);
         },save);
+    }
+
+    // Check before the dialog and again at the synchronous commit boundary.
+    internal void RequireDelete(Season season)
+    {
+        RequireCurrent(season);
+        if(string.IsNullOrWhiteSpace(season.Id)||state.Seasons.Count(s=>s.Id==season.Id)!=1)
+            throw new InvalidOperationException("档案归属不明确，请先核对。");
+        if(!state.Captures.Any(c=>c.SeasonId==season.Id))return;
+        if(requireRelease==null)throw new InvalidOperationException("暂时无法核验截图，请稍后重试。");
+        requireRelease(season.Id);
     }
 
     internal void RemoveHistory(WatchSession entry)

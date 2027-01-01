@@ -140,11 +140,16 @@ internal sealed class GalleryPage : Grid, IDisposable
         var formats=archive.All().Select(i=>Path.GetExtension(i.Path).TrimStart('.').ToUpperInvariant());
         if(dialogs.Filters(filter,formats) is {} next)Apply(next);
     }
-    void Options()=>dialogs.Menu("截图库",[
-        ("导入图片",PickImages),("新建相册",CreateAlbum),
-        ("截图存储位置",()=>actions.Storage(lifetime.Token)),
-        ("清理缩略图缓存",()=>actions.ClearCache(wall.ClearCacheAsync,lifetime.Token))
-    ]);
+    void Options()
+    {
+        List<(string,Action)> list=[
+            ("导入图片",PickImages),("新建相册",CreateAlbum),
+            ("截图存储位置",()=>actions.Storage(lifetime.Token)),
+            ("清理缩略图缓存",()=>actions.ClearCache(wall.ClearCacheAsync,lifetime.Token))
+        ];
+        if(actions.RecoveryPending)list.Add(("重试恢复上次删除",()=>actions.Recover(lifetime.Token)));
+        dialogs.Menu("截图库",list);
+    }
 
     void Albums()
     {
@@ -181,10 +186,13 @@ internal sealed class GalleryPage : Grid, IDisposable
             var details=caption+"\n"+local.ToString("yyyy-MM-dd  HH:mm:ss")+"\n"+
                 (item.Imported?"导入图片":item.Subtitles?"带字幕":"无字幕")+
                 (group.SourceFile!=""?"\n"+group.SourceFile:"")+"\n"+Path.GetFileName(item.Path);
-            return new(item.Id,()=>lookup(item),caption,details,item.Subtitles,group.CanReplay);
+            return new(item.Id,()=>lookup(item),caption,details,item.Subtitles,group.CanReplay){
+                ReplayLabel=item.ReplayLabel,VideoPath=group.VideoPath,Inspect=()=>actions.Inspect(item)};
         }
-        return new(group.Id,archive.BySeries?title:group.CreatedUtc.ToLocalTime().ToString("yyyy 年 M 月 d 日"),
-            group.Items.Select(Photo).ToArray(),group.Favorite);
+        string day=group.CreatedUtc.ToLocalTime().ToString("yyyy 年 M 月 d 日");
+        return new(group.Id,archive.BySeries?title:day,group.Items.Select(Photo).ToArray(),group.Favorite){
+            SectionKey=archive.BySeries?"season/"+group.SeasonId:"date/"+day
+        };
     }
 
     internal void Refresh()=>Refresh(false);
@@ -231,15 +239,17 @@ internal sealed class GalleryPage : Grid, IDisposable
         bar.Children.Add(Btn(favorite?"收藏":"取消收藏",()=>actions.Star(selection,favorite),"\uEB51","plain"));
         bar.Children.Add(Btn("加入相册",()=>actions.AddToAlbum(selection),"\uE710","plain"));
         if(filter.AlbumId!="")bar.Children.Add(Btn("从相册移除",()=>actions.RemoveFromAlbum(selection,filter.AlbumId),"","plain"));
-        var all=chosen.SelectMany(g=>g.Items).ToArray();
-        bar.Children.Add(Btn("导出",()=>actions.Export(all,lifetime.Token),"\uE896","plain"));
-        bar.Children.Add(Btn("删除",()=>actions.Delete(all,lifetime.Token),"\uE74D","plain"));
+        var matching=chosen.SelectMany(g=>g.MatchingItems).ToArray();
+        bar.Children.Add(Btn($"导出 {matching.Length} 张",()=>actions.Export(matching,lifetime.Token),"\uE896","plain"));
+        bar.Children.Add(Btn("删除",()=>actions.Delete(chosen.SelectMany(g=>g.Items).ToArray(),lifetime.Token),"\uE74D","plain"));
         batch.Content=Pair(bar,Btn($"取消选择  {selection.Length}",wall.ClearSelection,"","plain")).Pad(0,9,0,0);
     }
     void Menu(string id)
     {
+        var prior=preview;
         if(owners.TryGetValue(id,out var group))
-            actions.More(group,group.Items.First(i=>i.Id==id),filter.AlbumId,lifetime.Token);
+            actions.More(group,group.Items.First(i=>i.Id==id),filter.AlbumId,lifetime.Token,
+                ()=>preview==prior&&(prior==null||prior.IsShowing(id))&&owners.GetValueOrDefault(id)==group);
     }
     void Open(GalleryTile tile)
     {

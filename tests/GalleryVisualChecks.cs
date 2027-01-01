@@ -41,6 +41,7 @@ internal static class GalleryVisualChecks
             Check(wall.Thumbnail("0")!=null&&wall.Thumbnail((count-1).ToString())==null,"Virtualization");
             if(count==100){
                 Select(tiles);
+                Sections(tiles);
                 var clear=wall.Thumbnail("0") as Image;
                 wall.Show(tiles,true);
                 Check(clear?.Source==null,"Previous pixels still attached after activating privacy");
@@ -49,6 +50,7 @@ internal static class GalleryVisualChecks
                 var masked=wall.Thumbnail("0")!;
                 Check(masked is Image {Source:BitmapSource {PixelWidth:<=8}},"Protected image must not contain original pixels.");
                 await Preview(tiles,wall);
+                await DelayedOriginal(root);
                 wall.Show(tiles,false);
                 wall.TileHeight=132;
                 Draw(wall,654);
@@ -143,6 +145,37 @@ internal static class GalleryVisualChecks
         Check(selection.Ids.SetEquals(["0","1"]),"Selection after filtering");
     }
 
+    static void Sections(GalleryTile[] tiles)
+    {
+        var rows=new GalleryRows();
+        GalleryTile[] series=[
+            tiles[0] with{Section="同名",SectionKey="season/a"},
+            tiles[1] with{Section="同名",SectionKey="season/a"},
+            tiles[2] with{Section="同名",SectionKey="season/b"},
+            tiles[3] with{Section="同名",SectionKey="season/b"},
+            tiles[4] with{Section="导入图片",SectionKey="season/"},
+            tiles[5] with{Section="未关联番剧",SectionKey="season/"}];
+        void Arrange(GalleryTile[] input,double width,int[] starts,string label){
+            rows.Arrange(input,[],width,150);
+            Check(rows.Headers.Keys.Order().SequenceEqual(starts)&&starts.All(i=>
+                rows.Headers[i]<rows.Bounds[i].Top&&(i==0||rows.Bounds[i-1].Bottom<rows.Headers[i])),label);
+        }
+        Arrange(series,1600,[0,2,4],"Same title with different season IDs, unlinked photos share a section");
+        Check(rows.Bounds[0].Top==rows.Bounds[1].Top,"Wide section shares one row");
+        series[1]=series[1] with{Section="改名"};
+        Arrange(series,180,[0,2,4],"Narrow reflow preserves season IDs across title changes");
+        Check(rows.Bounds[0].Bottom<rows.Bounds[1].Top,"Narrow section wraps without extra header");
+        Arrange([series[1],series[3],series[5]],980,[0,1,2],"Filtering reindexes section headers");
+        Arrange(series,1600,[0,2,4],"Widening after filter restores original breaks");
+        GalleryTile[] dates=series.Select((tile,i)=>{
+            string day=i<3?"2026 年 6 月 2 日":"2026 年 6 月 1 日";
+            return tile with{Section=day,SectionKey="date/"+day};
+        }).ToArray();
+        Arrange(dates,1600,[0,3],"Date boundaries ignore season names and links");
+        Arrange(dates[3..],360,[0],"Single date filter discards stale sections");
+        Arrange([],360,[],"Empty filter leaves no headers");
+    }
+
     static async Task Preview(GalleryTile[] tiles,GalleryWall wall)
     {
         using var viewer=new GalleryPreview(tiles,"0",true,wall.Thumbnail);
@@ -192,7 +225,104 @@ internal static class GalleryVisualChecks
         viewer.Close();
     }
 
-    static IEnumerable<Button> Buttons(DependencyObject node)
+    // Pause the per-photo resolver inside the real decoder job. No timing
+    // assumptions about disk speed, WPF animations or the machine's CPU.
+    internal static async Task DelayedOriginal(string root)
+    {
+        string path=Path.Combine(root,"original.png");
+        static BitmapSource Picture(int w,int h)=>
+            BitmapSource.Create(w,h,96,96,PixelFormats.Gray8,null,new byte[w*h],w);
+        var encoder=new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(Picture(3840,2160)));
+        using(var stream=File.Create(path))encoder.Save(stream);
+        var thumb=new Image{Source=Picture(512,288)};
+        var failures=new List<string>();
+        async Task Case(bool thumbnail,string next="",double dpi=1,double app=1)
+        {
+            var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseNext=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            string Resolve(){
+                started.TrySetResult();
+                if(!release.Task.Wait(TimeSpan.FromSeconds(10)))throw new TimeoutException("Decode gate");
+                return path;
+            }
+            string Next(){
+                if(!releaseNext.Task.Wait(TimeSpan.FromSeconds(10)))throw new TimeoutException("Next decode gate");
+                return path;
+            }
+            var photo=new GalleryPhoto("a",Resolve,"","",false,false);
+            GalleryTile[] items=[
+                new("a","",[photo,photo with{Id="sub",Subtitles=true,Resolve=Next}],false),
+                new("b","",[photo with{Id="b",Resolve=Next}],false)];
+            using var viewer=new GalleryPreview(items,"a",false,id=>thumbnail&&id=="a"?thumb:null);
+            VisualTreeHelper.SetRootDpi(viewer,new DpiScale(dpi,dpi));
+            Design.ApplyZoom(viewer,app);
+            Draw(viewer,1120);
+            viewer.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Draw(viewer,1120);
+            var viewport=(Grid)viewer.Children[0];
+            var image=(Image)((Canvas)viewport.Children[0]).Children[0];
+            var scale=(ScaleTransform)((TransformGroup)image.RenderTransform).Children[0];
+            // Inspect the settled target while a transition may still be running.
+            double Pixels()=>image.Width*(double)scale.GetAnimationBaseValue(ScaleTransform.ScaleXProperty)*dpi*app;
+            void Press(string label){
+                Buttons(viewer).Single(b=>AutomationProperties.GetName(b)==label)
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Draw(viewer,1120);
+            }
+            double expected=3840;
+            string id="a";
+            var pending=viewer.CurrentLoad;
+            try{
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Check(viewer.CurrentImage==(thumbnail?thumb.Source:null),"Original loaded before decode gate");
+                double width=Pixels();
+                Press("原始像素");
+                Check(thumbnail?Pixels()==width:viewer.CurrentImage==null,"100% must not shrink to thumbnail pixels");
+                if(next=="关闭"){viewer.Close();viewer.Dispose();}
+                else if(next=="滚轮"){
+                    var wheel=new MouseWheelEventArgs(Mouse.PrimaryDevice,Environment.TickCount,120){RoutedEvent=Mouse.MouseWheelEvent};
+                    viewport.RaiseEvent(wheel);
+                    if(thumbnail)Check(wheel.Handled&&Pixels()>width,"Wheel on thumbnail");
+                    expected=thumbnail?Pixels():1120;
+                }else if(next!=""){
+                    Press(next);
+                    id=next switch{"切换同帧版本"=>"sub","下一张"=>"b",_=>"a"};
+                    expected=Math.Min(viewport.ActualWidth,viewport.ActualHeight*16/9)*dpi*app;
+                }
+            }finally{release.TrySetResult();}
+            try{
+                await pending.WaitAsync(TimeSpan.FromSeconds(10));
+                if(id!="a")Check(viewer.IsShowing(id)&&viewer.CurrentImage==null,"Late original leaked across "+next);
+            }finally{releaseNext.TrySetResult();}
+            await viewer.CurrentLoad.WaitAsync(TimeSpan.FromSeconds(10));
+            if(next=="关闭"){
+                Check(viewer.CurrentImage==null&&!viewer.IsShowing(id),"Close cancelled pending picture");
+                return;
+            }
+            Draw(viewer,1120);
+            Check(viewer.CurrentImage is BitmapSource {PixelWidth:3840}&&viewer.IsShowing(id),"Decoded active photo "+id);
+            if(Math.Abs(Pixels()-expected)>.01)
+                failures.Add($"thumb={thumbnail} then {next} dpi={dpi} app={app} expected {expected:F2}px got {Pixels():F2}px");
+            Press("适应窗口");Press("原始像素");
+            Check(Math.Abs(Pixels()-3840)<.01,"100% after decode");
+        }
+        await Case(true);
+        await Case(false);
+        await Case(true,dpi:1.25,app:1.2);
+        await Case(false,dpi:1.5,app:1.25);
+        await Case(true,"适应窗口");
+        await Case(false,"适应窗口");
+        await Case(true,"滚轮");
+        await Case(false,"滚轮");
+        await Case(true,"切换同帧版本");
+        await Case(false,"下一张");
+        await Case(true,"关闭");
+        Check(failures.Count==0,"Delayed original: "+string.Join("; ",failures));
+    }
+
+    internal static IEnumerable<Button> Buttons(DependencyObject node)
     {
         if(node is Button button){yield return button;yield break;}
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
@@ -221,7 +351,7 @@ internal static class GalleryVisualChecks
         Check(await images.LoadAsync(file,false,CancellationToken.None)==null,"Deleted file must not return old pixels.");
     }
 
-    static void Draw(FrameworkElement view,double width=1070)
+    internal static void Draw(FrameworkElement view,double width=1070)
     {
         var size=new Size(width,630);
         view.Measure(size);
@@ -229,7 +359,7 @@ internal static class GalleryVisualChecks
         view.UpdateLayout();
     }
 
-    static async Task Settle(GalleryWall wall)
+    internal static async Task Settle(GalleryWall wall)
     {
         var elapsed=Stopwatch.StartNew();
         do{
@@ -254,7 +384,7 @@ internal static class GalleryVisualChecks
         encoder.Save(stream);
     }
 
-    static void Check(bool condition,string name)
+    internal static void Check(bool condition,string name)
     {
         if(!condition)throw new InvalidOperationException(name);
     }

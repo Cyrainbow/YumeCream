@@ -149,12 +149,24 @@ string protectedZip=Path.Combine(run,"protected.zip");
 using(var store=new Store(writeFailure)){
     store.Backup(protectedZip);
     var original=File.ReadAllBytes(protectedZip);
-    using(var occupied=new FileStream(protectedZip,FileMode.Open,FileAccess.Read,FileShare.Read))
-        Expect<UnauthorizedAccessException>(()=>store.Backup(protectedZip));
+    Write(writeFailure,"images/cover.png","updated cover");
+    using(var occupied=new FileStream(protectedZip,FileMode.Open,FileAccess.Read,FileShare.Read)){
+        // Windows may deny replacement with ACCESS_DENIED or SHARING_VIOLATION.
+        try{
+            store.Backup(protectedZip);
+            throw new InvalidOperationException("locked backup was replaced");
+        }catch(UnauthorizedAccessException){}
+        catch(IOException error)when(error.HResult==unchecked((int)0x80070020)){}
+    }
     Assert(original.SequenceEqual(File.ReadAllBytes(protectedZip)),"backup publication damaged existing file");
     Assert(!Directory.EnumerateFiles(run,"protected.zip.*.tmp").Any(),"failed backup temporary archive not removed");
+    store.Backup(protectedZip);
+    Assert(store.Preview(protectedZip).Length>0,"replacement backup is unreadable");
+    using var replacement=ZipFile.OpenRead(protectedZip);
+    using var cover=new StreamReader(replacement.GetEntry("images/cover.png")!.Open());
+    Assert(cover.ReadToEnd()=="updated cover","unlocked backup did not publish new data");
 }
-Console.WriteLine("PASS backup destination write denied leaves previous ZIP intact");
+Console.WriteLine("PASS locked destination keeps previous ZIP intact and publishes new data after unlock");
 
 string full=Seed("sqlite-full");
 using(var store=new Store(full)){

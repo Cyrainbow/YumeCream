@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Security.Cryptography;
 using System.Windows.Media.Imaging;
@@ -7,12 +8,29 @@ namespace AnimeDesk;
 // Resolve is a profile-scoped, read-only resolver for this snapshot. Never resolve
 // every path while projecting a library. Only visible cells and the preview use it.
 internal sealed record GalleryPhoto(string Id,Func<string> Resolve,string Caption,string Details,
-    bool Subtitles,bool CanReplay);
+    bool Subtitles,bool CanReplay)
+{
+    internal string ReplayLabel {get;init;}="回到这一刻";
+    internal string? VideoPath {get;init;}
+    internal Func<GalleryPicture>? Inspect {get;init;}
+#if VERIFY
+    // Instance-local counters for the optional HD harness. No file identity
+    // or path leaves the snapshot, and a normal build has no probe.
+    internal Action<string,long,double>? Measure {get;init;}
+#endif
+}
 internal sealed record GalleryTile(string Id,string Section,IReadOnlyList<GalleryPhoto> Versions,
-    bool Favorite,double Aspect=0);
+    bool Favorite,double Aspect=0)
+{
+    internal string SectionKey {get;init;}=Section;
+}
 
 internal sealed record GalleryBitmap(BitmapSource Pixels,int Width,int Height)
 {
+    // The gallery inspector and the backup writer must agree on whether
+    // these bytes can actually be displayed. Do not retain the decoded image.
+    internal static void CheckBackup(Stream stream)=>Read(stream,256);
+
     internal static GalleryBitmap Read(Stream stream,int limit=0)
     {
         var info=BitmapFrame.Create(stream,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
@@ -60,22 +78,52 @@ internal sealed class GalleryThumbnails(string directory) : IDisposable
         catch(Exception){return null;} // Unavailable drives, invalid images or stale paths.
     }
 
-    async Task<GalleryBitmap?> Load(GalleryPhoto photo,bool blurred,int version,CancellationToken token)
+    // Already on one of two workers. Read full content in cancellable blocks
+    // instead of scheduling thousands of asynchronous reads on a sync stream.
+    static string Digest(GalleryPhoto photo,Stream input,CancellationToken token)
+    {
+#if VERIFY
+        var started=System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer=ArrayPool<byte>.Shared.Rent(128*1024);
+        try{
+            while(true){
+                token.ThrowIfCancellationRequested();
+                int n=input.Read(buffer,0,buffer.Length);
+                if(n==0)return Convert.ToHexString(hash.GetHashAndReset());
+                hash.AppendData(buffer,0,n);
+            }
+        }finally{
+            ArrayPool<byte>.Shared.Return(buffer,clearArray:true);
+#if VERIFY
+            photo.Measure?.Invoke("hash",input.Position,System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+#endif
+        }
+    }
+
+    GalleryBitmap? Load(GalleryPhoto photo,bool blurred,int version,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var input=File.OpenRead(photo.Resolve());
-        var id=Convert.ToHexString(await SHA256.HashDataAsync(input,token).ConfigureAwait(false));
+        var id=Digest(photo,input,token);
         token.ThrowIfCancellationRequested();
         string key=blurred?"mask-"+id:id;
         lock(memory){
             if(disposed)return null;
             if(generation==version&&cache.TryGetValue(key,out var hit)){
                 cache[key]=(hit.Source,++sequence);
+#if VERIFY
+                photo.Measure?.Invoke("memory",0,0);
+#endif
                 return hit.Source;
             }
         }
         // A protected cell is never assigned a clear thumbnail, even for one frame.
         var image=blurred?null:FromDisk(id);
+#if VERIFY
+        photo.Measure?.Invoke(image==null?"decode":"disk",0,0);
+#endif
         if(image==null){
             input.Position=0;
             image=GalleryBitmap.Read(input,blurred?6:512);

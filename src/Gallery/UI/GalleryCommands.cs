@@ -15,10 +15,38 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     const string Types="图片|*.png;*.jpg;*.jpeg;*.bmp";
     readonly GallerySharing share=new(archive,resolve,privacy,dialogs.Notify);
     CancellationTokenSource? operation;
+    int menuIntent;
+    internal GalleryPicture Inspect(GalleryItem item)=>files.Inspect(item);
+
+    internal static string Explain(GalleryPicture state)=>state switch{
+        GalleryPicture.Damaged=>"图片已损坏，可以从更多操作中重新定位原图。",
+        GalleryPicture.Missing=>"图片已失联，可以从更多操作中重新定位原图。",
+        GalleryPicture.Offline=>"图片磁盘未连接，请连接后重试。",
+        GalleryPicture.Locked=>"图片正被占用，请稍后重试。",
+        GalleryPicture.Denied=>"没有读取图片的权限，请检查访问权限。",
+        _=>"图片暂时无法读取，请检查磁盘后重试。"
+    };
     internal event Action? Changed,Imported;
     internal event Action<bool>? Activity;
     internal bool Busy=>operation!=null;
     internal void Cancel()=>operation?.Cancel();
+    internal bool RecoveryPending=>files.RecoveryPending;
+    internal const string RetainedCopyNotice="原图已核验。残缺副本和 .review 记录已保留，可继续使用图库。";
+    internal void Recover(CancellationToken token)=>_=Run(async t=>{
+        GalleryRecoveryResult result;
+        try{result=await files.RecoverAsync();}
+        catch(GalleryDetachedReview review){
+            if(t.IsCancellationRequested||!DialogFrame.Confirm(null,
+                $"有 {review.Count} 张截图已没有档案登记。将保留现有原图和安全副本，留下核对记录，不重建登记。继续恢复其余截图吗？",
+                "核对上次删除")||t.IsCancellationRequested)return;
+            result=await files.RecoverAsync(review);
+        }
+        if(!t.IsCancellationRequested)dialogs.Notify(result switch{
+            GalleryRecoveryResult.PartialCopyRetained=>RetainedCopyNotice,
+            GalleryRecoveryResult.DetachedRetained=>"未登记的图片已保留，请按资料目录中的 .review 记录核对原图和 .recover 副本。",
+            _=>"已核对上次删除的图片"
+        });
+    },"",token);
 
     void Error(Exception ex)
     {
@@ -44,6 +72,9 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
         Activity?.Invoke(true);
         bool done=false;
         try{await action(stop.Token);done=true;}
+        catch(GalleryCleanupPending ex){
+            if(!lifetime.IsCancellationRequested){Changed?.Invoke();dialogs.Notify(ex.Message);}
+        }
         catch(OperationCanceledException){if(!lifetime.IsCancellationRequested)dialogs.Notify("操作已取消");}
         catch(Exception ex){if(!lifetime.IsCancellationRequested)Error(ex);}
         finally{operation=null;Activity?.Invoke(false);}
@@ -65,20 +96,23 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
         }));
         dialogs.Menu("加入相册",options);
     }
-    internal void More(GalleryGroup group,GalleryItem item,string album,CancellationToken token)
+    internal async void More(GalleryGroup group,GalleryItem item,string album,CancellationToken token,Func<bool>? current=null)
     {
         if(Busy||token.IsCancellationRequested)return;
+        int intent=++menuIntent;
+        var (status,playable)=await Task.Run(()=>(files.Inspect(item),group.CanReplay&&File.Exists(group.VideoPath)));
+        if(token.IsCancellationRequested||Busy||intent!=menuIntent||current?.Invoke()==false)return;
         if(!archive.IsCurrent(item)){dialogs.Notify("图片已变化，请重新打开。");return;}
         var list=new List<(string,Action)>{
             (group.Favorite?"取消收藏":"收藏画面",()=>Star([item],!group.Favorite)),
             ("加入相册",()=>AddToAlbum([item]))
         };
         if(album!="")list.Add(("从相册移除",()=>RemoveFromAlbum([item],album)));
-        if(File.Exists(resolve(item))){
+        if(status==GalleryPicture.Available){
             list.Add(("复制图片",()=>_ = share.Copy(item,token)));
             list.Add(("另存原图",()=>share.SaveAs(item)));
             list.Add(("在文件夹中显示",()=>Save(()=>share.Locate(item))));
-            if(group.CanReplay)list.Add(("回到这一刻",()=>Replay(item)));
+            if(playable)list.Add((item.ReplayLabel,()=>Replay(item)));
             if(item.SeasonId!=""){
                 list.Add(("设为本季背景",()=>artwork(item,false)));
                 list.Add(("设为首页大图",()=>artwork(item,true)));
@@ -86,14 +120,19 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
             if(item.Imported)list.Add(("关联到番剧",()=>Link(item)));
             list.Add((group.Items.Count==1?"删除图片":"删除当前版本",()=>Delete([item],token)));
             if(group.Items.Count>1)list.Add(("删除整组",()=>Delete(group.Items,token)));
-        }else{
+        }else if(status is GalleryPicture.Missing or GalleryPicture.Damaged){
             list.Add(("重新定位原图",()=>Relink(item,token)));
-            list.Add(("移除失联记录",()=>{
-                if(DialogFrame.Confirm(null,"只移除当前图片的失联记录，不删除磁盘文件。若只是磁盘未连接，建议先取消。"))
-                    Change(()=>files.ForgetMissing(item));
+            list.Add(("仅移除记录",()=>{
+                if(DialogFrame.Confirm(null,"只移除当前版本的图库记录，保留磁盘文件。若只是磁盘未连接，建议先取消。"))
+                    _=Run(t=>files.ForgetMissingAsync(item,t),"已移除记录",token);
             }));
-        }
-        dialogs.Menu(group.Items.Count>1?item.Subtitles?"带字幕版本":"无字幕版本":"图片选项",list);
+        }else list.Add(("检查图片状态",()=>dialogs.Notify(Explain(status))));
+        string title=status switch{
+            GalleryPicture.Missing=>"图片失联",GalleryPicture.Damaged=>"图片损坏",
+            GalleryPicture.Available=>group.Items.Count>1?item.Subtitles?"带字幕版本":"无字幕版本":"图片选项",
+            _=>"图片暂时不可用"
+        };
+        dialogs.Menu(title,list);
     }
     void Link(GalleryItem item)
     {
@@ -121,8 +160,8 @@ internal sealed class GalleryCommands(GalleryArchive archive,GalleryFiles files,
     internal void Delete(IReadOnlyList<GalleryItem> items,CancellationToken token)
     {
         string scope=items.Count>1?"包含整组的所有版本，即使另一版本被筛选隐藏。":"只删除当前版本。";
-        if(items.Count==0||!DialogFrame.Confirm(null,$"将 {items.Count} 张图片移入 Windows 回收站？{scope}相册中的对应记录也会移除。原视频和外部原图会保留。","删除图片"))return;
-        _=Run(t=>files.DeleteAsync(items,t),"已移到回收站",token);
+        if(items.Count==0||!DialogFrame.Confirm(null,$"从截图库和相册中删除 {items.Count} 张图片？{scope}仍用作封面、背景或其他截图的文件会保留，其余图库文件移入 Windows 回收站。原视频和外部原图不受影响。","删除图片"))return;
+        _=Run(t=>files.DeleteAsync(items,t),"已从截图库移除",token);
     }
     internal void Storage(CancellationToken token)
     {

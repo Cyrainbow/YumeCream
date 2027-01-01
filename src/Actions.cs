@@ -59,6 +59,8 @@ internal sealed partial class Shell
     }
     void Delete(Season s){
         if(player!=null||mini!=null||switchingPlayer||scanning){Toast("请先停止播放和扫描。");return;}
+        if(GalleryBusy){Toast("正在处理截图，请稍后再试。");return;}
+        if(!TryCommit(()=>archive.RequireDelete(s)))return;
         if(!Confirm($"将删除「{s.Name}」本季的档案、评价、历史和截图登记，保留磁盘上的视频和图片。操作前会自动备份。确定删除？"))return;
         WithSnapshot(()=>{if(TryCommit(()=>archive.Delete(s)))Navigate(Library);});
     }
@@ -178,6 +180,6 @@ internal sealed partial class Shell
     {
         string? Caption(string id)=>s.Episodes.Find(e=>e.Id==id) is {} ep?Label(ep):null;
         return new GalleryView(gallery,GalleryPath,pref.Private,Choose,Toast,Local("gallery-thumbnails"))
-            .Build(s.Id,Caption,ReplayGallery,GalleryArtwork,()=>Render(true));
+            .Build(s.Id,Caption,GalleryVideo,ReplayGallery,GalleryArtwork,()=>Render(true));
     }
 }

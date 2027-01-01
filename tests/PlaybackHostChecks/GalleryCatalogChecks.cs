@@ -126,7 +126,120 @@ internal static class GalleryCatalogChecks
         check(gallery.All().Count==2&&gallery.Groups(data.Seasons,new(Subtitles:true)).Single().Primary.Favorite,
             "remove one version leaves the other intact");
         check(episode.Watched&&file.Position==84&&data.History.Count==0,"catalog never edits playback");
+        Replay(check);
         Proof(check);
+        FilteredVersions(check);
+    }
+
+    static void FilteredVersions(Action<bool,string> check)
+    {
+        var token=Guid.NewGuid().ToString("N");
+        var day=new DateTime(2025,5,5,12,0,0,DateTimeKind.Local);
+        Capture Shot(string path,bool sub)=>new(){Path=path,GroupId=token,SeasonId="s",EpisodeId="e",FileId="f",
+            CreatedUtc=day.AddDays(sub?1:0).ToUniversalTime(),Subtitles=sub};
+        var clean=Shot("shots/clean.png",false);
+        var sub=Shot("shots/sub.jpg",true);
+        var gallery=new GalleryArchive([sub,clean],()=>{});
+        void Expect(GalleryFilter filter,params Capture[] expected)
+        {
+            var groups=gallery.Groups([],filter);
+            check(groups.SelectMany(g=>g.MatchingItems).Select(i=>i.Id).SequenceEqual(expected.Select(c=>c.Id)),
+                $"filtered export {filter} expected {expected.Length}, received {groups.Sum(g=>g.MatchingItems.Count)}");
+            if(expected.Length!=0)
+                check(groups.Single() is {Items.Count:2} pair&&pair.Primary.Id==expected[0].Id,
+                    "matching version first, both versions remain available in preview");
+        }
+        Expect(new(Subtitles:false),clean);
+        Expect(new(Subtitles:true),sub);
+        Expect(new(),clean,sub);
+        Expect(new(Date:day,Format:".PNG"),clean);
+        Expect(new(Date:day.AddDays(1),Format:"JPG"),sub);
+        Expect(new(Date:day,Format:"jpg"));
+        Expect(new(Format:"png",Subtitles:true));
+        sub.Path="shots/sub.png";sub.CreatedUtc=clean.CreatedUtc;
+        Expect(new(Date:day,Format:"png"),clean,sub);
+        var selection=gallery.Groups([],new(Subtitles:true)).Single().Primary;
+        gallery.SetFavorite([selection],true);
+        string album=gallery.CreateAlbum("Pair",[selection]);
+        Expect(new(AlbumId:album,Favorite:true),clean,sub);
+        check(gallery.All().All(i=>i.Favorite&&i.AlbumIds.Contains(album)),"filtered selection still edits the whole group");
+    }
+
+    static void Replay(Action<bool,string> check)
+    {
+        var scratch=Directory.CreateTempSubdirectory("GalleryReplay-");
+        try{
+            string path=Path.Combine(scratch.FullName,"cut.mkv");
+            File.WriteAllBytes(path,[1,2,3,4]);
+            var cut=new MediaFile{Path=path,Position=84};
+            var episode=new Episode{Number=7,Files=[cut],PreferredFileId=cut.Id,Watched=true};
+            var season=new Season{Name="Series",Number=2,Episodes=[episode]};
+            var imported=new Capture{Path="shots/import.png",Imported=true,Position=19};
+            var state=new LibraryState{Seasons=[season],Captures=[imported],
+                History=[new(){SeasonId=season.Id,EpisodeId=episode.Id,FileId=cut.Id,Seconds=31}]};
+            string WatchSnapshot()=>JsonSerializer.Serialize(new{state.Seasons,state.History});
+            string watch=WatchSnapshot();
+            int saves=0;
+            var archive=new GalleryArchive(state.Captures,()=>saves++);
+            GalleryGroup Group()=>archive.Groups(state.Seasons).Single(g=>g.Id==imported.Id);
+            void Blocked(string reason){
+                var current=Group();
+                check(!current.CanReplay&&CaptureRegistry.ResolveReplay(state.Seasons,archive,current.Primary)==null,
+                    "both projection and replay refuse "+reason);
+            }
+            archive.Link(Group().Primary,season.Id,"","");
+            check(Group() is {SeasonNumber:2,EpisodeNumber:null},"season link displays only season");
+            Blocked("season without episode");
+            archive.Link(Group().Primary,season.Id,episode.Id,"");
+            check(Group() is {EpisodeNumber:7,SourceFile:""},"episode link does not infer the preferred file");
+            Blocked("episode without cut");
+            archive.Link(Group().Primary,season.Id,episode.Id,cut.Id);
+            var source=Group();
+            check(source.CanReplay&&source.VideoPath==path&&File.Exists(source.VideoPath)&&
+                source.Primary is {Imported:true,ReplayLabel:"从头播放",StartPosition:0,Position:19}&&
+                CaptureRegistry.ResolveReplay(state.Seasons,archive,source.Primary)?.File==cut,
+                "linked import starts at zero regardless of legacy position and saved progress");
+            var queue=PlaybackQueue.Create(season,episode,cut,_=>"Episode",out _)!;
+            var registry=new CaptureRegistry(state,queue,scratch.FullName,archive);
+            registry.Register(new(queue.Items[0],0,Path.Combine(scratch.FullName,"shots","zero.png"),false));
+            var zero=archive.Groups(state.Seasons).Single(g=>!g.Primary.Imported);
+            check(zero.CanReplay&&zero.Primary is {ReplayLabel:"回到这一刻",StartPosition:0,Position:0}&&
+                CaptureRegistry.ResolveReplay(state.Seasons,archive,zero.Primary)?.File==cut,
+                "real zero-second capture is still a timed replay");
+            cut.Problem="文件失联";
+            Blocked("missing file marker");
+            cut.Problem="";
+            cut.Pending=true;
+            Blocked("unconfirmed cut");
+            cut.Pending=false;
+            cut.Path="";
+            Blocked("lost path");
+            cut.Path=path;
+            var duplicate=new MediaFile{Id=cut.Id,Path=Path.Combine(scratch.FullName,"other.mkv")};
+            episode.Files.Add(duplicate);
+            Blocked("duplicate file identity");
+            episode.Files.Reverse();
+            duplicate.Pending=true;
+            Blocked("duplicate even with only one playable cut");
+            episode.Files.Remove(duplicate);
+            season.Episodes.Add(new(){Id=episode.Id});
+            Blocked("duplicate episode identity");
+            season.Episodes.RemoveAt(1);
+            state.Seasons.Add(new(){Id=season.Id});
+            Blocked("duplicate season identity");
+            state.Seasons.RemoveAt(1);
+            var version=new MediaFile{Path=path,Position=17};
+            episode.Files=[version];
+            Blocked("new version occupying the same path");
+            check(CaptureRegistry.ResolveReplay(state.Seasons,archive,zero.Primary)==null,
+                "previously rendered timed replay cannot follow a replacement");
+            episode.Files=[cut];
+            check(Group().CanReplay&&CaptureRegistry.ResolveReplay(state.Seasons,archive,source.Primary)?.File==cut&&
+                CaptureRegistry.ResolveReplay(state.Seasons,archive,zero.Primary)?.File==cut,
+                "restoring exact cut re-enables both entry points");
+            check(saves==4&&version.Position==17&&watch==WatchSnapshot(),
+                "only three links and the capture commit, no changes to progress, history or preferred version");
+        }finally{scratch.Delete(true);}
     }
 
     static void Proof(Action<bool,string> check)
